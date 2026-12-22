@@ -52,6 +52,8 @@ import {
   extractTelegramMessage,
   telegramSecretMatches,
 } from "./telegram.js";
+import { resolveRequestOrigin, rewriteDocOrigin } from "./origin.js";
+import { SWR_CACHE_HEADER, SwrCache } from "./swr-cache.js";
 
 export interface CreateAppOptions {
   config: ApiConfig;
@@ -68,12 +70,18 @@ export interface CreateAppOptions {
    * `null` (or no token) keeps the webhook in dry-run mode, returning the reply in the response.
    */
   telegramSender?: TelegramSender | null;
+  /** Time-to-live of the `GET /api/state` stale-while-revalidate cache. Defaults to 15 seconds. */
+  stateCacheTtlMs?: number;
+  /** Starts a non-blocking `GET /api/state` warm-up load right away (the live server sets this). */
+  warmStateCache?: boolean;
 }
 
 const MAX_SESSION_EVENTS = 200;
 const TELEMETRY_TTL_MS = 10_000;
 const TTL_STATUS_TTL_MS = 60_000;
 const AUDIT_EVENTS_TTL_MS = 30_000;
+const STATE_CACHE_TTL_MS = 15_000;
+const STATE_CACHE_MAX_STALE_MS = 5 * 60_000;
 
 const STREAM_WORDS = [
   "Parsec",
@@ -108,6 +116,8 @@ const STREAM_WORDS = [
 
 export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
+  // One TLS-terminating proxy hop (Render, a load balancer) sits in front of the live service.
+  app.set("trust proxy", 1);
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
 
@@ -173,7 +183,17 @@ export function createApp(opts: CreateAppOptions): express.Express {
     if (sessionEvents.length > MAX_SESSION_EVENTS) sessionEvents.length = MAX_SESSION_EVENTS;
   }
 
-  const requestOrigin = (req: Request) => `${req.protocol}://${req.get("host") ?? "127.0.0.1"}`;
+  const requestOrigin = (req: Request) => resolveRequestOrigin(req);
+
+  // Stale-while-revalidate cache for the multi-call Soroban RPC aggregation behind GET /api/state.
+  const stateTtlMs = opts.stateCacheTtlMs ?? STATE_CACHE_TTL_MS;
+  const stateCache = new SwrCache(() => opts.relay.getState(), {
+    ttlMs: stateTtlMs,
+    maxStaleMs: Math.max(stateTtlMs, STATE_CACHE_MAX_STALE_MS),
+  });
+  if (opts.warmStateCache) stateCache.warm();
+  /** Drops the cached state so the next read reflects a mutation that may have changed chain state. */
+  const invalidateState = () => stateCache.invalidate();
 
   // Signed HMAC-SHA256 alerts for blocked spends, red-team blocks and fleet kill-switch actions.
   const webhooks = new WebhookLog(
@@ -261,7 +281,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return result;
   }
 
-  function sendDoc(res: Response, file: string, contentType: string) {
+  function sendDoc(req: Request, res: Response, file: string, contentType: string) {
     const dir = opts.config.docsDir;
     const full = dir ? path.join(dir, file) : "";
     if (!full || !fs.existsSync(full)) {
@@ -269,13 +289,16 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", "public, max-age=300");
-    return res.status(200).send(fs.readFileSync(full, "utf8"));
+    res.setHeader("Vary", "Host, X-Forwarded-Proto");
+    // The on-disk docs use the local default origin; served copies point at the live request origin.
+    return res.status(200).send(rewriteDocOrigin(fs.readFileSync(full, "utf8"), requestOrigin(req)));
   }
 
-  app.get("/llms.txt", (_req, res) => sendDoc(res, "llms.txt", "text/plain; charset=utf-8"));
-  app.get("/skill.md", (_req, res) => sendDoc(res, "skill.md", "text/markdown; charset=utf-8"));
+  app.get("/llms.txt", (req, res) => sendDoc(req, res, "llms.txt", "text/plain; charset=utf-8"));
+  app.get("/skill.md", (req, res) => sendDoc(req, res, "skill.md", "text/markdown; charset=utf-8"));
   app.get("/.well-known/parsec.json", (req, res) => {
     res.setHeader("Cache-Control", "public, max-age=60");
+    res.setHeader("Vary", "Host, X-Forwarded-Proto");
     res.status(200).json(buildWellKnown(opts.config.deployment, requestOrigin(req)));
   });
 
@@ -355,10 +378,13 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   });
 
-  app.get("/api/state", async (_req, res) => {
+  app.get("/api/state", async (req, res) => {
+    const fresh = req.query.fresh === "1" || req.query.fresh === "true";
     try {
-      const state = await opts.relay.getState();
-      res.status(200).json(state);
+      const { value, status } = await stateCache.get({ fresh });
+      res.setHeader(SWR_CACHE_HEADER, status);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(200).json(value);
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : "Failed to fetch Stellar RPC state",
@@ -541,7 +567,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
     }
     try {
-      const result = await opts.relay.settleVoucher(parsed.data);
+      const result = await opts.relay.settleVoucher(parsed.data).finally(invalidateState);
       counters.settlements += 1;
       recordSession({
         kind: "settle_voucher",
@@ -584,7 +610,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
     }
     try {
-      const result = await opts.relay.depositMuxed(parsed.data);
+      const result = await opts.relay.depositMuxed(parsed.data).finally(invalidateState);
       recordSession({
         kind: "deposit_muxed",
         label: `deposit_muxed (W... #${parsed.data.muxedId})`,
@@ -710,7 +736,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       });
     }
     try {
-      const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: false });
+      const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: false }).finally(invalidateState);
       recordQday(result, false);
       return res.status(200).json(result);
     } catch (err) {
@@ -728,7 +754,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       });
     }
     try {
-      const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: true });
+      const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: true }).finally(invalidateState);
       recordQday(result, true);
       return res.status(200).json(result);
     } catch (err) {

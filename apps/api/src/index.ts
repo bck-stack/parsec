@@ -4,7 +4,8 @@ import { LiveStellarRelay } from "./relay.js";
 
 const config = loadApiConfig();
 const relay = new LiveStellarRelay(config);
-const app = createApp({ config, relay });
+// Warm the GET /api/state cache in the background so the first page load is served from memory.
+const app = createApp({ config, relay, warmStateCache: true });
 
 app.listen(config.port, () => {
   console.log(`Parsec API listening on port ${config.port}`);

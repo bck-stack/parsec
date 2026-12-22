@@ -1,6 +1,20 @@
 # PARSEC
 
+![Parsec CI](https://github.com/bck-stack/parsec/actions/workflows/ci.yml/badge.svg)
+
 Post-quantum autonomous treasury, CAP-84 `W...` omnibus sub-account clearinghouse, and policy-bound per-token `MPP` streaming rail built natively on Stellar Protocol 30 ("Bell").
+
+## Live Links
+
+| What | Link |
+|---|---|
+| Live App (Mission Control) | https://parsec-treasury.onrender.com |
+| Live Stats & SHA-256 Heartbeat | https://parsec-treasury.onrender.com/?view=stats |
+| Remote MCP Endpoint (Streamable HTTP) | https://parsec-treasury.onrender.com/mcp |
+| Live Telegram Bot | [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (https://t.me/parsec_treasury_bot) |
+| Agent Discovery | [`/llms.txt`](https://parsec-treasury.onrender.com/llms.txt), [`/skill.md`](https://parsec-treasury.onrender.com/skill.md), [`/.well-known/parsec.json`](https://parsec-treasury.onrender.com/.well-known/parsec.json) |
+
+Everything runs against live Stellar Testnet contracts (unaudited, Testnet only). The served discovery documents use the live `https://` origin; local examples below use `http://127.0.0.1:8787`.
 
 ## Problem and Solution
 
@@ -133,7 +147,7 @@ A segmented `Plain | Technical` toggle in the header switches the hero, the 4 ta
 The header `Live Stats` button opens `/?view=stats`: counters, the run log with fingerprints, `Run Live Guard Check Now`, `Copy Frozen Snapshot Link`, and `Verify SHA-256 Integrity`, which recomputes the hash in the browser with `crypto.subtle.digest("SHA-256", ...)` and shows `SHA-256 VERIFIED` when it matches. Canonical JSON sorts keys, has no whitespace, omits `undefined` members and writes bigints as decimal strings; `sha256` covers every member except itself.
 
 ## Telegram Bot (optional)
-`POST /api/telegram/webhook` turns the API into a read-only Telegram bot backed by the live relay. Nothing is signed or submitted, and `/check` goes through the same path as `POST /api/demo/simulate-spend` (session audit entry, blocked counter, signed webhook alert).
+The live bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot). `POST /api/telegram/webhook` turns the API into a read-only Telegram bot backed by the live relay. Nothing is signed or submitted, and `/check` goes through the same path as `POST /api/demo/simulate-spend` (session audit entry, blocked counter, signed webhook alert).
 
 | Command | Reply |
 |---|---|
@@ -223,6 +237,15 @@ docker run -p 8787:8787 \
 ```
 
 Contract IDs are read from `deployments/testnet.json`; secrets are only ever supplied as runtime environment variables.
+
+Behind a TLS-terminating proxy (Render, a load balancer) the API trusts one proxy hop and builds every absolute URL in `/.well-known/parsec.json`, `GET /mcp`, `/llms.txt` and `/skill.md` from the real `https://` origin (`X-Forwarded-Proto`, or any `*.onrender.com` host). The served docs replace the local `http://127.0.0.1:8787` examples with that origin; the files on disk keep the local ones.
+
+`GET /api/state` combines several Soroban RPC reads (about 2 s), so it sits behind a 15-second in-memory stale-while-revalidate cache. The live server starts one warm-up load at boot. The `X-Parsec-Cache` response header reports `MISS` (loaded now), `HIT` (served from memory) or `STALE` (served from memory while one background load refreshes it). Any relayed mutation (`/api/mpp/settle`, `/api/demo/deposit-muxed`, `/api/demo/qday-lockdown`, `/api/demo/qday-restore`) drops the cached value, and `GET /api/state?fresh=1` always reads the chain:
+
+```bash
+curl -s -o /dev/null -D - http://127.0.0.1:8787/api/state | grep -i x-parsec-cache
+curl -s -o /dev/null -D - "http://127.0.0.1:8787/api/state?fresh=1" | grep -i x-parsec-cache
+```
 
 ## CLI & MCP Quickstart
 

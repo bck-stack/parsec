@@ -4,6 +4,8 @@ This playbook shows an autonomous agent or treasury client how to use Parsec on 
 
 Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account.
 
+Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs`).
+
 ## 0. Discover the deployment in one call
 
 ```bash

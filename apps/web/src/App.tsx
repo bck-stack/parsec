@@ -30,6 +30,7 @@ import type { BucketSnapshot, ParsecState, RedteamResult, SettleResult, StatsPay
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const DEMO_SEED_HEX = "07".repeat(32);
 const ED25519_BASELINE_FALLBACK = 820_000;
+const TELEGRAM_BOT_URL = "https://t.me/parsec_treasury_bot";
 
 /** [attack id, label, expected verdict (technical), expected verdict (plain)] */
 const ATTACKS: Array<[string, string, string, string]> = [
@@ -379,9 +380,10 @@ export default function App() {
   const [parity, setParity] = useState<{ localHex: string; onChainHex: string; match: boolean } | null>(null);
   const [parityError, setParityError] = useState<string | null>(null);
 
-  const refreshState = useCallback(async () => {
+  const refreshState = useCallback(async (opts: { fresh?: boolean } = {}) => {
     try {
-      const res = await fetch("/api/state");
+      // `fresh` bypasses the API's 15-second state cache (manual refresh).
+      const res = await fetch(opts.fresh ? "/api/state?fresh=1" : "/api/state");
       if (!res.ok) {
         throw new Error(`State endpoint returned HTTP ${res.status}`);
       }
@@ -688,7 +690,21 @@ export default function App() {
               <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
               Live Stats
             </button>
-            <ContractsMenu state={state} onRefresh={() => void refreshState()} />
+            <ContractsMenu state={state} onRefresh={() => void refreshState({ fresh: true })} />
+            <a
+              href={TELEGRAM_BOT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="telegram-bot-link"
+              aria-label="Telegram Bot @parsec_treasury_bot (opens in a new tab)"
+              title="@parsec_treasury_bot: read-only live checks (/fleet, /check, /stats, /proofs)"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-sky-400/40 bg-sky-400/10 px-2.5 py-1.5 font-medium text-sky-300 hover:bg-sky-400/20"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current">
+                <path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.6-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.1l-4.7-1.5c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3Z" />
+              </svg>
+              Telegram Bot
+            </a>
             <a
               href="/api/recovery-html"
               className="whitespace-nowrap rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 py-1.5 font-medium text-[#F59E0B] hover:bg-[#F59E0B]/20"

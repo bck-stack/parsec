@@ -2,6 +2,11 @@
 
 > Post-quantum (ML-DSA-44/65/87) treasury vaults, CAP-84 W... muxed sub-accounts with a 70/20/10 deposit waterfall, SEP-40 bounded agent spending, and HTTP 402 MPP per-token payment streams on Stellar Protocol 30. Deployed on Stellar Testnet only. Unaudited.
 
+## Live deployment
+- Live app and API: https://parsec-treasury.onrender.com
+- Remote MCP endpoint: https://parsec-treasury.onrender.com/mcp
+- Live Telegram bot: @parsec_treasury_bot (https://t.me/parsec_treasury_bot), read-only commands /fleet, /check <amount>, /stats, /proofs
+
 ## Network
 - Network: Stellar Testnet, protocol version 30
 - Passphrase: Test SDF Network ; September 2015
@@ -57,7 +62,7 @@
 - GET /api/stats: live counters (ledger, 6 contracts, 11 proofs, heartbeat runs from deployments/live-runs.json plus this session, Reflector prices, MPP cursor, blocked attempts, TTL) sealed with sha256 of the canonical payload
 - POST /api/stats/check: one read-only live guard check (7 checks, SHA-256 fingerprinted), appended to the session history
 - GET /api/snapshot, GET /api/snapshot/:sha256: freeze the stats payload and fetch it by its SHA-256
-- POST /api/telegram/webhook: optional read-only Telegram bot (/start, /help, /fleet, /check <amount>, /stats, /proofs); GET /api/telegram/status shows its configuration flags
+- POST /api/telegram/webhook: optional read-only Telegram bot (/start, /help, /fleet, /check <amount>, /stats, /proofs), live as @parsec_treasury_bot (https://t.me/parsec_treasury_bot); GET /api/telegram/status shows its configuration flags
 - POST /mcp: remote Streamable HTTP MCP endpoint (JSON-RPC 2.0)
 - GET /mcp: remote MCP capabilities and tool catalog
 - GET /llms.txt, GET /skill.md, GET /.well-known/parsec.json: discovery documents

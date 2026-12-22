@@ -92,7 +92,8 @@ export function AgentDiscoveryLinks({ origin }: { origin: string }) {
 
 /** Copy-paste snippets for plugging Parsec into any MCP client (remote HTTP or local stdio) or the CLI. */
 export function AgentQuickConnect({ state }: AgentQuickConnectProps) {
-  const origin = typeof window === "undefined" ? "http://127.0.0.1:8787" : window.location.origin;
+  // Always the origin this page was served from, so copied configs point at the live API (HTTPS on Render).
+  const origin = window.location.origin;
   const remoteJson = JSON.stringify({ mcpServers: { parsec: { type: "http", url: `${origin}/mcp` } } }, null, 2);
   const curlTest = `curl -s -X POST ${origin}/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`;
   const mcpJson = JSON.stringify(

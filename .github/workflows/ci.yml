@@ -17,10 +17,15 @@ jobs:
           targets: wasm32v1-none
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install Stellar CLI (prebuilt v30.1.0)
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz \
+            | sudo tar -xz -C /usr/local/bin stellar
+          stellar --version
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Build Soroban WASMs
-        run: cargo build --workspace --target wasm32v1-none --release
+        run: stellar contract build
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Rust Tests

@@ -231,9 +231,16 @@ async function main() {
     await check("POST /api/demo/verify-p30-auth (live)", async () => {
       const res = await postJson(`${base}/api/demo/verify-p30-auth`, {});
       assert(res.status === 200, `HTTP ${res.status}: ${res.json?.error}`);
-      assert(res.json.liveRpcVerified === true, `liveRpcVerified false (tx ${res.json.txStatus}, enforcing ${res.json.liveEnforcingSimulation})`);
       assert(res.json.submitted === false && res.json.xlmSpent === "0", "verification must not submit");
-      return `VERIFIED, ${res.json.liveEnforcingCpuInstructions} CPU, ${res.json.elapsedMs} ms`;
+      assert(res.json.txStatus === "SUCCESS", `txStatus ${res.json.txStatus}`);
+      assert(res.json.guardianCommitmentMatches === true, "guardian commitment mismatch");
+      assert(res.json.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
+      const noSeed = String(res.json.liveEnforcingError ?? "").includes("PARSEC_GUARDIAN_SEED_HEX is not configured");
+      if (!noSeed) {
+        assert(res.json.liveRpcVerified === true, `liveRpcVerified false (tx ${res.json.txStatus}, enforcing ${res.json.liveEnforcingSimulation})`);
+        return `VERIFIED, ${res.json.liveEnforcingCpuInstructions} CPU, ${res.json.elapsedMs} ms`;
+      }
+      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced (enforcing sim skipped without PARSEC_GUARDIAN_SEED_HEX), ${res.json.elapsedMs} ms`;
     });
 
     await check("deployments/live-runs.json: >= 15 valid SHA-256 runs", async () => {

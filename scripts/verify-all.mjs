@@ -271,9 +271,16 @@ async function main() {
       const res = await fetch(`${base}/api/demo/verify-p30-auth`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       const body = await res.json();
       assert(res.status === 200, `HTTP ${res.status}: ${body.error}`);
-      assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
       assert(body.submitted === false && body.xlmSpent === "0", "verification must not submit");
-      return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug ${body.recordingModeBugConfirmed ? "reproduced" : "not reproduced"}`;
+      assert(body.txStatus === "SUCCESS", `txStatus ${body.txStatus}`);
+      assert(body.guardianCommitmentMatches === true, "guardian commitment mismatch");
+      assert(body.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
+      const noSeed = String(body.liveEnforcingError ?? "").includes("PARSEC_GUARDIAN_SEED_HEX is not configured");
+      if (!noSeed) {
+        assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
+        return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug reproduced`;
+      }
+      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced in ${body.elapsedMs} ms (enforcing sim skipped without private guardian seed)`;
     });
 
     await check("6g. POST /mcp remote MCP (initialize, tools/list, tools/call)", async () => {

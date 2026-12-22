@@ -146,7 +146,7 @@ function makeMockRelay(): ParsecRelay {
       ],
     })),
     verifyP30Auth: vi.fn(async () => ({
-      txHash: "ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154",
+      txHash: "fb22c9c881762066bad6b88d75fd1eeb4a12ab658233acd73d69d09946d85e24",
       ledger: 6382312,
       txStatus: "SUCCESS",
       txVerifiedVia: "soroban-rpc" as const,

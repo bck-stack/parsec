@@ -5,33 +5,33 @@
 ## Live deployment
 - Live app and API: https://parsec-treasury.onrender.com
 - Remote MCP endpoint: https://parsec-treasury.onrender.com/mcp
-- Live Telegram bot: @parsec_treasury_bot (https://t.me/parsec_treasury_bot), read-only commands /fleet, /check <amount>, /stats, /proofs
+- Live Telegram bot: @parsec_treasury_bot (https://t.me/parsec_treasury_bot), read-only commands /fleet, /check <amount>, /stats, /proofs, inline buttons, and the Parsec Mini App (https://parsec-treasury.onrender.com/?tg=1)
 
 ## Network
 - Network: Stellar Testnet, protocol version 30
 - Passphrase: Test SDF Network ; September 2015
 - Soroban RPC: https://soroban-testnet.stellar.org
 - Horizon: https://horizon-testnet.stellar.org
-- Deployed: 2026-12-22T09:55:41Z (source of truth: deployments/testnet.json)
+- Deployed: 2026-12-22T21:46:55Z (source of truth: deployments/testnet.json)
 
 ## Live contracts
-- parsec-price-guard (Reflector SEP-40 median, staleness and divergence checks): CCHHUN76PJ72DYKGFWD4G2F3OSNLBOFPLOB7ASIXWNXFYDAVCS3274DU
-- parsec-fleet-manager (CAP-85 ExternalRef fleet, timelocked upgrades, 1-ledger lockdown): CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK
-- parsec-channel (MPP payment channel, Ed25519 vouchers): CBEVDVJFMJR4DQNSK366N4DQXDYKFZ4I3D4YBAWPMZXG2RHDJZUKVNAC
-- Vault Alpha (parsec-treasury): CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N
-- Vault Beta (parsec-treasury): CAV3NZUQW2XNVW2X42XD64EU64GZHUGNONK53U5UODPATRAWHQE4WYX4
-- Vault Gamma (parsec-treasury): CDAB4B2KU4LCU5PBKVKVCX472ALZGNM4Y2OG742OCD4HRLUHDB5HLV2H
+- parsec-price-guard (Reflector SEP-40 median, staleness and divergence checks): CDSCEJ35VZ67GG76VLXMTFOJ5RFKD6JVMCHRXSUULFD7KR46AH6ITNUN
+- parsec-fleet-manager (CAP-85 ExternalRef fleet, timelocked upgrades, 1-ledger lockdown): CBFCXW5QHRWMHXOIYFTNN5544IRSCVPO7KVL6VEFNZ3INLGERMTXIWBJ
+- parsec-channel (MPP payment channel, Ed25519 vouchers): CAQOTEWPWFM7A2WZDZ6BCJWHJHQKUGCXQNQI2ICMK5BJB7MEA72I3LF3
+- Vault Alpha (parsec-treasury): CDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPPQNJ
+- Vault Beta (parsec-treasury): CA6YHT47BPZI6D7D4HXOE2LD4TTTUH34QBBDO3Q4B4JHR5DUEOF22QXO
+- Vault Gamma (parsec-treasury): CAKPSITC4HFKA2TOO2ANLRP6YOFT37I6YLNCBCL2Z5LQOD37ZLFLBBM6
 - XLM SAC: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
 - USDC SAC: CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
 - Reflector oracle: CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63
-- Sample sub-account W... #4021 on Vault Alpha: WAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSAAAAAAAAAAPWVKFG
+- Sample sub-account W... #4021 on Vault Alpha: WDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPOAAAAAAAAAAPWV5WG
 
 ## WASM hashes
-- priceGuard: d687ef5d2f07f24cc57da5f8e7743854138c8b873dc3d3490bdb85a11040f64e
-- treasury: 8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4
-- lockdown (standby CAP-85 emergency image): 90251a5561a630e20e111715396d5582d2f1702acc25a67e509df3c6c00cada9
-- channel: 613c08d39431770acff71b6f2d9f812eccc108660f28a035a7d97b283c287b7b
-- fleetManager: a8ef6feff04e34dc442947316652d152ce8c2dac03b771c2151dc0f1d6abccdd
+- priceGuard: e742b6060c2b85b1e8c7acc6eeaf622ceb0a3f88cfeb59b89cade1539ed12f3f
+- treasury: 5c4cd61b03c3c5aeb26afe72073591998fb91f8c8ae321dee5318b5877bc8189
+- lockdown (standby CAP-85 emergency image): 2f0432d1dc9eae1681dea49f768050be48143d44da05a7d1a23b17869de129fb
+- channel: cb88bb020ab170334e801a1a81219b8fa476192cbba7d9b394fbfe92297f7ca5
+- fleetManager: e65103f17a67826fa1a967348afd1ec176e80d336c354083b91b65e5a3e9f3e1
 
 ## What is enforced on-chain
 - Guardian actions (pq_withdraw, pq_set_agent_policy, fleet lockdown and restore) verify ML-DSA signatures with env.crypto().ml_dsa_*_verify under context "parsec/v1". Vaults store a 36-byte commitment (param_set + sha256(public_key)), not the raw key.
@@ -48,21 +48,26 @@
 - GET /api/health: liveness probe
 - GET /api/state: live ledger, contracts, Reflector XLM and USDC prices (USDC depeg band $0.98 to $1.02), fleet state, vault buckets, recorded proofs
 - POST /api/mpp/inference: returns HTTP 402 with a WWW-Authenticate Payment challenge priced from the live XLM/USD median
-- GET /api/mpp/stream?prompt=...&maxTokens=N: SSE stream, one signed Ed25519 voucher per token (10,000 stroops per token)
+- GET /api/mpp/session: channel cursor, rate and the on-chain Ed25519 commitment key a client-signed voucher batch must match
+- POST /api/mpp/stream {prompt, channelId, startSeq, startStroops, vouchers[]}: client-signed SSE stream; the client signs one Ed25519 voucher per token and the server verifies each before releasing the token (10,000 stroops per token)
+- GET /api/mpp/stream?prompt=...&maxTokens=N: legacy server-signed SSE stream
+- GET /api/demo/qday-auto-restore: pending demo auto-restore of a lockdown signed with the public demo guardian seed
 - POST /api/mpp/settle {channelId, cumulativeStroops, seq, signatureHex}: settle_voucher on-chain, then reconcile into 70/20/10
 - POST /api/demo/simulate-spend {amountXlm, recipient?}: simulates Vault Alpha agent_spend against AgentPolicy and the SEP-40 cap, 0 XLM spent
 - POST /api/demo/redteam {attack}: over_usd_cap, unlisted_recipient, stale_oracle, divergent_oracle, locked_vault_agent
 - POST /api/demo/verify-p30-auth: read-only live re-verification of the CustomAccount __check_auth proof (tx status, guardian commitment, enforcing-mode ML-DSA-65 simulation), 0 XLM spent
 - GET /api/audit-log: deployment proofs, API session events, and recent Soroban contract events for Vault Alpha and Fleet Manager
 - GET /api/audit-log.csv: the same audit trail as CSV
-- GET /api/recovery-html: zero-CDN offline ML-DSA recovery signer
+- GET /api/recovery-html: zero-CDN offline ML-DSA recovery signer (download)
+- GET /recovery: the same signer served inline, never frameable (X-Frame-Options: DENY, CSP default-src 'none' with hash-pinned inline script and style, frame-ancestors 'none')
 - GET /api/webhooks/events: recent HMAC-SHA256 signed policy and kill-switch alerts (newest first, max 50) plus the signing key fingerprint
 - POST /api/webhooks/verify {payloadJson, signatureHeader}: constant-time HMAC-SHA256 check, returns {valid}
 - POST /api/webhooks/test: emits a signed synthetic policy.cap_exceeded alert (nothing is simulated or submitted)
-- GET /api/stats: live counters (ledger, 6 contracts, 11 proofs, heartbeat runs from deployments/live-runs.json plus this session, Reflector prices, MPP cursor, blocked attempts, TTL) sealed with sha256 of the canonical payload
+- GET /api/stats: live counters (ledger, 6 contracts, 12 proofs, heartbeat runs from deployments/live-runs.json plus this session, Reflector prices, MPP cursor, blocked attempts, TTL) sealed with sha256 of the canonical payload
 - POST /api/stats/check: one read-only live guard check (7 checks, SHA-256 fingerprinted), appended to the session history
 - GET /api/snapshot, GET /api/snapshot/:sha256: freeze the stats payload and fetch it by its SHA-256
-- POST /api/telegram/webhook: optional read-only Telegram bot (/start, /help, /fleet, /check <amount>, /stats, /proofs), live as @parsec_treasury_bot (https://t.me/parsec_treasury_bot); GET /api/telegram/status shows its configuration flags
+- POST /api/telegram/webhook: optional read-only Telegram bot (/start, /help, /fleet, /check <amount>, /stats, /proofs), live as @parsec_treasury_bot (https://t.me/parsec_treasury_bot). Replies are HTML cards with inline keyboards; callback_query buttons cb:fleet, cb:check:<amount>, cb:stats, cb:proofs, cb:help run the same read-only handlers (answerCallbackQuery first). On an HTTPS origin, web_app buttons open the Telegram Mini App at /?tg=1 with deep links ?tab=vault|redteam|qday|mpp|proofs and ?view=stats; on http:// origins only callback buttons are sent
+- GET /api/telegram/status: configuration flags (no secrets), commands, miniAppSupported, callbackQueriesSupported, menuButtonUrl (<origin>/?tg=1), webAppButtons, miniAppTabs
 - POST /mcp: remote Streamable HTTP MCP endpoint (JSON-RPC 2.0)
 - GET /mcp: remote MCP capabilities and tool catalog
 - GET /llms.txt, GET /skill.md, GET /.well-known/parsec.json: discovery documents
@@ -92,27 +97,31 @@ Start: node packages/mcp/dist/index.js with PARSEC_API_URL set to the API origin
 - parsec muxed <C...> <u64-id>
 - parsec decode <W...>
 - parsec price --asset XLM|USDC
-- parsec pay <url> --max-usd 0.50 [--max-tokens 12] [--settle] [--no-stream]
+- parsec pay <url> --max-usd 0.50 [--max-tokens 12] [--settle] [--no-stream] [--signer-seed <hex>]
 - parsec discover <origin>
 - parsec fleet status
 - parsec fleet lockdown --seed <64-hex>
 - parsec demo
 
 ## Recorded proof transactions (all SUCCESS on Testnet)
-- deposit_muxed: b2724e109049f31e8990ad3cafcb85ce7840ca72f1e1bc045b674f5a9be27f07
-- pq_set_agent_policy: 4b92d500151c7fe821d3f3d1bae33f6130199a05f0f2ef5f5948608736b97a64
-- agent_spend: 296d74aad7eacfb61de6f29888786c7a49c81a4796a903104f889ef026b09918
-- open_channel: 42d6ece49389b7d60a7cfe8063e8b51927e4e2aaaade37121a93539c41529e37
-- settle_voucher: 10a6cf0dd2b826345bbdff45a525f622b152dac165dfb2172ea80c3011603cc0
-- reconcile_direct_muxed_deposit: 3724258f8006452b9ed9bf9c3edb5d436ca91d44f1ab34af179b2b058347bedc
-- pq_withdraw (SDK signer): 39e5d9d5279cea03134441a23469b4bc071c61b85855e139d09d9fb3e1d9296a
-- pq_withdraw (offline recovery signer + stellar CLI): a13f3d8451cfbcfbc1f89f718a0d30978ddbb972ab1f2f8061d914f3589b797d
-- CustomAccount __check_auth (ML-DSA-65 enforcing, 3,971,434 CPU instructions): ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154
-- activate_fleet_lockdown (ML-DSA-65, 3,952,671 CPU instructions): c068c9fdfcbb3bcda49125e72440e554bc80794e836e5fc4bed6ab9b365a97c3
-- restore_fleet_normal (ML-DSA-65): b59f5c62f575aa021c0617ac0374d65258e4bd68b43dc811e69c7cc04f1577d7
+- deposit_muxed: 047d6815ffff344f7fa5861b4842cdec2a5bf64136a6bd9bcc80659a5f6c4ccd
+- pq_set_agent_policy: da9c5be3728606a7e6db4f78891755d7b0179094a00fc9f6fec70cf9200eeecd
+- agent_spend: ba3971dbaf08ac09a19c4bd76ae65c615bf3c9316499363ea48ebe1d6d3dcf87
+- Proof #12, CAP-71 delegate_auth agent_spend (Vault Alpha -> agent key, 5,449,773 CPU instructions): 632103b92582179b1f676837b9816952def5e851874ef6858d15366d810db550
+- open_channel: d38c0f1e041f2cd044a9d83b07adf613d564a3e824065dd0bc808b9335c192e5
+- settle_voucher: 326e1c1c66590e7c89463ac63ea19afc19dc47706430c481da11f683446aa298
+- reconcile_direct_muxed_deposit: 0ce1e083b96126c3dbd0745cf451c53f7d87eaf7224a4262b4d74d4113433c8f
+- pq_withdraw (SDK signer): 592408822e0e6508d614ea7265387c1e24ed12369fe0469a6959b8e324a846b5
+- pq_withdraw (offline recovery signer + stellar CLI): 6fc84aaee9e6435ce638eedf7870a78658e3e512e4e2ae34c1df4d48ae34c7a7
+- CustomAccount __check_auth (ML-DSA-65 enforcing, 4,013,461 CPU instructions): fb22c9c881762066bad6b88d75fd1eeb4a12ab658233acd73d69d09946d85e24
+- activate_fleet_lockdown (ML-DSA-65, 3,958,739 CPU instructions): 66841b5a19af46dc540c9ebbfb61d028584dd8385a6e2536934319a7d3066725
+- restore_fleet_normal (ML-DSA-65): 6165e732036945e1649cc2065e0012f9c89b07a431d8aaca70a7872275eb8a32
 
 ## Protocol 30 preview finding
 Recording-mode simulation of a call authorized by a CAP-85 ExternalRef custom account (Vault Alpha) fails with HostError: Error(Context, InternalError), host.0.storage.try_borrow_mut failed. Building the SorobanAuthorizationEntry explicitly and simulating in enforcing mode runs ParsecTreasury __check_auth correctly. POST /api/demo/verify-p30-auth re-checks both behaviours live.
+
+## Test results
+- 131 Rust tests (`cargo test`), 332 TypeScript tests (`pnpm test`: 114 sdk, 30 cli, 19 mcp, 169 api), 22/22 E2E checks (`pnpm test:e2e`) and 18/18 judge checks (`pnpm verify:judge`)
 
 ## More
 - Agent playbook: /skill.md

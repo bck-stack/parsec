@@ -4,14 +4,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  DEMO_MPP_ED25519_SEED_HEX,
   ParsecRpcClient,
   StellarSdk,
   StreamSession,
   buildAgentPolicyScVal,
+  buildDeployFleetVaultPayloadHash,
   buildPqActionMessage,
   buildPqKeyCommitmentScValStruct,
   buildPqSignatureScVal,
   buildPqWithdrawPayloadHash,
+  buildRegisterTokenPayloadHash,
   bytesToHex,
   decodeContractError,
   encodeSubAccountAddress,
@@ -27,8 +30,11 @@ const {
   Address,
   Contract,
   Keypair,
+  Operation,
   StrKey,
   TransactionBuilder,
+  authorizeEntry,
+  buildWithDelegatesEntry,
   hash: sha256,
   nativeToScVal,
   rpc,
@@ -173,6 +179,78 @@ function signGovernance(pqKp, contractId, actionTag, nonce, payloadHash) {
   return buildPqSignatureScVal(pqKp.publicKey, signed.signature);
 }
 
+/**
+ * Invokes `contractId.method(args)` with a CAP-71 `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES`
+ * entry: `account` (a Parsec vault) signs nothing itself (`scvVoid`, so `__check_auth` takes the
+ * delegated path) and the registered agent key `kp` signs the shared payload as its delegate.
+ * Recording-mode simulation does not support delegation, so the entry is built explicitly and
+ * simulated in enforcing mode. With `submit: false` only the simulation verdict is returned.
+ */
+async function submitDelegated(server, kp, account, contractId, method, args, { submit }) {
+  const latest = (await server.getLatestLedger()).sequence;
+  const validUntil = latest + 100;
+  const invokeArgs = new xdr.InvokeContractArgs({
+    contractAddress: Address.fromString(contractId).toScAddress(),
+    functionName: method,
+    args,
+  });
+  const base = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: Address.fromString(account).toScAddress(),
+        nonce: xdr.Int64.fromString(String(BigInt.asIntN(64, BigInt(Date.now()) * 1000n + 7n))),
+        signatureExpirationLedger: validUntil,
+        signature: xdr.ScVal.scvVoid(),
+      })
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(invokeArgs),
+      subInvocations: [],
+    }),
+  });
+  const withDelegates = buildWithDelegatesEntry({
+    entry: base,
+    validUntilLedgerSeq: validUntil,
+    delegates: [{ address: kp.publicKey() }],
+  });
+  const signedEntry = await authorizeEntry(withDelegates, kp, validUntil, NETWORK_PASSPHRASE, kp.publicKey());
+
+  const acc = await server.getAccount(kp.publicKey());
+  const tx = new TransactionBuilder(acc, { fee: "100000", networkPassphrase: NETWORK_PASSPHRASE })
+    .addOperation(
+      Operation.invokeHostFunction({
+        func: xdr.HostFunction.hostFunctionTypeInvokeContract(invokeArgs),
+        auth: [signedEntry],
+      })
+    )
+    .setTimeout(60)
+    .build();
+  const sim = await server.simulateTransaction(tx, undefined, "enforce");
+  if (rpc.Api.isSimulationError(sim)) {
+    const error = String(sim.error).split("\n")[0];
+    if (!submit) return { simulationOk: false, error };
+    throw new Error(`Delegated ${method} simulation failed: ${error}`);
+  }
+  if (!submit) return { simulationOk: true, error: null };
+
+  const cpuInsns = extractCpuInstructions(sim);
+  const assembled = rpc.assembleTransaction(tx, sim).build();
+  assembled.sign(kp);
+  const sent = await server.sendTransaction(assembled);
+  if (sent.status === "ERROR") {
+    throw new Error(`Send failed: ${JSON.stringify(sent.errorResult)}`);
+  }
+  let res = await server.getTransaction(sent.hash);
+  for (let i = 0; i < 30 && res.status === "NOT_FOUND"; i++) {
+    await new Promise((r) => setTimeout(r, 1200));
+    res = await server.getTransaction(sent.hash);
+  }
+  if (res.status !== "SUCCESS") {
+    throw new Error(`Tx ${sent.hash} failed with status ${res.status}`);
+  }
+  return { txHash: sent.hash, res, cpuInsns };
+}
+
 async function main() {
   const secret = process.env.PARSEC_FEE_PAYER_SECRET || getStellarCliSecret(CLI_ALIAS);
   const kp = Keypair.fromSecret(secret);
@@ -181,8 +259,9 @@ async function main() {
   console.log(`Using Testnet account: ${sponsor}`);
 
   const demoSeedHex = process.env.PARSEC_DEMO_PQ_SEED_HEX || "07".repeat(32);
-  const mppSeedHex =
-    process.env.PARSEC_MPP_ED25519_SEED_HEX || crypto.randomBytes(32).toString("hex");
+  // The channel signer defaults to the public demo key so browsers and `parsec pay` can sign
+  // their own vouchers (the API only verifies them). Override for a private channel key.
+  const mppSeedHex = process.env.PARSEC_MPP_ED25519_SEED_HEX || DEMO_MPP_ED25519_SEED_HEX;
   const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(demoSeedHex));
   const mppEdKp = Keypair.fromRawEd25519Seed(Buffer.from(hexToBytes(mppSeedHex)));
   const mppEdPkBytes = new Uint8Array(StrKey.decodeEd25519PublicKey(mppEdKp.publicKey()));
@@ -253,43 +332,74 @@ async function main() {
     fleetManagerId,
   });
 
-  // 4. Three CAP-85 fleet vaults (Alpha, Beta, Gamma)
+  // 4. Three CAP-85 fleet vaults (Alpha, Beta, Gamma), each deploy guardian-signed (`dep_vault`)
   const vaults = [];
+  const split = { coldBps: 7000, reserveBps: 2000, hotBps: 1000 };
   const splitScVal = xdr.ScVal.scvMap([
-    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("cold_bps"), val: xdr.ScVal.scvU32(7000) }),
-    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("hot_bps"), val: xdr.ScVal.scvU32(1000) }),
-    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("reserve_bps"), val: xdr.ScVal.scvU32(2000) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("cold_bps"), val: xdr.ScVal.scvU32(split.coldBps) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("hot_bps"), val: xdr.ScVal.scvU32(split.hotBps) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("reserve_bps"), val: xdr.ScVal.scvU32(split.reserveBps) }),
   ]);
   for (let i = 1; i <= 3; i++) {
+    const salt = new Uint8Array(crypto.randomBytes(32));
+    const taxUnlock = BigInt(Math.floor(Date.now() / 1000) + 86400);
+    const fleetNonce = BigInt((await client.getFleetStatus()).pq_nonce ?? 0);
+    const deployHash = buildDeployFleetVaultPayloadHash({
+      salt,
+      vaultGuardianAlg: "ml-dsa-65",
+      vaultGuardianPkHash: pqKp.pkHash,
+      priceGuardId,
+      split,
+      taxUnlockTimestamp: taxUnlock,
+    });
     const { txHash, res } = await invoke(server, kp, fleetManagerId, "deploy_fleet_vault", [
-      xdr.ScVal.scvBytes(crypto.randomBytes(32)),
+      xdr.ScVal.scvBytes(Buffer.from(salt)),
       buildPqKeyCommitmentScValStruct("ml-dsa-65", pqKp.pkHash),
       Address.fromString(priceGuardId).toScVal(),
       splitScVal,
-      nativeToScVal(BigInt(Math.floor(Date.now() / 1000) + 86400), { type: "u64" }),
+      nativeToScVal(taxUnlock, { type: "u64" }),
+      nativeToScVal(fleetNonce, { type: "u64" }),
+      signGovernance(pqKp, fleetManagerId, "dep_vault", fleetNonce, deployHash),
     ]);
     const vaultAddr = String(scValToNative(res.returnValue));
     vaults.push(vaultAddr);
     console.log(`Deployed Fleet Vault #${i}: ${vaultAddr}`);
-    record(null, `Deploy Fleet Vault #${i}`, txHash);
+    record(null, `Deploy Fleet Vault #${i} (ML-DSA-65 dep_vault)`, txHash);
   }
   const vaultAlpha = vaults[0];
+
+  // 4b. Guardian-signed token registry: agent_spend prices each SAC with its registered symbol.
+  for (const [vi, vaultId] of vaults.entries()) {
+    for (const [tokenId, symbol] of [
+      [XLM_SAC_ID, "XLM"],
+      [USDC_SAC_ID, "USDC"],
+    ]) {
+      const nonce = BigInt(await client.readContractView(vaultId, "get_nonce"));
+      const { txHash } = await invoke(server, kp, vaultId, "pq_register_token", [
+        Address.fromString(tokenId).toScVal(),
+        nativeToScVal(symbol, { type: "symbol" }),
+        nativeToScVal(nonce, { type: "u64" }),
+        signGovernance(pqKp, vaultId, "reg_token", nonce, buildRegisterTokenPayloadHash(tokenId, symbol)),
+      ]);
+      record(null, `pq_register_token (${symbol} SAC -> "${symbol}", vault #${vi + 1})`, txHash);
+    }
+  }
 
   // 5. parsec-channel
   console.log("Deploying parsec-channel...");
   const channelId = stellarDeploy(wasmHashes.channel, []);
   console.log("parsec-channel:", channelId);
 
-  // 6. deposit_muxed on Vault Alpha (W... #4021, 2 XLM -> 70/20/10)
+  // 6. deposit_muxed on Vault Alpha (W... #4021, 30 XLM -> 70/20/10 so AgentHot starts at 3.0 XLM)
   const sampleMuxedAddress = encodeSubAccountAddress(vaultAlpha, 4021);
   {
     const { txHash } = await invoke(server, kp, vaultAlpha, "deposit_muxed", [
       Address.fromString(sponsor).toScVal(),
       Address.fromString(sampleMuxedAddress).toScVal(),
       Address.fromString(XLM_SAC_ID).toScVal(),
-      nativeToScVal(20_000_000n, { type: "i128" }),
+      nativeToScVal(300_000_000n, { type: "i128" }),
     ]);
-    record("depositMuxed", "deposit_muxed (W... #4021, 2 XLM -> 70/20/10)", txHash);
+    record("depositMuxed", "deposit_muxed (W... #4021, 30 XLM -> 70/20/10)", txHash);
   }
 
   // 7. ML-DSA-65 signed pq_set_agent_policy + one bounded agent_spend proof
@@ -322,6 +432,70 @@ async function main() {
     ]);
     const usdE7 = String(scValToNative(spend.res.returnValue));
     record("agentSpend", "agent_spend (0.01 XLM, SEP-40 bounded)", spend.txHash, { usdE7 });
+  }
+
+  // 7b. Proof #12: live CAP-71 delegate_auth agent_spend. Vault Alpha authorizes its own
+  // agent_spend through __check_auth with no PQ signature; the vault delegates authentication to
+  // the registered agent key (the sponsor), and __check_auth only accepts Vault.agent_spend
+  // contexts. A vault-level delegated-spend policy (agent = Vault Alpha) bounds the spend.
+  const delegatedVerification = {};
+  {
+    const nowSecs = BigInt(Math.floor(Date.now() / 1000));
+    const vaultPolicy = buildAgentPolicyScVal({
+      agent: vaultAlpha,
+      dailyUsdCapE7: 50_000_000n, // $5.00
+      perTxUsdCapE7: 10_000_000n, // $1.00
+      minIntervalSecs: 0n,
+      allowlist: [sponsor],
+      expiresAt: nowSecs + 86_400n * 365n,
+      revoked: false,
+    });
+    const nonce = BigInt(await client.readContractView(vaultAlpha, "get_nonce"));
+    const policyHash = new Uint8Array(sha256(Buffer.from(vaultPolicy.toXDR())));
+    const setPolicy = await invoke(server, kp, vaultAlpha, "pq_set_agent_policy", [
+      vaultPolicy,
+      nativeToScVal(nonce, { type: "u64" }),
+      signGovernance(pqKp, vaultAlpha, "set_agent", nonce, policyHash),
+    ]);
+    record(null, "pq_set_agent_policy (delegated-spend policy, agent = Vault Alpha)", setPolicy.txHash);
+
+    const spendArgs = [
+      Address.fromString(vaultAlpha).toScVal(),
+      Address.fromString(XLM_SAC_ID).toScVal(),
+      Address.fromString(sponsor).toScVal(),
+      nativeToScVal(100_000n, { type: "i128" }),
+      nativeToScVal("XLM", { type: "symbol" }),
+    ];
+    const delegated = await submitDelegated(server, kp, vaultAlpha, vaultAlpha, "agent_spend", spendArgs, {
+      submit: true,
+    });
+    const usdE7 = String(scValToNative(delegated.res.returnValue));
+    record(
+      "delegatedAgentSpend",
+      "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> agent key, 0.01 XLM)",
+      delegated.txHash,
+      { usdE7, cpuInstructions: delegated.cpuInsns, delegate: sponsor }
+    );
+
+    // Read-only: the same delegate trying SAC.transfer(Vault Alpha -> sponsor) must be rejected.
+    const drain = await submitDelegated(
+      server,
+      kp,
+      vaultAlpha,
+      XLM_SAC_ID,
+      "transfer",
+      [
+        Address.fromString(vaultAlpha).toScVal(),
+        Address.fromString(sponsor).toScVal(),
+        nativeToScVal(1_000_000n, { type: "i128" }),
+      ],
+      { submit: false }
+    );
+    if (drain.simulationOk) {
+      throw new Error("Delegated SAC.transfer from Vault Alpha unexpectedly passed simulation");
+    }
+    delegatedVerification.delegatedSacTransfer = `rejected in enforcing simulation (${drain.error})`;
+    console.log("  [verify] delegated SAC.transfer drain:", delegatedVerification.delegatedSacTransfer);
   }
 
   // 8. open_channel #1 + 10 off-chain vouchers + settle_voucher + reconcile
@@ -517,6 +691,17 @@ async function main() {
       vaultAlphaIsLockdownImage: true,
       agentSpendDuringLockdown: `ContractError #${lockedSpend.code} (${lockedSpend.qualifiedName})`,
     };
+    // Read-only views stay available on the lockdown image (guard checks never crash).
+    const lockedPolicy = await client.readContractView(vaultAlpha, "get_agent_policy", [
+      Address.fromString(sponsor).toScVal(),
+    ]);
+    const lockedSymbol = await client.readContractView(vaultAlpha, "get_token_symbol", [
+      Address.fromString(XLM_SAC_ID).toScVal(),
+    ]);
+    if (!lockedPolicy || lockedSymbol !== "XLM") {
+      throw new Error("Lockdown image did not serve get_agent_policy / get_token_symbol");
+    }
+    lockdownVerification.readOnlyViewsDuringLockdown = "get_agent_policy, get_subaccount_total, get_token_symbol";
     console.log("  [verify] Vault Alpha is_lockdown_image() = true; agent_spend ->", lockdownVerification.agentSpendDuringLockdown);
 
     const restNonce = lockNonce + 1n;
@@ -562,6 +747,18 @@ async function main() {
     redteamVerification.overUsdCap = `ContractError #${overCap.code} (${overCap.qualifiedName})`;
     redteamVerification.unlistedRecipient = `ContractError #${unlisted.code} (${unlisted.qualifiedName})`;
     redteamVerification.staleOracle = `ContractError #${stale.code} (${stale.qualifiedName})`;
+    // USDC priced as XLM: the guardian-registered symbol for the USDC SAC is "USDC".
+    const spoofed = await simulateExpectError(server, kp, vaultAlpha, "agent_spend", [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(USDC_SAC_ID).toScVal(),
+      Address.fromString(sponsor).toScVal(),
+      nativeToScVal(100_000n, { type: "i128" }),
+      nativeToScVal("XLM", { type: "symbol" }),
+    ], "TreasuryError");
+    if (spoofed.code !== 21) {
+      throw new Error(`Expected TreasuryError #21 for USDC priced as XLM, got ${spoofed.qualifiedName}`);
+    }
+    redteamVerification.tokenSymbolSpoof = `ContractError #${spoofed.code} (${spoofed.qualifiedName})`;
     console.log("  [verify] red-team:", redteamVerification);
   }
 
@@ -586,7 +783,7 @@ async function main() {
     sampleMuxedAddress,
     activeChannelId,
     lockdownVerification,
-    redteamVerification,
+    redteamVerification: { ...redteamVerification, ...delegatedVerification },
     proofs,
     recentTxs: [...recentTxs].reverse(),
   };

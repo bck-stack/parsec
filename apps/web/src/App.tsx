@@ -1,6 +1,7 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
+  DEMO_MPP_ED25519_SEED_HEX,
   buildPqActionMessage,
   buildPqWithdrawPayloadHash,
   bytesToHex,
@@ -9,6 +10,7 @@ import {
   hexToBytes,
   isValidMuxedContract,
   signPqAction,
+  signVoucherBatch,
 } from "@parsec/sdk";
 import { AgentQuickConnect } from "./components/AgentQuickConnect.js";
 import { CpuCostComparison } from "./components/CpuCostComparison.js";
@@ -25,12 +27,26 @@ import { ProofLedger } from "./components/ProofLedger.js";
 import { WebhookInspector } from "./components/WebhookInspector.js";
 import { WaterfallBar } from "./components/WaterfallBar.js";
 import { contractUrl, formatInt, formatXlm, shortHash } from "./format.js";
+import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp.js";
 import type { BucketSnapshot, ParsecState, RedteamResult, SettleResult, StatsPayload } from "./types.js";
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const DEMO_SEED_HEX = "07".repeat(32);
 const ED25519_BASELINE_FALLBACK = 820_000;
 const TELEGRAM_BOT_URL = "https://t.me/parsec_treasury_bot";
+const STREAM_TOKENS = 40;
+
+/** `GET /api/mpp/session`: what a client-signed voucher batch must match. */
+interface MppSessionInfo {
+  networkPassphrase: string;
+  channelContract: string;
+  channelId: string;
+  startSeq: number;
+  startStroops: string;
+  rateStroopsPerToken: string;
+  maxTokens: number;
+  demoSignerMatchesChannel: boolean;
+}
 
 /** [attack id, label, expected verdict (technical), expected verdict (plain)] */
 const ATTACKS: Array<[string, string, string, string]> = [
@@ -93,6 +109,25 @@ function TxLink({ label, hash, url }: { label: string; hash: string; url: string
 }
 
 type AppView = { view: "main" | "stats"; snapshot: string | null };
+
+/** Public `?tab=` deep-link names (used by the Telegram bot's Mini App buttons) and the tab each opens. */
+const DEEP_LINK_TABS: Record<string, MissionTab | "proofs"> = {
+  mpp: "stream",
+  stream: "stream",
+  redteam: "redteam",
+  qday: "qday",
+  lockdown: "qday",
+  vault: "muxed",
+  muxed: "muxed",
+  proofs: "proofs",
+};
+const TAB_DEEP_LINK: Record<MissionTab, string> = { stream: "mpp", redteam: "redteam", qday: "qday", muxed: "vault" };
+
+/** Initial `?tab=` deep link: a lifecycle tab, or `proofs` to scroll to the Proof Ledger. */
+function readDeepLinkTab(): MissionTab | "proofs" | null {
+  const tab = (new URLSearchParams(window.location.search).get("tab") ?? "").toLowerCase();
+  return DEEP_LINK_TABS[tab] ?? null;
+}
 
 function readView(): AppView {
   const params = new URLSearchParams(window.location.search);
@@ -322,8 +357,13 @@ export default function App() {
   const [state, setState] = useState<ParsecState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
   const [loadingState, setLoadingState] = useState(true);
-  const [activeTab, setActiveTab] = useState<MissionTab>("stream");
-  const [fleetDrawerOpen, setFleetDrawerOpen] = useState(false);
+  // `?tab=` deep link (Telegram Mini App buttons): read once on first render.
+  const [deepLink] = useState(readDeepLinkTab);
+  const [inTelegram] = useState(isTelegramMiniApp);
+  const [activeTab, setActiveTabState] = useState<MissionTab>(() =>
+    deepLink && deepLink !== "proofs" ? deepLink : "stream"
+  );
+  const [fleetDrawerOpen, setFleetDrawerOpen] = useState(deepLink === "qday");
   const [statsPayload, setStatsPayload] = useState<StatsPayload | null>(null);
   const onLiveStats = useCallback((p: StatsPayload) => setStatsPayload(p), []);
 
@@ -341,6 +381,8 @@ export default function App() {
   const [settling, setSettling] = useState(false);
   const [settleResult, setSettleResult] = useState<SettleResult | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
+  /** Who signed the vouchers of the last stream: this browser (client) or the legacy server path. */
+  const [voucherSigner, setVoucherSigner] = useState<"client" | "server" | null>(null);
 
   // Tab 2: Red-team arena
   const [redteamBusy, setRedteamBusy] = useState<string | null>(null);
@@ -364,6 +406,8 @@ export default function App() {
     fleetVaultsLocked: number;
   } | null>(null);
   const [qdayError, setQdayError] = useState<string | null>(null);
+  /** ISO time of the scheduled demo auto-restore (lockdown signed with the public demo seed). */
+  const [autoRestoreAt, setAutoRestoreAt] = useState<string | null>(null);
 
   // Tab 4: W... studio and offline recovery
   const [studioContract, setStudioContract] = useState("");
@@ -402,6 +446,25 @@ export default function App() {
     void refreshState();
   }, [refreshState]);
 
+  // Telegram Mini App bridge: before first paint so `data-tg` styles apply without a flash.
+  useLayoutEffect(() => {
+    initTelegramMiniApp();
+  }, []);
+
+  const setActiveTab = (tab: MissionTab) => {
+    setActiveTabState(tab);
+    writeUrl({ tab: TAB_DEEP_LINK[tab] }, false);
+  };
+
+  // Deep links land on their section once the first live state has rendered (stable layout).
+  const deepLinkScrolled = useRef(false);
+  useEffect(() => {
+    if (deepLinkScrolled.current || !deepLink || loadingState || appView.view !== "main") return;
+    deepLinkScrolled.current = true;
+    const target = document.getElementById(deepLink === "proofs" ? "proof-ledger" : "mission-tabs");
+    target?.scrollIntoView({ block: "start" });
+  }, [deepLink, loadingState, appView.view]);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(MODE_STORAGE_KEY, mode);
@@ -433,6 +496,24 @@ export default function App() {
   }, [studioContract, studioId]);
 
   const lockdownActive = Boolean(state?.fleet?.lockdownActive);
+
+  // When the page opens on a locked fleet, show the pending demo auto-restore time (if any).
+  useEffect(() => {
+    if (!lockdownActive) {
+      setAutoRestoreAt(null);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/demo/qday-auto-restore")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s: { restoreAt?: string | null } | null) => {
+        if (!cancelled && s?.restoreAt) setAutoRestoreAt(s.restoreAt);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [lockdownActive]);
   const vaultAlpha = state?.vaults[0] ?? null;
   const channelRecipientW =
     state?.channel?.recipientAddress && state.channel.recipientMuxedId
@@ -440,54 +521,125 @@ export default function App() {
       : (state?.sampleMuxedAddress ?? "");
   const xlmPrice = meteringPrice ?? state?.priceGuard?.priceUsd ?? null;
 
-  const startStream = () => {
-    setStreamError(null);
-    setSettleResult(null);
-    setStreamText("");
-    setUsdCost(null);
-    setStreaming(true);
+  const applyStreamSession = (payload: { startSeq: number; cursorSource: string; xlmPriceUsd: number | null }) => {
+    setStreamStartSeq(payload.startSeq);
+    setCursorSource(payload.cursorSource);
+    setMeteringPrice(payload.xlmPriceUsd);
+  };
 
-    const url = `/api/mpp/stream?prompt=${encodeURIComponent(prompt)}&maxTokens=40`;
+  const applyStreamTick = (payload: {
+    token: string;
+    seq: number;
+    cumulativeStroops: string;
+    usdCost: string | null;
+    xlmPriceUsd: number | null;
+    voucherSigHex: string;
+  }) => {
+    setStreamText((prev) => prev + payload.token);
+    setStreamSeq(payload.seq);
+    setCumulativeStroops(payload.cumulativeStroops);
+    setUsdCost(payload.usdCost);
+    setMeteringPrice(payload.xlmPriceUsd);
+    setVoucherSigHex(payload.voucherSigHex);
+  };
+
+  /** Legacy server-signed stream, used only when the channel key is not the public demo signer. */
+  const startServerSignedStream = () => {
+    const url = `/api/mpp/stream?prompt=${encodeURIComponent(prompt)}&maxTokens=${STREAM_TOKENS}`;
     const es = new EventSource(url);
-
-    es.addEventListener("session", (ev) => {
-      const payload = JSON.parse((ev as MessageEvent).data) as {
-        startSeq: number;
-        cursorSource: string;
-        xlmPriceUsd: number | null;
-      };
-      setStreamStartSeq(payload.startSeq);
-      setCursorSource(payload.cursorSource);
-      setMeteringPrice(payload.xlmPriceUsd);
-    });
-
-    es.onmessage = (ev) => {
-      const payload = JSON.parse(ev.data) as {
-        token: string;
-        seq: number;
-        cumulativeStroops: string;
-        usdCost: string | null;
-        xlmPriceUsd: number | null;
-        voucherSigHex: string;
-      };
-      setStreamText((prev) => prev + payload.token);
-      setStreamSeq(payload.seq);
-      setCumulativeStroops(payload.cumulativeStroops);
-      setUsdCost(payload.usdCost);
-      setMeteringPrice(payload.xlmPriceUsd);
-      setVoucherSigHex(payload.voucherSigHex);
-    };
-
+    es.addEventListener("session", (ev) => applyStreamSession(JSON.parse((ev as MessageEvent).data)));
+    es.onmessage = (ev) => applyStreamTick(JSON.parse(ev.data));
     es.addEventListener("done", () => {
       es.close();
       setStreaming(false);
     });
-
     es.onerror = () => {
       es.close();
       setStreaming(false);
       setStreamError("SSE stream interrupted before completion.");
     };
+  };
+
+  /**
+   * Client-signed stream: this browser signs one Ed25519 voucher per token with the public demo
+   * channel key, and the server verifies each signature against the channel's on-chain
+   * commitment key before it releases the matching token. The server never holds the key.
+   */
+  const startClientSignedStream = async (session: MppSessionInfo) => {
+    const vouchers = signVoucherBatch({
+      networkPassphrase: session.networkPassphrase,
+      contractId: session.channelContract,
+      channelId: session.channelId,
+      rateStroopsPerToken: session.rateStroopsPerToken,
+      startSeq: session.startSeq,
+      startStroops: session.startStroops,
+      count: Math.min(STREAM_TOKENS, session.maxTokens),
+      ed25519Seed32: hexToBytes(DEMO_MPP_ED25519_SEED_HEX),
+    });
+    const res = await fetch("/api/mpp/stream", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "text/event-stream" },
+      body: JSON.stringify({
+        prompt,
+        channelId: session.channelId,
+        startSeq: session.startSeq,
+        startStroops: session.startStroops,
+        vouchers,
+      }),
+    });
+    if (!res.ok || !res.body) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || `Stream request failed (HTTP ${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf("\n\n");
+      while (split !== -1) {
+        const block = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        split = buffer.indexOf("\n\n");
+        let event = "message";
+        const data: string[] = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) event = line.slice(6).trim();
+          else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+        }
+        if (data.length === 0) continue;
+        const payload = JSON.parse(data.join("\n"));
+        if (event === "session") applyStreamSession(payload);
+        else if (event === "rejected") {
+          setStreamError(`Server rejected voucher seq ${payload.seq} (${payload.reason}); no token released.`);
+        } else if (event === "message") applyStreamTick(payload);
+      }
+    }
+  };
+
+  const startStream = async () => {
+    setStreamError(null);
+    setSettleResult(null);
+    setStreamText("");
+    setUsdCost(null);
+    setStreaming(true);
+    try {
+      const sessionRes = await fetch("/api/mpp/session");
+      const session = sessionRes.ok ? ((await sessionRes.json()) as MppSessionInfo) : null;
+      if (session?.demoSignerMatchesChannel) {
+        setVoucherSigner("client");
+        await startClientSignedStream(session);
+        setStreaming(false);
+        return;
+      }
+      setVoucherSigner("server");
+      startServerSignedStream();
+    } catch (err) {
+      setStreaming(false);
+      setStreamError(err instanceof Error ? err.message : "Stream failed");
+    }
   };
 
   const settleOnChain = async () => {
@@ -585,6 +737,7 @@ export default function App() {
         ed25519BaselineCpu: body.ed25519BaselineCpu,
         fleetVaultsLocked: body.fleetVaultsLocked,
       });
+      setAutoRestoreAt(restore ? null : typeof body.autoRestoreAt === "string" ? body.autoRestoreAt : null);
       await refreshState();
     } catch (err) {
       setQdayError(err instanceof Error ? err.message : "Q-Day action failed");
@@ -651,10 +804,14 @@ export default function App() {
     appView.view === "stats" ? (statsTelemetry ?? stateTelemetry) : (stateTelemetry ?? statsTelemetry);
 
   return (
-    <div className="min-h-screen bg-[#090C12] text-[#F4F1EA]">
-      <header className="border-b border-slate-800/80 bg-[#0D111A]" data-testid="app-header">
+    <div className="parsec-shell min-h-screen bg-[#090C12] text-[#F4F1EA]">
+      <header className="parsec-header border-b border-slate-800/80 bg-[#0D111A]" data-testid="app-header">
         {/* One row from xl (1280px) up; below that the nav drops to its own full-width row and its pills wrap. */}
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 xl:flex-nowrap">
+        <div
+          className={`mx-auto flex max-w-7xl flex-wrap items-center justify-between px-4 sm:px-6 xl:flex-nowrap ${
+            inTelegram ? "gap-2 py-2.5" : "gap-3 py-3.5"
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-3">
             <div className="mono-tabular flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#F59E0B]/40 bg-[#111622] text-sm font-bold text-[#F59E0B]">
               P30
@@ -691,26 +848,32 @@ export default function App() {
               Live Stats
             </button>
             <ContractsMenu state={state} onRefresh={() => void refreshState({ fresh: true })} />
-            <a
-              href={TELEGRAM_BOT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="telegram-bot-link"
-              aria-label="Telegram Bot @parsec_treasury_bot (opens in a new tab)"
-              title="@parsec_treasury_bot: read-only live checks (/fleet, /check, /stats, /proofs)"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-sky-400/40 bg-sky-400/10 px-2.5 py-1.5 font-medium text-sky-300 hover:bg-sky-400/20"
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current">
-                <path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.6-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.1l-4.7-1.5c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3Z" />
-              </svg>
-              Telegram Bot
-            </a>
-            <a
-              href="/api/recovery-html"
-              className="whitespace-nowrap rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 py-1.5 font-medium text-[#F59E0B] hover:bg-[#F59E0B]/20"
-            >
-              Offline Recovery (0 CDN)
-            </a>
+            {/* Inside the Telegram Mini App the user is already in the bot, so the external link is hidden. */}
+            {!inTelegram && (
+              <a
+                href={TELEGRAM_BOT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="telegram-bot-link"
+                aria-label="Telegram Bot @parsec_treasury_bot (opens in a new tab)"
+                title="@parsec_treasury_bot: read-only live checks (/fleet, /check, /stats, /proofs)"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-sky-400/40 bg-sky-400/10 px-2.5 py-1.5 font-medium text-sky-300 hover:bg-sky-400/20"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current">
+                  <path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.6-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.1l-4.7-1.5c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3Z" />
+                </svg>
+                Telegram Bot
+              </a>
+            )}
+            {/* In Telegram the offline recovery download stays in tab 4 (vault) to keep the header to one nav row. */}
+            {!inTelegram && (
+              <a
+                href="/api/recovery-html"
+                className="whitespace-nowrap rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 py-1.5 font-medium text-[#F59E0B] hover:bg-[#F59E0B]/20"
+              >
+                Offline Recovery (0 CDN)
+              </a>
+            )}
           </nav>
         </div>
       </header>
@@ -854,7 +1017,12 @@ export default function App() {
           </div>
         )}
 
-        <nav aria-label={copy.lifecycle} className="space-y-2 border-b border-slate-800 pb-3" data-testid="lifecycle-tabs">
+        <nav
+          id="mission-tabs"
+          aria-label={copy.lifecycle}
+          className="scroll-mt-3 space-y-2 border-b border-slate-800 pb-3"
+          data-testid="lifecycle-tabs"
+        >
           <div className="text-[11px] font-medium uppercase tracking-[0.18em] text-slate-400">
             {copy.lifecycle}
           </div>
@@ -918,15 +1086,26 @@ export default function App() {
                     10,000 stroops/token · {xlmPrice !== null ? `$${xlmPrice.toFixed(4)} XLM/USD (Reflector)` : "price unavailable"}
                   </span>
                 </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-400">Voucher signer</span>
+                  <span className="mono-tabular text-right text-slate-200">
+                    {voucherSigner === "server" ? "server (legacy fallback)" : "your browser, server verifies"}
+                  </span>
+                </div>
               </div>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Your browser signs one Ed25519 voucher per token with the public Testnet demo channel key. The API
+                checks each signature against the channel&apos;s on-chain commitment key before it releases that token,
+                and never holds the key.
+              </p>
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
                   disabled={streaming}
-                  onClick={startStream}
+                  onClick={() => void startStream()}
                   className="rounded-lg bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#090C12] hover:bg-[#F59E0B]/90 disabled:opacity-50"
                 >
-                  {streaming ? "Streaming..." : "Stream 40 Tokens (0 gas per token)"}
+                  {streaming ? "Streaming..." : `Stream ${STREAM_TOKENS} Tokens (0 gas per token)`}
                 </button>
                 <button
                   type="button"
@@ -1190,6 +1369,16 @@ export default function App() {
                   {qdayBusy && lockdownActive ? "Restoring..." : "Restore Normal Fleet (ML-DSA-65)"}
                 </button>
               </div>
+              {lockdownActive && (
+                <div className="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 text-xs text-[#F4F1EA]">
+                  <div className="font-semibold text-[#F59E0B]">Shared demo safeguard</div>
+                  <p className="mt-1 text-slate-300">
+                    {autoRestoreAt
+                      ? `This lockdown used the public demo seed, so the server signs restore_fleet_normal automatically at ${new Date(autoRestoreAt).toLocaleTimeString()}. Restore now with the button above to cancel the timer.`
+                      : "The fleet is frozen. Use Restore Normal Fleet above. A lockdown signed with the public demo seed is also restored by the server 120 seconds later, so the next visitor never finds a frozen demo."}
+                  </p>
+                </div>
+              )}
               <ErrorNote message={qdayError} />
               {qdayMetrics && (
                 <div className="space-y-2 rounded-lg bg-[#090C12] p-3 text-xs">
@@ -1361,7 +1550,9 @@ export default function App() {
           </section>
         )}
 
-        <ProofLedger state={state} mode={mode} />
+        <div id="proof-ledger" className="scroll-mt-3" data-testid="proof-ledger">
+          <ProofLedger state={state} mode={mode} />
+        </div>
       </main>
       )}
     </div>

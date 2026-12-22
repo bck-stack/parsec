@@ -111,3 +111,104 @@ export class StreamSession {
     };
   }
 }
+
+/**
+ * Public Testnet demo channel signer: the 32-byte Ed25519 seed `deploy-testnet.mjs` commits to
+ * in `open_channel` (unless `PARSEC_MPP_ED25519_SEED_HEX` overrides it). It is published so any
+ * browser or CLI can play the paying client and sign vouchers itself. Vouchers can only move the
+ * channel deposit to the recipient fixed on-chain, but never reuse this seed for real funds.
+ */
+export const DEMO_MPP_ED25519_SEED_HEX = "0d".repeat(32);
+
+/** Raw 32-byte Ed25519 public key for a 32-byte seed. */
+export function ed25519PublicKeyFromSeed(ed25519Seed32: Uint8Array): Uint8Array {
+  if (ed25519Seed32.length !== 32) {
+    throw new Error("Ed25519 seed must be 32 bytes");
+  }
+  const kp = Keypair.fromRawEd25519Seed(Buffer.from(ed25519Seed32));
+  return new Uint8Array(kp.rawPublicKey());
+}
+
+/** One client-signed MPP voucher: `ed25519(prepareVoucherMessage(channel, cumulative, seq))`. */
+export interface SignedVoucher {
+  seq: number;
+  cumulativeStroops: string;
+  signatureHex: string;
+}
+
+export interface VoucherBatchParams {
+  networkPassphrase: string;
+  contractId: string;
+  channelId: bigint | number | string;
+  rateStroopsPerToken: bigint | number | string;
+  /** Last sequence already covered (the session cursor); the first voucher uses `startSeq + 1`. */
+  startSeq: number;
+  /** Cumulative stroops already covered; voucher `k` commits to `startStroops + k * rate`. */
+  startStroops: bigint | string;
+  count: number;
+}
+
+/**
+ * Signs `count` consecutive per-token vouchers on the client. The server never needs the
+ * signing seed: it verifies each signature against the channel's on-chain commitment key
+ * before releasing the matching token.
+ */
+export function signVoucherBatch(
+  params: VoucherBatchParams & { ed25519Seed32: Uint8Array }
+): SignedVoucher[] {
+  if (!Number.isInteger(params.count) || params.count <= 0) {
+    throw new Error("count must be a positive integer");
+  }
+  const session = new StreamSession({
+    networkPassphrase: params.networkPassphrase,
+    contractId: params.contractId,
+    channelId: BigInt(params.channelId),
+    rateStroopsPerToken: BigInt(params.rateStroopsPerToken),
+    ed25519Seed32: params.ed25519Seed32,
+    initialSeq: params.startSeq,
+    initialStroops: BigInt(params.startStroops),
+  });
+  const out: SignedVoucher[] = [];
+  for (let i = 0; i < params.count; i++) {
+    const tick = session.issueNextTokenVoucher(1);
+    out.push({ seq: tick.seq, cumulativeStroops: tick.cumulativeStroops, signatureHex: tick.voucherSigHex });
+  }
+  return out;
+}
+
+export type VoucherCheck =
+  | { ok: true }
+  | { ok: false; reason: "sequence" | "amount" | "signature" | "format" };
+
+/**
+ * Server-side check of voucher `index` (0-based) in a client-signed batch: it must extend the
+ * session cursor by exactly one sequence number and exactly one token's price, and carry a valid
+ * Ed25519 signature from the channel commitment key.
+ */
+export function checkStreamVoucher(
+  params: Omit<VoucherBatchParams, "count"> & { commitmentPublicKey32: Uint8Array },
+  index: number,
+  voucher: SignedVoucher
+): VoucherCheck {
+  const rate = BigInt(params.rateStroopsPerToken);
+  if (!/^[0-9a-fA-F]{128}$/.test(voucher.signatureHex) || !/^\d+$/.test(voucher.cumulativeStroops)) {
+    return { ok: false, reason: "format" };
+  }
+  if (voucher.seq !== params.startSeq + index + 1) {
+    return { ok: false, reason: "sequence" };
+  }
+  const expected = BigInt(params.startStroops) + rate * BigInt(index + 1);
+  const cumulative = BigInt(voucher.cumulativeStroops);
+  if (cumulative !== expected) {
+    return { ok: false, reason: "amount" };
+  }
+  const msg = prepareVoucherMessage({
+    networkPassphrase: params.networkPassphrase,
+    contractId: params.contractId,
+    channelId: BigInt(params.channelId),
+    cumulativeAmount: cumulative,
+    seq: voucher.seq,
+  });
+  const sig = new Uint8Array(Buffer.from(voucher.signatureHex, "hex"));
+  return verifyVoucher(params.commitmentPublicKey32, msg, sig) ? { ok: true } : { ok: false, reason: "signature" };
+}

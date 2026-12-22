@@ -56,6 +56,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
 
   const vaultNames = ["vaultAlpha", "vaultBeta", "vaultGamma"];
   const xlm = Address.fromString(c.xlmSacId).toScVal();
+  const usdc = c.usdcSacId ? Address.fromString(c.usdcSacId).toScVal() : null;
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
   const sampleId = nativeToScVal(4021n, { type: "u64" });
   const add = (name: string, contractId: string, key: xdr.ScVal) =>
@@ -68,17 +69,28 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     add(`${v} TotalTracked XLM`, vaultId, dataKey("TotalTracked", xlm));
     add(`${v} SubAccountTotal #4021`, vaultId, dataKey("SubAccountTotal", sampleId, xlm));
     add(`${v} SubAccount #4021`, vaultId, dataKey("SubAccount", sampleId));
+    add(`${v} TokenSymbol XLM`, vaultId, dataKey("TokenSymbol", xlm));
+    if (usdc) add(`${v} TokenSymbol USDC`, vaultId, dataKey("TokenSymbol", usdc));
     if (agent) {
       add(`${v} AgentPolicy`, vaultId, dataKey("AgentPolicyKey", agent));
       add(`${v} DelegateSigner`, vaultId, dataKey("DelegateSigner", agent));
       add(`${v} AgentLastTx`, vaultId, dataKey("AgentLastTx", agent));
     }
+    // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
+    const self = Address.fromString(vaultId).toScVal();
+    add(`${v} delegated-spend AgentPolicy`, vaultId, dataKey("AgentPolicyKey", self));
+    add(`${v} delegated-spend AgentLastTx`, vaultId, dataKey("AgentLastTx", self));
   });
   if (c.channelId) {
     const channelId = BigInt(deploy.activeChannelId || "1");
     add(`channel #${channelId} state`, c.channelId, dataKey("Channel", nativeToScVal(channelId, { type: "u64" })));
   }
-  if (c.fleetManagerId) add("fleetManager FleetVaults registry", c.fleetManagerId, dataKey("FleetVaults"));
+  if (c.fleetManagerId) {
+    c.treasuryVaults.forEach((_, i) =>
+      add(`fleetManager FleetVaultAt #${i}`, c.fleetManagerId, dataKey("FleetVaultAt", xdr.ScVal.scvU32(i)))
+    );
+    add("fleetManager FleetVaults registry (legacy)", c.fleetManagerId, dataKey("FleetVaults"));
+  }
   return out;
 }
 

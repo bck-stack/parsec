@@ -94,6 +94,8 @@ export interface ChannelCursorResult {
   lastSeq: number;
   settledStroops: string;
   depositStroops: string;
+  /** Hex of the on-chain `commitment_ed25519_pk` that must sign every voucher. */
+  commitmentPkHex?: string | null;
 }
 
 export interface MeteringPrice {
@@ -381,6 +383,7 @@ export class LiveStellarRelay implements ParsecRelay {
       lastSeq: ch.lastSeq,
       settledStroops: ch.settledAmount.toString(),
       depositStroops: ch.deposit.toString(),
+      commitmentPkHex: ch.commitmentPkHex,
     };
   }
 
@@ -644,8 +647,8 @@ export class LiveStellarRelay implements ParsecRelay {
     domain: ParsecErrorDomain,
     explanation: string
   ): Promise<RedteamResult> {
-    const sponsor = this.getSponsorKeypair();
-    const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
+    // Read-only simulation: the registered agent's public key is enough, no secret is needed.
+    const account = await this.rpcClient.server.getAccount(this.agentPublicKey());
     const tx = new TransactionBuilder(account, {
       fee: "100000",
       networkPassphrase: this.cfg.networkPassphrase,
@@ -686,8 +689,7 @@ export class LiveStellarRelay implements ParsecRelay {
     if (!vaultId) {
       throw new Error("No treasury vault deployed");
     }
-    const sponsor = this.getSponsorKeypair();
-    const agentScVal = Address.fromString(sponsor.publicKey()).toScVal();
+    const agentScVal = Address.fromString(this.agentPublicKey()).toScVal();
     const tokenScVal = Address.fromString(xlmSacId).toScVal();
     const xlmSymbol = nativeToScVal("XLM", { type: "symbol" });
 
@@ -1142,15 +1144,21 @@ export class LiveStellarRelay implements ParsecRelay {
       throw new Error("Vault Alpha, parsec-price-guard and parsec-fleet-manager must be deployed");
     }
     const agent = this.agentPublicKey();
+    // Policy and bucket views are optional: a vault image without them (for example an older
+    // lockdown WASM) must still yield a complete observation instead of failing the whole check.
+    // While the fleet is locked down, both simulations report LockdownError #100, which is the
+    // expected lockdown telemetry.
     const [network, latest, xlm, usdc, policy, buckets, fleet, allow, block] = await Promise.all([
       this.rpcClient.server.getNetwork(),
       this.rpcClient.server.getLatestLedger(),
       this.rpcClient.getGuardedPriceE7("XLM"),
       this.rpcClient.getGuardedPriceE7("USDC"),
-      this.rpcClient.readContractView<Record<string, unknown> | null | undefined>(vaultId, "get_agent_policy", [
-        Address.fromString(agent).toScVal(),
-      ]),
-      this.rpcClient.getBucketBalances(vaultId, xlmSacId),
+      this.rpcClient
+        .readContractView<Record<string, unknown> | null | undefined>(vaultId, "get_agent_policy", [
+          Address.fromString(agent).toScVal(),
+        ])
+        .catch(() => null),
+      this.rpcClient.getBucketBalances(vaultId, xlmSacId).catch(() => null),
       this.rpcClient.getFleetStatus(),
       this.simulateSpend({ amountXlm: 2 }),
       this.simulateSpend({ amountXlm: 20 }),
@@ -1188,7 +1196,7 @@ export class LiveStellarRelay implements ParsecRelay {
         XLM: this.quote(xlm),
         USDC: { ...usdcQuote, depegHealthy: Math.abs(usdcQuote.priceUsd - 1) <= USDC_DEPEG_TOLERANCE },
       },
-      vaultAlpha: { contractId: vaultId, policy: policySnapshot, buckets: toBucketSnapshot(buckets) },
+      vaultAlpha: { contractId: vaultId, policy: policySnapshot, buckets: buckets ? toBucketSnapshot(buckets) : null },
       simulations: { allow2Xlm: sim(allow), block20Xlm: sim(block) },
       fleet: {
         fleetManagerId,

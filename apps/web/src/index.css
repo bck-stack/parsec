@@ -43,3 +43,24 @@
     animation: none;
   }
 }
+
+/* Telegram Mini App (html[data-tg="1"], set by src/telegramWebApp.ts). */
+html[data-tg="1"],
+html[data-tg="1"] body {
+  background-color: #090C12;
+  overscroll-behavior-y: none;
+}
+
+html[data-tg="1"] .parsec-shell {
+  /* Never scroll sideways inside the Telegram webview. */
+  overflow-x: clip;
+  padding-left: max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px));
+  padding-right: max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px));
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px));
+}
+
+html[data-tg="1"] .parsec-header {
+  padding-top: calc(
+    max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) + var(--tg-content-area-inset-top, 0px)
+  );
+}

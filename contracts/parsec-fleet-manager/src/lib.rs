@@ -1,13 +1,16 @@
 #![no_std]
 
 use parsec_types::{
-    build_pq_action_message, hash_bytes, verify_pq_commitment_and_sig, PqKeyCommitment,
-    PqSignaturePayload, SplitRule,
+    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
+    verify_pq_commitment_and_sig, PqKeyCommitment, PqSignaturePayload, SplitRule,
 };
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, Address, Bytes, BytesN,
-    ContractExecutable, ContractExecutableRef, Env, IntoVal, String, Val, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, xdr::ToXdr, Address, Bytes,
+    BytesN, ContractExecutable, ContractExecutableRef, Env, IntoVal, String, Val, Vec,
 };
+
+/// Upper bound on the number of vault addresses a single view call returns.
+pub const MAX_LISTED_VAULTS: u32 = 50;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,7 +45,10 @@ pub enum DataKey {
     ActiveWasmHash,
     TimelockSecs,
     LockdownActive,
-    FleetVaults,
+    /// O(1) fleet size counter (instance storage).
+    FleetCount,
+    /// Vault address at a 0-based deployment index (persistent storage).
+    FleetVaultAt(u32),
     PendingUpgrade,
 }
 
@@ -126,7 +132,49 @@ fn verify_and_advance_nonce(
         .checked_add(1)
         .ok_or(FleetError::ArithmeticOverflow)?;
     env.storage().instance().set(&DataKey::PqNonce, &next_nonce);
+    bump_instance_ttl(env);
     Ok(())
+}
+
+fn fleet_count(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::FleetCount)
+        .unwrap_or(0)
+}
+
+/// Domain-separated payload for the guardian-signed `deploy_fleet_vault` (tag `dep_vault`):
+/// `salt || param_set (u32 BE) || pk_hash || price_guard XDR || cold/reserve/hot bps (u32 BE) ||
+/// tax_unlock_timestamp (u64 BE)`.
+pub fn deploy_vault_payload(
+    env: &Env,
+    salt: &BytesN<32>,
+    vault_guardian: &PqKeyCommitment,
+    price_guard: &Address,
+    default_split: &SplitRule,
+    tax_unlock_timestamp: u64,
+) -> Bytes {
+    let mut raw = Bytes::from_array(env, &salt.to_array());
+    raw.append(&Bytes::from_array(
+        env,
+        &(vault_guardian.param_set as u32).to_be_bytes(),
+    ));
+    raw.append(&Bytes::from_array(env, &vault_guardian.pk_hash.to_array()));
+    raw.append(&price_guard.clone().to_xdr(env));
+    raw.append(&Bytes::from_array(
+        env,
+        &default_split.cold_bps.to_be_bytes(),
+    ));
+    raw.append(&Bytes::from_array(
+        env,
+        &default_split.reserve_bps.to_be_bytes(),
+    ));
+    raw.append(&Bytes::from_array(
+        env,
+        &default_split.hot_bps.to_be_bytes(),
+    ));
+    raw.append(&Bytes::from_array(env, &tax_unlock_timestamp.to_be_bytes()));
+    raw
 }
 
 #[contractimpl]
@@ -158,11 +206,13 @@ impl ParsecFleetManager {
         env.storage()
             .instance()
             .set(&DataKey::LockdownActive, &false);
-        env.storage()
-            .persistent()
-            .set(&DataKey::FleetVaults, &Vec::<Address>::new(&env));
+        env.storage().instance().set(&DataKey::FleetCount, &0u32);
+        bump_instance_ttl(&env);
     }
 
+    /// Deploys a new CAP-85 fleet vault. Requires a guardian ML-DSA signature (tag `dep_vault`)
+    /// over [`deploy_vault_payload`], so nobody else can grow the fleet registry.
+    #[allow(clippy::too_many_arguments)]
     pub fn deploy_fleet_vault(
         env: Env,
         salt: BytesN<32>,
@@ -170,10 +220,22 @@ impl ParsecFleetManager {
         price_guard: Address,
         default_split: SplitRule,
         tax_unlock_timestamp: u64,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
     ) -> Result<Address, FleetError> {
         if !default_split.is_valid() {
             return Err(FleetError::InvalidSplitRule);
         }
+        let raw = deploy_vault_payload(
+            &env,
+            &salt,
+            &vault_guardian,
+            &price_guard,
+            &default_split,
+            tax_unlock_timestamp,
+        );
+        let payload_hash = hash_bytes(&env, &raw);
+        verify_and_advance_nonce(&env, b"dep_vault", nonce, &payload_hash, &pq_sig)?;
         let tag: String = env.storage().instance().get(&DataKey::Tag).unwrap();
         let active_wasm: BytesN<32> = env
             .storage()
@@ -197,15 +259,14 @@ impl ParsecFleetManager {
             .with_current_contract(salt)
             .deploy_contract(executable, args);
 
-        let mut vaults: Vec<Address> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::FleetVaults)
-            .unwrap_or(Vec::new(&env));
-        vaults.push_back(vault.clone());
+        let index = fleet_count(&env);
+        let next_count = index.checked_add(1).ok_or(FleetError::ArithmeticOverflow)?;
+        let slot = DataKey::FleetVaultAt(index);
+        env.storage().persistent().set(&slot, &vault);
+        bump_persistent_ttl(&env, &slot);
         env.storage()
-            .persistent()
-            .set(&DataKey::FleetVaults, &vaults);
+            .instance()
+            .set(&DataKey::FleetCount, &next_count);
 
         FleetVaultDeployedEvent {
             vault: vault.clone(),
@@ -276,6 +337,7 @@ impl ParsecFleetManager {
             .instance()
             .set(&DataKey::LockdownActive, &false);
         env.storage().instance().remove(&DataKey::PendingUpgrade);
+        bump_instance_ttl(&env);
 
         FleetUpgradeExecutedEvent {
             tag,
@@ -318,16 +380,10 @@ impl ParsecFleetManager {
             .instance()
             .set(&DataKey::LockdownActive, &true);
 
-        let vaults: Vec<Address> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::FleetVaults)
-            .unwrap_or(Vec::new(&env));
-
         FleetLockdownActivatedEvent {
             tag,
             lockdown_wasm_hash: lockdown_hash,
-            fleet_size: vaults.len(),
+            fleet_size: fleet_count(&env),
         }
         .publish(&env);
         Ok(())
@@ -355,27 +411,16 @@ impl ParsecFleetManager {
             .instance()
             .set(&DataKey::LockdownActive, &false);
 
-        let vaults: Vec<Address> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::FleetVaults)
-            .unwrap_or(Vec::new(&env));
-
         FleetLockdownRestoredEvent {
             tag,
             normal_wasm_hash: normal_hash,
-            fleet_size: vaults.len(),
+            fleet_size: fleet_count(&env),
         }
         .publish(&env);
         Ok(())
     }
 
     pub fn get_fleet_status(env: Env) -> FleetStatus {
-        let vaults: Vec<Address> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::FleetVaults)
-            .unwrap_or(Vec::new(&env));
         FleetStatus {
             guardian: env.storage().instance().get(&DataKey::Guardian).unwrap(),
             tag: env.storage().instance().get(&DataKey::Tag).unwrap(),
@@ -404,7 +449,7 @@ impl ParsecFleetManager {
                 .instance()
                 .get(&DataKey::LockdownActive)
                 .unwrap_or(false),
-            fleet_size: vaults.len(),
+            fleet_size: fleet_count(&env),
             pq_nonce: env.storage().instance().get(&DataKey::PqNonce).unwrap_or(0),
             has_pending_upgrade: env.storage().instance().has(&DataKey::PendingUpgrade),
         }
@@ -414,10 +459,38 @@ impl ParsecFleetManager {
         env.storage().instance().get(&DataKey::PendingUpgrade)
     }
 
-    pub fn list_fleet_vaults(env: Env) -> Vec<Address> {
+    pub fn get_fleet_count(env: Env) -> u32 {
+        fleet_count(&env)
+    }
+
+    pub fn get_fleet_vault_at(env: Env, index: u32) -> Option<Address> {
         env.storage()
             .persistent()
-            .get(&DataKey::FleetVaults)
-            .unwrap_or(Vec::new(&env))
+            .get(&DataKey::FleetVaultAt(index))
+    }
+
+    /// Up to [`MAX_LISTED_VAULTS`] vaults starting at index `start` (view call, bounded cost).
+    pub fn list_fleet_vaults_page(env: Env, start: u32, limit: u32) -> Vec<Address> {
+        let count = fleet_count(&env);
+        let take = limit.min(MAX_LISTED_VAULTS);
+        let end = start.saturating_add(take).min(count);
+        let mut out = Vec::new(&env);
+        let mut i = start;
+        while i < end {
+            if let Some(vault) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, Address>(&DataKey::FleetVaultAt(i))
+            {
+                out.push_back(vault);
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// The first [`MAX_LISTED_VAULTS`] vaults, in deployment order.
+    pub fn list_fleet_vaults(env: Env) -> Vec<Address> {
+        Self::list_fleet_vaults_page(env, 0, MAX_LISTED_VAULTS)
     }
 }

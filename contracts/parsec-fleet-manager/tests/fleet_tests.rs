@@ -1,5 +1,8 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
-use parsec_fleet_manager::{FleetError, ParsecFleetManager, ParsecFleetManagerClient};
+use parsec_fleet_manager::{
+    deploy_vault_payload, FleetError, ParsecFleetManager, ParsecFleetManagerClient,
+    MAX_LISTED_VAULTS,
+};
 use parsec_lockdown_wasm::ParsecLockdownVaultClient;
 use parsec_price_guard::ParsecPriceGuard;
 use parsec_treasury::{ParsecTreasuryClient, TreasuryError};
@@ -80,6 +83,92 @@ fn sign_pq_65(env: &Env, seed: [u8; 32], msg: &Bytes) -> PqSignaturePayload {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn sign_deploy(
+    env: &Env,
+    fleet_id: &Address,
+    fleet_seed: [u8; 32],
+    salt: &BytesN<32>,
+    vault_guardian: &PqKeyCommitment,
+    price_guard: &Address,
+    split: &SplitRule,
+    tax_unlock: u64,
+    nonce: u64,
+) -> PqSignaturePayload {
+    let raw = deploy_vault_payload(env, salt, vault_guardian, price_guard, split, tax_unlock);
+    let msg = build_pq_action_message(
+        env,
+        fleet_id,
+        &Bytes::from_slice(env, b"dep_vault"),
+        nonce,
+        &hash_bytes(env, &raw),
+    );
+    sign_pq_65(env, fleet_seed, &msg)
+}
+
+/// Guardian-signed `deploy_fleet_vault` at the fleet's current PQ nonce.
+#[allow(clippy::too_many_arguments)]
+fn deploy_signed(
+    env: &Env,
+    fleet: &ParsecFleetManagerClient,
+    fleet_id: &Address,
+    fleet_seed: [u8; 32],
+    salt_byte: u8,
+    vault_guardian: &PqKeyCommitment,
+    price_guard: &Address,
+    split: &SplitRule,
+    tax_unlock: u64,
+) -> Address {
+    let nonce = fleet.get_fleet_status().pq_nonce;
+    let salt = BytesN::from_array(env, &[salt_byte; 32]);
+    let sig = sign_deploy(
+        env,
+        fleet_id,
+        fleet_seed,
+        &salt,
+        vault_guardian,
+        price_guard,
+        split,
+        tax_unlock,
+        nonce,
+    );
+    fleet.deploy_fleet_vault(
+        &salt,
+        vault_guardian,
+        price_guard,
+        split,
+        &tax_unlock,
+        &nonce,
+        &sig,
+    )
+}
+
+fn split_70_20_10() -> SplitRule {
+    SplitRule {
+        cold_bps: 7000,
+        reserve_bps: 2000,
+        hot_bps: 1000,
+    }
+}
+
+fn sign_vault_action(
+    env: &Env,
+    vault: &Address,
+    seed: [u8; 32],
+    tag: &[u8],
+    nonce: u64,
+    raw: &Bytes,
+) -> PqSignaturePayload {
+    let msg = build_pq_action_message(
+        env,
+        vault,
+        &Bytes::from_slice(env, tag),
+        nonce,
+        &hash_bytes(env, raw),
+    );
+    sign_pq_65(env, seed, &msg)
+}
+
 fn load_wasm(env: &Env, filename: &str) -> BytesN<32> {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("../../target/wasm32v1-none/release");
@@ -131,42 +220,53 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
 
-    // Deploy 3 fleet vaults sharing the CAP-85 ExternalRef
+    // Deploy 3 fleet vaults sharing the CAP-85 ExternalRef (guardian-signed, fleet nonces 0..2)
     let vault_seed = [0x55; 32];
     let vault_guardian = commitment_65(&env, vault_seed);
-    let split = SplitRule {
-        cold_bps: 7000,
-        reserve_bps: 2000,
-        hot_bps: 1000,
-    };
-    let v1 = fleet.deploy_fleet_vault(
-        &BytesN::from_array(&env, &[1; 32]),
+    let split = split_70_20_10();
+    let v1 = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        fleet_seed,
+        1,
         &vault_guardian,
         &guard_id,
         &split,
-        &1_005_000u64,
+        1_005_000,
     );
-    let v2 = fleet.deploy_fleet_vault(
-        &BytesN::from_array(&env, &[2; 32]),
+    let v2 = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        fleet_seed,
+        2,
         &vault_guardian,
         &guard_id,
         &split,
-        &1_005_000u64,
+        1_005_000,
     );
-    let v3 = fleet.deploy_fleet_vault(
-        &BytesN::from_array(&env, &[3; 32]),
+    let v3 = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        fleet_seed,
+        3,
         &vault_guardian,
         &guard_id,
         &split,
-        &1_005_000u64,
+        1_005_000,
     );
     assert_eq!(fleet.list_fleet_vaults().len(), 3);
+    assert_eq!(fleet.get_fleet_count(), 3);
+    assert_eq!(fleet.get_fleet_status().pq_nonce, 3);
 
-    // Fund all 3 vaults and authorize an agent on each
+    // Fund all 3 vaults, bind XLM SAC -> "XLM" (vault nonce 0) and authorize an agent (nonce 1)
     let agent = Address::generate(&env);
     let rcpt = Address::generate(&env);
     let depositor = Address::generate(&env);
     token_admin.mint(&depositor, &300_000_000);
+    let xlm = symbol_short!("XLM");
 
     for v in [&v1, &v2, &v3] {
         let tc = ParsecTreasuryClient::new(&env, v);
@@ -175,6 +275,14 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             MuxedAddress::new(v.clone(), 4021),
             &token_id,
             &100_000_000,
+        );
+        let mut reg_raw = token_id.clone().to_xdr(&env);
+        reg_raw.append(&xlm.clone().to_xdr(&env));
+        tc.pq_register_token(
+            &token_id,
+            &xlm,
+            &0,
+            &sign_vault_action(&env, v, vault_seed, b"reg_token", 0, &reg_raw),
         );
         let policy = AgentPolicy {
             agent: agent.clone(),
@@ -185,10 +293,18 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             expires_at: 2_000_000,
             revoked: false,
         };
-        let p_hash = hash_bytes(&env, &policy.clone().to_xdr(&env));
-        let p_msg =
-            build_pq_action_message(&env, v, &Bytes::from_slice(&env, b"set_agent"), 0, &p_hash);
-        tc.pq_set_agent_policy(&policy, &0, &sign_pq_65(&env, vault_seed, &p_msg));
+        tc.pq_set_agent_policy(
+            &policy,
+            &1,
+            &sign_vault_action(
+                &env,
+                v,
+                vault_seed,
+                b"set_agent",
+                1,
+                &policy.clone().to_xdr(&env),
+            ),
+        );
 
         // Agent spend succeeds on all 3 vaults!
         tc.agent_spend(
@@ -196,22 +312,23 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             &token_id,
             MuxedAddress::from(rcpt.clone()),
             &1_000_000,
-            &symbol_short!("XLM"),
+            &xlm,
         );
     }
 
-    // 1-block O(1) Q-Day Fleet Lockdown with ML-DSA-65!
+    // 1-block O(1) Q-Day Fleet Lockdown with ML-DSA-65 (fleet nonce 3)
     let lock_msg = build_pq_action_message(
         &env,
         &fleet_id,
         &Bytes::from_slice(&env, b"fleet_lock"),
-        0,
+        3,
         &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_LOCKDOWN")),
     );
-    fleet.activate_fleet_lockdown(&0, &sign_pq_65(&env, fleet_seed, &lock_msg));
+    fleet.activate_fleet_lockdown(&3, &sign_pq_65(&env, fleet_seed, &lock_msg));
     let status = fleet.get_fleet_status();
     assert!(status.lockdown_active);
     assert_eq!(status.active_wasm_hash, lockdown_wasm);
+    assert_eq!(status.fleet_size, 3);
 
     // Immediately ALL 3 vaults reject agent_spend while allowing sovereign pq_withdraw!
     for v in [&v1, &v2, &v3] {
@@ -223,43 +340,43 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
                 &token_id,
                 MuxedAddress::from(rcpt.clone()),
                 &1_000_000,
-                &symbol_short!("XLM")
+                &xlm
             )
             .is_err());
 
-        // Sovereign pq_withdraw (nonce = 1 because set_agent used nonce 0) succeeds!
+        // Read-only views stay available on the lockdown image (dashboards and guard checks).
+        let policy = lc.get_agent_policy(&agent).unwrap();
+        assert_eq!(policy.per_tx_usd_cap_e7, 50_000_000);
+        assert_eq!(lc.get_subaccount_total(&4021, &token_id), 100_000_000);
+        assert_eq!(lc.get_token_symbol(&token_id), Some(xlm.clone()));
+        assert_eq!(lc.get_agent_daily_spend(&agent), 250_000);
+
+        // Sovereign pq_withdraw (vault nonce 2: reg_token used 0, set_agent used 1) succeeds!
         let to_w = MuxedAddress::from(rcpt.clone());
         let mut raw = to_w.clone().to_xdr(&env);
         raw.append(&token_id.clone().to_xdr(&env));
         raw.append(&Bucket::ColdPq.to_xdr(&env));
         raw.append(&Bytes::from_array(&env, &5_000_000i128.to_be_bytes()));
-        let w_msg = build_pq_action_message(
-            &env,
-            v,
-            &Bytes::from_slice(&env, b"withdraw"),
-            1,
-            &hash_bytes(&env, &raw),
-        );
         lc.pq_withdraw(
             &to_w,
             &token_id,
             &Bucket::ColdPq,
             &5_000_000,
-            &1,
-            &sign_pq_65(&env, vault_seed, &w_msg),
+            &2,
+            &sign_vault_action(&env, v, vault_seed, b"withdraw", 2, &raw),
         );
     }
     assert_eq!(token.balance(&rcpt), 18_000_000); // 3 * 1M agent + 3 * 5M pq_withdraw
 
-    // Restore normal fleet with ML-DSA-65 at fleet nonce 1
+    // Restore normal fleet with ML-DSA-65 at fleet nonce 4
     let rest_msg = build_pq_action_message(
         &env,
         &fleet_id,
         &Bytes::from_slice(&env, b"fleet_rest"),
-        1,
+        4,
         &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_RESTORE")),
     );
-    fleet.restore_fleet_normal(&1, &sign_pq_65(&env, fleet_seed, &rest_msg));
+    fleet.restore_fleet_normal(&4, &sign_pq_65(&env, fleet_seed, &rest_msg));
     assert!(!fleet.get_fleet_status().lockdown_active);
 
     // Agent spend works again on all 3 vaults!
@@ -271,11 +388,262 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             &token_id,
             MuxedAddress::from(rcpt.clone()),
             &1_000_000,
-            &symbol_short!("XLM"),
+            &xlm,
         );
     }
 }
 
+/// Builds a fleet with `n` guardian-signed vaults and meters `activate_fleet_lockdown`:
+/// returns (CPU instructions, ledger entries read, ledger bytes written, reported fleet size).
+fn lockdown_cost_with_vaults(n: u8) -> (u64, u32, u32, u32) {
+    let env = Env::default();
+    env.mock_all_auths();
+    let treasury_wasm = load_wasm(&env, "parsec_treasury.wasm");
+    let lockdown_wasm = load_wasm(&env, "parsec_lockdown_wasm.wasm");
+    let fleet_seed = [0x44; 32];
+    let fleet_id = env.register(
+        ParsecFleetManager,
+        (
+            &commitment_65(&env, fleet_seed),
+            &SorobanString::from_str(&env, "parsec-fleet-v1"),
+            &treasury_wasm,
+            &lockdown_wasm,
+            3_600u64,
+        ),
+    );
+    let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
+    let guard = Address::generate(&env);
+    let vault_guardian = commitment_65(&env, [0x55; 32]);
+    for i in 0..n {
+        deploy_signed(
+            &env,
+            &fleet,
+            &fleet_id,
+            fleet_seed,
+            i + 1,
+            &vault_guardian,
+            &guard,
+            &split_70_20_10(),
+            1_005_000,
+        );
+    }
+    let nonce = u64::from(n);
+    let lock_msg = build_pq_action_message(
+        &env,
+        &fleet_id,
+        &Bytes::from_slice(&env, b"fleet_lock"),
+        nonce,
+        &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_LOCKDOWN")),
+    );
+    let sig = sign_pq_65(&env, fleet_seed, &lock_msg);
+    env.cost_estimate().budget().reset_default();
+    fleet.activate_fleet_lockdown(&nonce, &sig);
+    let cpu = env.cost_estimate().budget().cpu_instruction_cost();
+    let res = env.cost_estimate().resources();
+    let st = fleet.get_fleet_status();
+    assert!(st.lockdown_active);
+    (cpu, res.memory_read_entries, res.write_bytes, st.fleet_size)
+}
+
+#[test]
+fn test_fleet_lockdown_cost_is_o1_in_fleet_size() {
+    let (cpu_2, reads_2, writes_2, size_2) = lockdown_cost_with_vaults(2);
+    let (cpu_8, reads_8, writes_8, size_8) = lockdown_cost_with_vaults(8);
+    assert_eq!(size_2, 2);
+    assert_eq!(size_8, 8);
+    // Lockdown reads only the instance FleetCount counter, never a per-vault entry or a vault
+    // list: 4x the vaults touches exactly the same ledger entries and writes the same bytes.
+    assert_eq!(reads_2, reads_8);
+    assert_eq!(writes_2, writes_8);
+    // CPU stays flat too (within 1% for ML-DSA verification noise).
+    let diff = cpu_8.abs_diff(cpu_2);
+    assert!(
+        diff * 100 <= cpu_2,
+        "lockdown CPU grew with fleet size: 2 vaults = {cpu_2}, 8 vaults = {cpu_8}"
+    );
+}
+
+#[test]
+fn test_unauthorized_deploy_fleet_vault_rejected_and_registry_unchanged() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let w1 = load_wasm(&env, "parsec_treasury.wasm");
+    let w_lock = load_wasm(&env, "parsec_lockdown_wasm.wasm");
+    let fleet_seed = [0x44; 32];
+    let fleet_id = env.register(
+        ParsecFleetManager,
+        (
+            &commitment_65(&env, fleet_seed),
+            &SorobanString::from_str(&env, "parsec-fleet-v1"),
+            &w1,
+            &w_lock,
+            3_600u64,
+        ),
+    );
+    let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
+    let guard = Address::generate(&env);
+    let vault_guardian = commitment_65(&env, [0x55; 32]);
+    let split = split_70_20_10();
+    let salt = BytesN::from_array(&env, &[7; 32]);
+
+    // Wrong ML-DSA key (an attacker without the fleet guardian).
+    let attacker_sig = sign_deploy(
+        &env,
+        &fleet_id,
+        [0x99; 32],
+        &salt,
+        &vault_guardian,
+        &guard,
+        &split,
+        1_005_000,
+        0,
+    );
+    assert_eq!(
+        fleet.try_deploy_fleet_vault(
+            &salt,
+            &vault_guardian,
+            &guard,
+            &split,
+            &1_005_000,
+            &0,
+            &attacker_sig
+        ),
+        Err(Ok(FleetError::PqAuthFailed))
+    );
+    // Guardian signature replayed with tampered parameters (different vault guardian / split).
+    // The ML-DSA host function traps on a signature that does not match the message, so the
+    // call aborts instead of returning a contract error; either way nothing is deployed.
+    let good_sig = sign_deploy(
+        &env,
+        &fleet_id,
+        fleet_seed,
+        &salt,
+        &vault_guardian,
+        &guard,
+        &split,
+        1_005_000,
+        0,
+    );
+    let attacker_guardian = commitment_65(&env, [0x98; 32]);
+    assert!(fleet
+        .try_deploy_fleet_vault(
+            &salt,
+            &attacker_guardian,
+            &guard,
+            &split,
+            &1_005_000,
+            &0,
+            &good_sig
+        )
+        .is_err());
+    let hot_split = SplitRule {
+        cold_bps: 0,
+        reserve_bps: 0,
+        hot_bps: 10_000,
+    };
+    assert!(fleet
+        .try_deploy_fleet_vault(
+            &salt,
+            &vault_guardian,
+            &guard,
+            &hot_split,
+            &1_005_000,
+            &0,
+            &good_sig
+        )
+        .is_err());
+    // Wrong nonce.
+    assert_eq!(
+        fleet.try_deploy_fleet_vault(
+            &salt,
+            &vault_guardian,
+            &guard,
+            &split,
+            &1_005_000,
+            &5,
+            &good_sig
+        ),
+        Err(Ok(FleetError::InvalidNonce))
+    );
+    assert_eq!(fleet.get_fleet_count(), 0);
+    assert_eq!(fleet.list_fleet_vaults().len(), 0);
+
+    // The genuine guardian signature deploys exactly one vault; replaying it is rejected.
+    let v1 = fleet.deploy_fleet_vault(
+        &salt,
+        &vault_guardian,
+        &guard,
+        &split,
+        &1_005_000,
+        &0,
+        &good_sig,
+    );
+    assert_eq!(
+        fleet.try_deploy_fleet_vault(
+            &salt,
+            &vault_guardian,
+            &guard,
+            &split,
+            &1_005_000,
+            &0,
+            &good_sig
+        ),
+        Err(Ok(FleetError::InvalidNonce))
+    );
+    assert_eq!(fleet.get_fleet_count(), 1);
+    assert_eq!(fleet.get_fleet_vault_at(&0), Some(v1));
+    assert_eq!(fleet.get_fleet_vault_at(&1), None);
+}
+
+#[test]
+fn test_fleet_vault_index_and_bounded_pagination() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let w1 = load_wasm(&env, "parsec_treasury.wasm");
+    let w_lock = load_wasm(&env, "parsec_lockdown_wasm.wasm");
+    let fleet_seed = [0x44; 32];
+    let fleet_id = env.register(
+        ParsecFleetManager,
+        (
+            &commitment_65(&env, fleet_seed),
+            &SorobanString::from_str(&env, "parsec-fleet-v1"),
+            &w1,
+            &w_lock,
+            3_600u64,
+        ),
+    );
+    let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
+    let guard = Address::generate(&env);
+    let vault_guardian = commitment_65(&env, [0x55; 32]);
+    let mut deployed = std::vec::Vec::new();
+    for i in 0..5u8 {
+        deployed.push(deploy_signed(
+            &env,
+            &fleet,
+            &fleet_id,
+            fleet_seed,
+            i + 1,
+            &vault_guardian,
+            &guard,
+            &split_70_20_10(),
+            1_005_000,
+        ));
+    }
+    assert_eq!(fleet.get_fleet_count(), 5);
+    assert_eq!(fleet.get_fleet_status().fleet_size, 5);
+    for (i, v) in deployed.iter().enumerate() {
+        assert_eq!(fleet.get_fleet_vault_at(&(i as u32)), Some(v.clone()));
+    }
+    let page = fleet.list_fleet_vaults_page(&1, &2);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap(), deployed[1]);
+    assert_eq!(page.get(1).unwrap(), deployed[2]);
+    assert_eq!(fleet.list_fleet_vaults_page(&4, &10).len(), 1);
+    assert_eq!(fleet.list_fleet_vaults_page(&9, &10).len(), 0);
+    assert_eq!(fleet.list_fleet_vaults_page(&0, &1_000).len(), 5);
+    assert_eq!(MAX_LISTED_VAULTS, 50);
+    assert_eq!(fleet.list_fleet_vaults().len(), 5);
+}
 #[test]
 fn test_timelocked_upgrade_propose_wait_execute_and_cancel() {
     let env = Env::default();
@@ -400,16 +768,16 @@ fn test_sovereign_detach_from_fleet_compiles_and_executes_with_real_wasm() {
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
-    let v1 = fleet.deploy_fleet_vault(
-        &BytesN::from_array(&env, &[9; 32]),
+    let v1 = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        fleet_seed,
+        9,
         &commitment_65(&env, vault_seed),
         &guard_id,
-        &SplitRule {
-            cold_bps: 7000,
-            reserve_bps: 2000,
-            hot_bps: 1000,
-        },
-        &1_005_000u64,
+        &split_70_20_10(),
+        1_005_000,
     );
     let tc = ParsecTreasuryClient::new(&env, &v1);
     let detach_msg = build_pq_action_message(
@@ -461,7 +829,9 @@ fn test_fleet_deploy_invalid_split_and_upgrade_auth_errors() {
             &commitment_65(&env, [0x55; 32]),
             &Address::generate(&env),
             &bad_split,
-            &1_000_000u64
+            &1_000_000u64,
+            &0,
+            &sign_pq_65(&env, fleet_seed, &Bytes::from_slice(&env, b"unused"))
         ),
         Err(Ok(FleetError::InvalidSplitRule))
     );
@@ -621,16 +991,16 @@ fn test_fleet_deploy_vault_updates_list_and_active_wasm() {
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
-    let v1 = fleet.deploy_fleet_vault(
-        &BytesN::from_array(&env, &[11; 32]),
+    let v1 = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        [0x44; 32],
+        11,
         &commitment_65(&env, [0x55; 32]),
         &Address::generate(&env),
-        &SplitRule {
-            cold_bps: 7000,
-            reserve_bps: 2000,
-            hot_bps: 1000,
-        },
-        &1_000_000u64,
+        &split_70_20_10(),
+        1_000_000,
     );
     assert_eq!(fleet.list_fleet_vaults().len(), 1);
     assert_eq!(fleet.list_fleet_vaults().get(0).unwrap(), v1);
@@ -653,8 +1023,12 @@ fn test_fleet_deploy_vault_split_100_percent_cold_allowed() {
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
-    let v1 = fleet.deploy_fleet_vault(
-        &BytesN::from_array(&env, &[12; 32]),
+    let v1 = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        [0x44; 32],
+        12,
         &commitment_65(&env, [0x55; 32]),
         &Address::generate(&env),
         &SplitRule {
@@ -662,7 +1036,7 @@ fn test_fleet_deploy_vault_split_100_percent_cold_allowed() {
             reserve_bps: 0,
             hot_bps: 0,
         },
-        &1_000_000u64,
+        1_000_000,
     );
     assert!(!ParsecTreasuryClient::new(&env, &v1).is_lockdown_image());
 }
@@ -804,6 +1178,32 @@ fn test_fleet_lockdown_replay_same_nonce_rejected() {
         fleet.try_activate_fleet_lockdown(&0, &sig),
         Err(Ok(FleetError::InvalidNonce))
     );
+}
+
+#[test]
+fn test_deploy_vault_payload_matches_sdk_vector() {
+    // Same inputs as packages/sdk/test (buildDeployFleetVaultPayloadHash parity vector).
+    let env = Env::default();
+    let raw = deploy_vault_payload(
+        &env,
+        &BytesN::from_array(&env, &[1; 32]),
+        &PqKeyCommitment {
+            param_set: PqParamSet::MlDsa65,
+            pk_hash: BytesN::from_array(&env, &[2; 32]),
+        },
+        &Address::from_str(
+            &env,
+            "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        ),
+        &split_70_20_10(),
+        1_700_000_000,
+    );
+    let expected: [u8; 32] = [
+        0x55, 0x84, 0x2f, 0x90, 0x5f, 0xe5, 0x73, 0x7f, 0x4b, 0xe7, 0x60, 0x87, 0x8e, 0xe8, 0x30,
+        0x92, 0x82, 0x43, 0xe6, 0x1b, 0x47, 0xb1, 0xb0, 0x1e, 0x4f, 0xc9, 0xdb, 0x1a, 0xf4, 0x5e,
+        0x8b, 0x9f,
+    ];
+    assert_eq!(hash_bytes(&env, &raw).to_array(), expected);
 }
 
 #[test]

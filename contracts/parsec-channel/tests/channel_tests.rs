@@ -310,6 +310,46 @@ fn test_close_with_voucher_refunds_remainder() {
 }
 
 #[test]
+fn test_close_with_voucher_requires_recipient_auth() {
+    let f = setup_chan();
+    let cid = open_default(&f, 50_000_000, 100_000_000);
+    let msg = f.client.prepare_voucher_message(&cid, &12_000_000, &1);
+    let sig = sign_voucher(&f.env, &f.ed_sk, &msg);
+    f.client.close_with_voucher(&cid, &12_000_000, &1, &sig);
+    // The only address whose authorization was required is the channel recipient.
+    let auths = f.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, f.recipient);
+}
+
+#[test]
+fn test_close_with_voucher_by_third_party_with_observed_voucher_rejected() {
+    let f = setup_chan();
+    let cid = open_default(&f, 50_000_000, 100_000_000);
+    let msg = f.client.prepare_voucher_message(&cid, &12_000_000, &1);
+    let sig = sign_voucher(&f.env, &f.ed_sk, &msg);
+    // Drop the blanket auth mock: an observer replaying the voucher has no recipient signature.
+    f.env.set_auths(&[]);
+    assert!(f
+        .client
+        .try_close_with_voucher(&cid, &12_000_000, &1, &sig)
+        .is_err());
+    let state = f.client.get_channel(&cid).unwrap();
+    assert_eq!(state.status, ChannelStatus::Open);
+    assert_eq!(state.settled_amount, 0);
+    assert_eq!(f.token.balance(&f.recipient), 0);
+    // Settling the same voucher (without closing) stays permissionless and pays the recipient.
+    assert_eq!(
+        f.client.settle_voucher(&cid, &12_000_000, &1, &sig),
+        12_000_000
+    );
+    assert_eq!(
+        f.client.get_channel(&cid).unwrap().status,
+        ChannelStatus::Open
+    );
+}
+
+#[test]
 fn test_start_close_and_refund_after_wait_ledgers() {
     let f = setup_chan();
     let bal_before = f.token.balance(&f.funder);

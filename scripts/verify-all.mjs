@@ -17,8 +17,8 @@ const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
 
-const P30_AUTH_TX = "ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154";
-const RECOVERY_CLI_TX = "a13f3d8451cfbcfbc1f89f718a0d30978ddbb972ab1f2f8061d914f3589b797d";
+const P30_AUTH_TX = "fb22c9c881762066bad6b88d75fd1eeb4a12ab658233acd73d69d09946d85e24";
+const RECOVERY_CLI_TX = "6fc84aaee9e6435ce638eedf7870a78658e3e512e4e2ae34c1df4d48ae34c7a7";
 /** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 535,000+ ledgers. */
 const MIN_TTL_LEDGERS = 120_960;
 const USDC_DEPEG_TOLERANCE = 0.02;
@@ -145,9 +145,14 @@ async function main() {
     const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
     const { latest, ttl } = await readLiveUntil(server, candidates);
     const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
-    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha AgentHot XLM", "channel #1 state", "fleetManager FleetVaults registry"]) {
+    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha AgentHot XLM", "channel #1 state"]) {
       assert(live.some((r) => r.name === critical), `critical entry ${critical} not found on-chain`);
     }
+    // Indexed registry (FleetVaultAt #0) on current deployments, the legacy FleetVaults vector before.
+    assert(
+      live.some((r) => r.name === "fleetManager FleetVaultAt #0" || r.name === "fleetManager FleetVaults registry (legacy)"),
+      "fleet registry entry not found on-chain"
+    );
     const low = live.filter((r) => r.remaining < MIN_TTL_LEDGERS);
     assert(low.length === 0, `below horizon: ${low.map((r) => `${r.name} (${r.remaining})`).join(", ")}; run pnpm extend:ttl`);
     const min = Math.min(...live.map((r) => r.remaining));
@@ -166,8 +171,8 @@ async function main() {
 
   await check("4. Proof txs __check_auth + recovery pq_withdraw", async () => {
     const [auth, recovery] = await Promise.all([txStatus(server, P30_AUTH_TX), txStatus(server, RECOVERY_CLI_TX)]);
-    assert(auth.status === "SUCCESS", `ae9318c4... is ${auth.status}`);
-    assert(recovery.status === "SUCCESS", `a13f3d84... is ${recovery.status}`);
+    assert(auth.status === "SUCCESS", `${short(P30_AUTH_TX)} is ${auth.status}`);
+    assert(recovery.status === "SUCCESS", `${short(RECOVERY_CLI_TX)} is ${recovery.status}`);
     assert(deploy.proofs?.customAccountCheckAuth?.txHash === P30_AUTH_TX, "deployments/testnet.json __check_auth proof differs");
     assert(deploy.proofs?.pqWithdrawRecoveryCli?.txHash === RECOVERY_CLI_TX, "deployments/testnet.json recovery proof differs");
     return `${short(P30_AUTH_TX)} SUCCESS @${auth.ledger} (${auth.via}), ${short(RECOVERY_CLI_TX)} SUCCESS @${recovery.ledger} (${recovery.via})`;
@@ -256,9 +261,10 @@ async function main() {
       const lines = text.trim().split(/\r\n/);
       assert(lines[0] === "source,timestamp,kind,label,function,contract,txHash,ledger,cpuInstructions,detail,explorerUrl", "unexpected header");
       const proofRows = lines.filter((l) => l.startsWith("deployment-proof,"));
-      assert(proofRows.length === 11, `expected 11 proof rows, got ${proofRows.length}`);
+      const proofCount = Object.keys(deploy.proofs ?? {}).length;
+      assert(proofRows.length === proofCount, `expected ${proofCount} proof rows, got ${proofRows.length}`);
       const eventRows = lines.filter((l) => l.startsWith("rpc-event,")).length;
-      return `${lines.length - 1} rows (11 proofs, ${eventRows} recent RPC events)`;
+      return `${lines.length - 1} rows (${proofCount} proofs, ${eventRows} recent RPC events)`;
     });
 
     await check("6f. POST /api/demo/verify-p30-auth", async () => {
@@ -308,7 +314,9 @@ async function main() {
     await check("6i. GET /api/stats (SHA-256 sealed) + POST /api/stats/check", async () => {
       const stats = await (await fetch(`${base}/api/stats`)).json();
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}`);
-      assert(stats.contracts.deployed === 6 && stats.proofs.count === 11, `${stats.contracts.deployed} contracts, ${stats.proofs.count} proofs`);
+      const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
+      assert(expectedProofs >= 12, `deployments/testnet.json records only ${expectedProofs} proofs`);
+      assert(stats.contracts.deployed === 6 && stats.proofs.count === expectedProofs, `${stats.contracts.deployed} contracts, ${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded run fails API re-verification");
       assert(stats.liveErrors.length === 0, `live errors: ${stats.liveErrors.join("; ")}`);

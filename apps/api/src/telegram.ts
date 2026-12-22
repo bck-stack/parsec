@@ -6,18 +6,22 @@ import type { StatsPayload } from "./stats.js";
 /**
  * Optional Telegram bot front end for the Parsec relay.
  *
- * Telegram calls `POST /api/telegram/webhook` with an Update object. When
- * `PARSEC_TELEGRAM_WEBHOOK_SECRET` is set, the request must carry the same value in the
- * `X-Telegram-Bot-Api-Secret-Token` header (the `secret_token` given to `setWebhook`).
- * Replies are sent through the Telegram Bot API `sendMessage` method only when
- * `PARSEC_TELEGRAM_BOT_TOKEN` is set; otherwise the computed reply is returned in the HTTP
- * response so the handler can be tested without a token. Every command is read-only.
+ * Telegram calls `POST /api/telegram/webhook` with an Update object (a message or a
+ * `callback_query` from an inline keyboard button). When `PARSEC_TELEGRAM_WEBHOOK_SECRET` is
+ * set, the request must carry the same value in the `X-Telegram-Bot-Api-Secret-Token` header
+ * (the `secret_token` given to `setWebhook`). Replies are HTML cards (`parse_mode: "HTML"`)
+ * with inline keyboards, sent through the Bot API only when `PARSEC_TELEGRAM_BOT_TOKEN` is set;
+ * otherwise the computed reply is returned in the HTTP response so the handler can be tested
+ * without a token. Every command and button is read-only: nothing here signs or submits a
+ * transaction. Interactive demos open the Parsec Mini App (`web_app` buttons, HTTPS origins only).
  */
 
 export const TELEGRAM_SECRET_HEADER = "x-telegram-bot-api-secret-token";
 export const TELEGRAM_API_BASE = "https://api.telegram.org";
 /** Telegram rejects messages longer than 4096 UTF-16 code units. */
 export const TELEGRAM_MAX_MESSAGE_CHARS = 4096;
+/** Telegram caps `answerCallbackQuery` notification text at 200 characters. */
+export const TELEGRAM_MAX_CALLBACK_ANSWER_CHARS = 200;
 export const TELEGRAM_SEND_TIMEOUT_MS = 10_000;
 /** Same bounds as `POST /api/demo/simulate-spend`. */
 export const TELEGRAM_MAX_CHECK_XLM = 1_000_000;
@@ -32,6 +36,13 @@ export const TELEGRAM_COMMANDS = [
 ] as const;
 
 export type TelegramCommandName = (typeof TELEGRAM_COMMANDS)[number]["command"];
+
+/** Inline keyboard `callback_data` values the bot emits and accepts (all read-only). */
+export const TELEGRAM_CALLBACKS = ["cb:fleet", "cb:check:<amount>", "cb:stats", "cb:proofs", "cb:help"] as const;
+
+/** Mini App deep links: `?tab=` values understood by the web app (`apps/web/src/App.tsx`). */
+export const TELEGRAM_MINI_APP_TABS = ["vault", "redteam", "qday", "mpp", "proofs"] as const;
+export type TelegramMiniAppTab = (typeof TELEGRAM_MINI_APP_TABS)[number];
 
 export interface ParsedTelegramCommand {
   /** Lowercase command without the leading slash or `@BotName` suffix. */
@@ -62,11 +73,36 @@ export function parseCheckAmount(args: string[]): { ok: true; amountXlm: number 
   return { ok: true, amountXlm };
 }
 
+/**
+ * Maps inline keyboard `callback_data` to the equivalent command text, so buttons run the
+ * exact same read-only handlers as typed commands. Returns null for anything unrecognized.
+ */
+export function callbackDataToCommand(data: string): string | null {
+  const m = /^cb:(fleet|stats|proofs|help|start)$/.exec(data);
+  if (m) return `/${m[1]}`;
+  const check = /^cb:check:(\d{1,7}(?:\.\d{1,7})?)$/.exec(data);
+  return check ? `/check ${check[1]}` : null;
+}
+
+export interface TelegramChat {
+  id?: number | string;
+  /** `private`, `group`, `supergroup` or `channel`. */
+  type?: string;
+}
+
 export interface TelegramMessage {
   message_id?: number;
-  chat?: { id?: number | string; type?: string };
+  chat?: TelegramChat;
   from?: { id?: number; is_bot?: boolean };
   text?: string;
+}
+
+export interface TelegramCallbackQuery {
+  id?: string;
+  from?: { id?: number; is_bot?: boolean };
+  /** The bot message that carried the button; absent for inline-mode messages. */
+  message?: TelegramMessage;
+  data?: string;
 }
 
 export interface TelegramUpdate {
@@ -74,15 +110,42 @@ export interface TelegramUpdate {
   message?: TelegramMessage;
   edited_message?: TelegramMessage;
   channel_post?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
 }
 
+const isChatId = (v: unknown): v is number | string => typeof v === "number" || typeof v === "string";
+
 /** Extracts the chat and text of a message update; null for every other update kind. */
-export function extractTelegramMessage(update: TelegramUpdate): { chatId: number | string; text: string; messageId: number | null } | null {
+export function extractTelegramMessage(
+  update: TelegramUpdate
+): { chatId: number | string; text: string; messageId: number | null; chatType: string | null } | null {
   const msg = update.message ?? update.edited_message ?? update.channel_post;
   const chatId = msg?.chat?.id;
-  if (!msg || (typeof chatId !== "number" && typeof chatId !== "string") || typeof msg.text !== "string") return null;
+  if (!msg || !isChatId(chatId) || typeof msg.text !== "string") return null;
   if (msg.from?.is_bot) return null;
-  return { chatId, text: msg.text, messageId: typeof msg.message_id === "number" ? msg.message_id : null };
+  return {
+    chatId,
+    text: msg.text,
+    messageId: typeof msg.message_id === "number" ? msg.message_id : null,
+    chatType: typeof msg.chat?.type === "string" ? msg.chat.type : null,
+  };
+}
+
+/** Extracts an inline keyboard button press; null unless it has an id and string `data`. */
+export function extractTelegramCallback(
+  update: TelegramUpdate
+): { callbackQueryId: string; data: string; chatId: number | string | null; chatType: string | null } | null {
+  const cq = update.callback_query;
+  if (!cq || typeof cq !== "object") return null;
+  if (typeof cq.id !== "string" || !cq.id || typeof cq.data !== "string") return null;
+  if (cq.from?.is_bot) return null;
+  const chatId = cq.message?.chat?.id;
+  return {
+    callbackQueryId: cq.id,
+    data: cq.data,
+    chatId: isChatId(chatId) ? chatId : null,
+    chatType: typeof cq.message?.chat?.type === "string" ? cq.message.chat.type : null,
+  };
 }
 
 /** Constant-time comparison of the webhook secret header. */
@@ -98,12 +161,62 @@ export function truncateTelegramText(text: string): string {
   return `${text.slice(0, TELEGRAM_MAX_MESSAGE_CHARS - 16)}\n...(truncated)`;
 }
 
-/** Sends one plain-text message; implemented by `TelegramBotClient` or a test double. */
-export interface TelegramSender {
-  sendMessage(chatId: number | string, text: string): Promise<void>;
+/** Escapes a dynamic value for Telegram HTML (`&`, `<`, `>`, `"`). */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-/** Minimal Telegram Bot API client (`sendMessage` only). The token never appears in errors. */
+/** Plain-text rendering of a Telegram HTML card (tags removed, entities decoded). */
+export function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<a href="([^"]*)">([^<]*)<\/a>/g, (_m, href: string, label: string) => `${label} ${href}`)
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+}
+
+export interface TelegramInlineButton {
+  text: string;
+  callback_data?: string;
+  /** Opens the Parsec Mini App inside Telegram (HTTPS only, private chats only). */
+  web_app?: { url: string };
+  /** Plain link button, used instead of `web_app` in group chats. */
+  url?: string;
+}
+
+export interface TelegramReplyMarkup {
+  inline_keyboard: TelegramInlineButton[][];
+}
+
+export interface TelegramSendOptions {
+  parseMode?: "HTML";
+  replyMarkup?: TelegramReplyMarkup;
+}
+
+/** Delivers replies; implemented by `TelegramBotClient` or a test double. */
+export interface TelegramSender {
+  sendMessage(chatId: number | string, text: string, options?: TelegramSendOptions): Promise<void>;
+  /** Stops the button spinner in the Telegram client; optional text is shown as a toast. */
+  answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void>;
+}
+
+/**
+ * Fits a message into Telegram's limit. An HTML card that is too long is sent as plain text
+ * instead of being cut mid-tag, which Telegram would reject with "can't parse entities".
+ */
+export function prepareTelegramText(text: string, parseMode?: "HTML"): { text: string; parseMode?: "HTML" } {
+  if (parseMode !== "HTML") return { text: truncateTelegramText(text) };
+  if (text.length <= TELEGRAM_MAX_MESSAGE_CHARS) return { text, parseMode };
+  return { text: truncateTelegramText(htmlToPlainText(text)) };
+}
+
+/** Minimal Telegram Bot API client (`sendMessage`, `answerCallbackQuery`). The token never appears in errors. */
 export class TelegramBotClient implements TelegramSender {
   constructor(
     private readonly token: string,
@@ -114,23 +227,37 @@ export class TelegramBotClient implements TelegramSender {
     if (!token) throw new Error("Telegram bot token is empty");
   }
 
-  async sendMessage(chatId: number | string, text: string): Promise<void> {
+  async sendMessage(chatId: number | string, text: string, options: TelegramSendOptions = {}): Promise<void> {
+    const prepared = prepareTelegramText(text, options.parseMode);
+    const body: Record<string, unknown> = {
+      chat_id: chatId,
+      text: prepared.text,
+      link_preview_options: { is_disabled: true },
+    };
+    if (prepared.parseMode) body.parse_mode = prepared.parseMode;
+    if (options.replyMarkup && options.replyMarkup.inline_keyboard.length > 0) body.reply_markup = options.replyMarkup;
+    await this.call("sendMessage", body);
+  }
+
+  async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
+    const body: Record<string, unknown> = { callback_query_id: callbackQueryId };
+    if (text) body.text = text.slice(0, TELEGRAM_MAX_CALLBACK_ANSWER_CHARS);
+    await this.call("answerCallbackQuery", body);
+  }
+
+  private async call(method: string, payload: Record<string, unknown>): Promise<void> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const res = await this.fetchImpl(`${this.apiBase}/bot${this.token}/sendMessage`, {
+      const res = await this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: truncateTelegramText(text),
-          link_preview_options: { is_disabled: true },
-        }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
       const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
       if (!res.ok || body?.ok !== true) {
-        throw new Error(`Telegram sendMessage failed: HTTP ${res.status}${body?.description ? ` ${body.description}` : ""}`);
+        throw new Error(`Telegram ${method} failed: HTTP ${res.status}${body?.description ? ` ${body.description}` : ""}`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -144,8 +271,13 @@ export class TelegramBotClient implements TelegramSender {
 /** Live data sources behind the bot commands (wired to the API's own relay in `createApp`). */
 export interface TelegramBotDeps {
   deployment: DeploymentInfo;
-  /** Origin of this API, used for links (for example `https://parsec.example`). */
+  /** Origin of this API, used for links and Mini App buttons (for example `https://parsec.example`). */
   publicOrigin?: string;
+  /**
+   * Chat type of the incoming update. Telegram only allows `web_app` inline buttons in private
+   * chats, so other chat types get plain `url` buttons to the same page.
+   */
+  chatType?: string | null;
   getState(): Promise<Record<string, unknown>>;
   simulateSpend(params: { amountXlm: number }): Promise<SimulateSpendResult>;
   getStats(): Promise<StatsPayload>;
@@ -156,6 +288,7 @@ export interface TelegramBotDeps {
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const short = (s: string, head = 8, tail = 6) => (s && s.length > head + tail + 3 ? `${s.slice(0, head)}...${s.slice(-tail)}` : s || "-");
 const fmtInt = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("en-US") : "-");
+const code = (v: unknown) => `<code>${escapeHtml(v)}</code>`;
 const stroopsToXlm = (s: unknown) => {
   try {
     const v = BigInt(String(s ?? "0"));
@@ -167,133 +300,260 @@ const stroopsToXlm = (s: unknown) => {
   }
 };
 
-function helpText(): string {
-  return [
-    "Parsec commands (all read-only, 0 XLM spent):",
-    ...TELEGRAM_COMMANDS.map((c) => `${c.usage}: ${c.description}`),
-  ].join("\n");
+/** Origin without a trailing slash when it is an absolute http(s) origin, otherwise null. */
+function cleanOrigin(origin: string | undefined): string | null {
+  if (!origin || !/^https?:\/\/[^\s/?#]+$/i.test(origin.replace(/\/+$/, ""))) return null;
+  return origin.replace(/\/+$/, "");
 }
 
-function startText(deps: TelegramBotDeps): string {
-  return [
-    "Parsec caps what AI agents spend on Stellar.",
-    "Each agent vault enforces a hard per-transaction USD cap on-chain, splits deposits 70/20/10 across cold, tax and agent buckets, and the whole fleet can be frozen in 1 ledger.",
-    `Network: Stellar ${deps.deployment.network || "testnet"}. Nothing this bot does signs or submits a transaction.`,
-    "",
-    helpText(),
-  ].join("\n");
+/** `<origin>/?tg=1[&...]`, the Mini App launch URL. */
+export function telegramMiniAppUrl(origin: string, params: Record<string, string> = {}): string {
+  const qs = new URLSearchParams({ tg: "1", ...params });
+  return `${origin.replace(/\/+$/, "")}/?${qs.toString()}`;
 }
 
-async function fleetText(deps: TelegramBotDeps): Promise<string> {
+/**
+ * Button that opens a Mini App page. HTTPS origins get a `web_app` button in private chats and
+ * a `url` button elsewhere; non-HTTPS origins (local development, tests) get no button, because
+ * Telegram rejects `web_app` URLs that are not HTTPS.
+ */
+function miniAppButton(deps: TelegramBotDeps, text: string, params: Record<string, string> = {}): TelegramInlineButton | null {
+  const origin = cleanOrigin(deps.publicOrigin);
+  if (!origin || !origin.toLowerCase().startsWith("https://")) return null;
+  const privateChat = !deps.chatType || deps.chatType === "private";
+  if (privateChat) return { text, web_app: { url: telegramMiniAppUrl(origin, params) } };
+  const qs = new URLSearchParams(params).toString();
+  return { text, url: `${origin}/${qs ? `?${qs}` : ""}` };
+}
+
+const cb = (text: string, data: string): TelegramInlineButton => ({ text, callback_data: data });
+
+function keyboard(rows: Array<Array<TelegramInlineButton | null>>): TelegramReplyMarkup | undefined {
+  const kept = rows.map((r) => r.filter((b): b is TelegramInlineButton => b !== null)).filter((r) => r.length > 0);
+  return kept.length > 0 ? { inline_keyboard: kept } : undefined;
+}
+
+const quickRow = () => [cb("Fleet Status", "cb:fleet"), cb("Check 20 XLM", "cb:check:20"), cb("Live Stats", "cb:stats")];
+
+function commandList(): string[] {
+  return TELEGRAM_COMMANDS.map((c) => `${code(c.usage)}  ${escapeHtml(c.description)}`);
+}
+
+interface Card {
+  text: string;
+  replyMarkup?: TelegramReplyMarkup;
+}
+
+function helpCard(deps: TelegramBotDeps): Card {
+  return {
+    text: ["<b>PARSEC COMMANDS</b> · read-only, 0 XLM spent", "", ...commandList()].join("\n"),
+    replyMarkup: keyboard([
+      [miniAppButton(deps, "Open Parsec Mission Control")],
+      quickRow(),
+      [cb("Proof Ledger", "cb:proofs")],
+    ]),
+  };
+}
+
+function startCard(deps: TelegramBotDeps): Card {
+  return {
+    text: [
+      `<b>PARSEC</b> · treasury guard for AI agents on Stellar ${escapeHtml(deps.deployment.network || "testnet")}`,
+      "",
+      "<b>CAP</b>    hard per-transaction USD cap on every agent spend, enforced on-chain",
+      "<b>SPLIT</b>  every deposit lands 70/20/10 in cold / tax / agent buckets",
+      "<b>FREEZE</b> the whole fleet locks down in 1 ledger (CAP-85, ML-DSA-65 guardian)",
+      "",
+      "<b>COMMANDS</b> · read-only, nothing is signed or submitted",
+      ...commandList(),
+      "",
+      "Interactive demos (Red-Team, Q-Day lockdown, client-signed MPP stream) run in the Mini App.",
+    ].join("\n"),
+    replyMarkup: keyboard([
+      [miniAppButton(deps, "Open Parsec Mission Control")],
+      [miniAppButton(deps, "Red-Team Simulator", { tab: "redteam" }), miniAppButton(deps, "Live Proofs", { tab: "proofs" })],
+      quickRow(),
+    ]),
+  };
+}
+
+type VaultRow = { name?: string; contractId?: string; buckets?: Record<string, string> | null };
+
+/** Fixed-width vault table for a `<pre>` block (escaped by the caller). */
+export function vaultTable(vaults: VaultRow[]): string {
+  const rows = vaults.map((v) => {
+    const name = (v.name ?? "Vault").replace(/^Vault\s+/i, "").slice(0, 8);
+    const b = v.buckets;
+    return b
+      ? [name, stroopsToXlm(b.total_tracked), `${stroopsToXlm(b.cold_pq)} / ${stroopsToXlm(b.tax_reserve)} / ${stroopsToXlm(b.agent_hot)}`]
+      : [name, "-", "balances unavailable"];
+  });
+  const header = ["VAULT", "TOTAL XLM", "COLD / TAX / AGENT"];
+  const w0 = Math.max(header[0]!.length, ...rows.map((r) => r[0]!.length));
+  const w1 = Math.max(header[1]!.length, ...rows.map((r) => r[1]!.length));
+  return [header, ...rows].map((r) => `${r[0]!.padEnd(w0)}  ${r[1]!.padStart(w1)}  ${r[2]}`).join("\n");
+}
+
+async function fleetCard(deps: TelegramBotDeps): Promise<Card> {
   const state = await deps.getState();
   const fleet = state.fleet as { lockdownActive?: boolean; pqNonce?: string; fleetSize?: number } | null | undefined;
-  const vaults = (state.vaults as Array<{ name?: string; contractId?: string; buckets?: Record<string, string> | null }> | undefined) ?? [];
+  const vaults = (state.vaults as VaultRow[] | undefined) ?? [];
   const price = state.priceGuard as { priceUsd?: number } | null | undefined;
-  const mode = fleet ? (fleet.lockdownActive ? "LOCKDOWN (every vault frozen)" : "NORMAL (agents can spend within limits)") : "unknown (fleet manager unreachable)";
+  const mode = fleet
+    ? fleet.lockdownActive
+      ? "<b>LOCKDOWN</b> · every vault frozen, agent spends rejected (#100)"
+      : "<b>NORMAL</b> · agents spend within on-chain limits"
+    : "<b>UNKNOWN</b> · fleet manager unreachable";
   const lines = [
-    `Fleet mode: ${mode}`,
-    `Ledger ${fmtInt(state.latestLedger as number | null)} | Protocol ${String(state.protocolVersion ?? "-")}`,
-    `Vaults: ${fleet?.fleetSize ?? vaults.length}${fleet?.pqNonce !== undefined ? ` | guardian nonce ${fleet.pqNonce}` : ""}`,
+    "<b>PARSEC FLEET TELEMETRY</b>",
+    `Mode     ${mode}`,
+    `Ledger   ${code(fmtInt(state.latestLedger as number | null))} · Protocol ${code(state.protocolVersion ?? "-")}`,
+    `Vaults   ${code(fleet?.fleetSize ?? vaults.length)}${fleet?.pqNonce !== undefined ? ` · Guardian nonce ${code(fleet.pqNonce)}` : ""}`,
   ];
-  for (const v of vaults) {
-    const b = v.buckets;
-    lines.push(
-      b
-        ? `${v.name ?? "Vault"} ${short(v.contractId ?? "")}: ${stroopsToXlm(b.total_tracked)} XLM (cold ${stroopsToXlm(b.cold_pq)}, tax ${stroopsToXlm(b.tax_reserve)}, agent ${stroopsToXlm(b.agent_hot)})`
-        : `${v.name ?? "Vault"} ${short(v.contractId ?? "")}: balances unavailable`
-    );
+  if (vaults.length > 0) {
+    lines.push(`<pre>${escapeHtml(vaultTable(vaults))}</pre>`);
+    lines.push(vaults.map((v) => `${escapeHtml((v.name ?? "Vault").replace(/^Vault\s+/i, ""))} ${code(short(v.contractId ?? ""))}`).join(" · "));
   }
-  if (typeof price?.priceUsd === "number") lines.push(`Reflector XLM/USD $${price.priceUsd.toFixed(4)}`);
-  return lines.join("\n");
+  if (typeof price?.priceUsd === "number") lines.push(`Reflector XLM/USD ${code(`$${price.priceUsd.toFixed(4)}`)}`);
+  return {
+    text: lines.join("\n"),
+    replyMarkup: keyboard([[miniAppButton(deps, "Open Fleet & Lockdown", { tab: "qday" }), cb("Refresh Fleet", "cb:fleet")]]),
+  };
 }
 
-async function checkText(deps: TelegramBotDeps, args: string[]): Promise<string> {
+const checkKeyboard = (deps: TelegramBotDeps) =>
+  keyboard([[miniAppButton(deps, "Open Red-Team Console", { tab: "redteam" })], [cb("Test 2 XLM", "cb:check:2"), cb("Test 20 XLM", "cb:check:20")]]);
+
+async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
   const parsed = parseCheckAmount(args);
-  if (!parsed.ok) return parsed.error;
+  if (!parsed.ok) return { text: `<b>INVALID AMOUNT</b>\n${escapeHtml(parsed.error)}`, replyMarkup: checkKeyboard(deps) };
   const r = await deps.simulateSpend({ amountXlm: parsed.amountXlm });
   const usd = r.usdE7 !== null ? Number(r.usdE7) / 1e7 : r.estimatedUsd;
-  const usdText = typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(4)}` : "unknown USD";
-  if (r.allowed) {
-    return [
-      `ALLOWED: ${parsed.amountXlm} XLM (${usdText}) is within Vault Alpha's $${r.capUsd.toFixed(2)} per-transaction cap.`,
-      "Live Soroban simulation of agent_spend, nothing was submitted.",
-    ].join("\n");
-  }
-  return [
-    `BLOCKED: ${parsed.amountXlm} XLM (about ${usdText}) was rejected by ${r.errorName} (${r.errorCode}).`,
-    `Vault Alpha's per-transaction cap is $${r.capUsd.toFixed(2)}. Live Soroban simulation, nothing was submitted.`,
-  ].join("\n");
+  const usdText = typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(4)}` : "unknown";
+  const codeNum = /#(\d+)/.exec(r.errorCode ?? "")?.[1];
+  const verdict = r.allowed
+    ? "<b>ALLOWED</b>"
+    : `<b>BLOCKED · ${escapeHtml(r.errorName)} (${escapeHtml(codeNum ? `#${codeNum}` : r.errorCode)})</b>`;
+  return {
+    text: [
+      verdict,
+      `Amount      ${code(`${parsed.amountXlm} XLM`)}`,
+      `USD value   ${code(r.allowed ? usdText : `about ${usdText}`)}`,
+      `Per-tx cap  ${code(`$${r.capUsd.toFixed(2)}`)} (Vault Alpha)`,
+      r.allowed
+        ? `Within the cap. Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`
+        : `Rejected on-chain (${escapeHtml(r.errorCode)}). Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`,
+    ].join("\n"),
+    replyMarkup: checkKeyboard(deps),
+  };
 }
 
-async function statsText(deps: TelegramBotDeps): Promise<string> {
+async function statsCard(deps: TelegramBotDeps): Promise<Card> {
   const s = await deps.getStats();
   const hb = s.heartbeat;
   const xlm = s.prices.XLM;
   const usdc = s.prices.USDC;
   const ttl = s.ttl as { status?: string; minRemainingDays?: number | null };
+  const origin = cleanOrigin(deps.publicOrigin);
   const lines = [
-    `Live ledger ${fmtInt(s.latestLedger)} | Protocol ${s.protocolVersion ?? "-"} | ${s.network}`,
-    `Contracts deployed: ${s.contracts.deployed} | proof txs: ${s.proofs.count}`,
-    `Guard runs: ${fmtInt(hb.totalRuns)} (${hb.recordedRuns} recorded + ${hb.sessionRuns} this session), ${hb.totalVerified} verified`,
-    `Reflector XLM ${xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-"} | USDC ${usdc ? `$${usdc.priceUsd.toFixed(4)}${usdc.depegHealthy ? "" : " DEPEG ALERT"}` : "-"}`,
-    `Blocked spends: ${fmtInt(s.blocked.total)} | MPP cursor seq ${s.mpp.lastSeq ?? "-"}`,
-    `TTL: ${ttl.status ?? "unavailable"}${typeof ttl.minRemainingDays === "number" ? ` (min ${ttl.minRemainingDays} days)` : ""}`,
-    `Payload SHA-256: ${s.sha256}`,
+    `<b>PARSEC LIVE STATS</b> · ${escapeHtml(s.network)}`,
+    `Ledger      ${code(fmtInt(s.latestLedger))} · Protocol ${code(s.protocolVersion ?? "-")}`,
+    `Contracts   ${code(s.contracts.deployed)} · Proof txs ${code(s.proofs.count)}`,
+    `Guard runs  ${code(fmtInt(hb.totalRuns))} (${hb.recordedRuns} recorded + ${hb.sessionRuns} this session) · ${hb.totalVerified} verified`,
+    `Reflector   XLM ${code(xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-")} · USDC ${code(usdc ? `$${usdc.priceUsd.toFixed(4)}` : "-")}${usdc && !usdc.depegHealthy ? " <b>DEPEG ALERT</b>" : ""}`,
+    `Blocked     ${code(fmtInt(s.blocked.total))} spends · MPP cursor seq ${code(s.mpp.lastSeq ?? "-")}`,
+    `TTL         ${code(ttl.status ?? "unavailable")}${typeof ttl.minRemainingDays === "number" ? ` (min ${ttl.minRemainingDays} days)` : ""}`,
+    `<code>SHA-256</code> ${code(s.sha256)}`,
   ];
-  if (deps.publicOrigin) lines.push(`${deps.publicOrigin}/?view=stats`);
-  if (s.liveErrors.length) lines.push(`Live errors: ${s.liveErrors.join("; ")}`);
-  return lines.join("\n");
+  if (origin) {
+    const href = `${origin}/?view=stats`;
+    lines.push(`<a href="${escapeHtml(href)}">${escapeHtml(href)}</a>`);
+  }
+  if (s.liveErrors.length) lines.push(`Live errors: ${escapeHtml(s.liveErrors.join("; "))}`);
+  return {
+    text: lines.join("\n"),
+    replyMarkup: keyboard([[miniAppButton(deps, "Open Live Stats", { view: "stats" }), cb("Refresh Stats", "cb:stats")]]),
+  };
 }
 
-async function proofsText(deps: TelegramBotDeps): Promise<string> {
+async function proofsCard(deps: TelegramBotDeps): Promise<Card> {
   const proofs = Object.values(deps.deployment.proofs ?? {});
-  if (proofs.length === 0) return "No proof transactions are recorded in deployments/testnet.json.";
-  const lines = [`${proofs.length} recorded Stellar Testnet proof transactions:`];
-  proofs.forEach((p, i) => lines.push(`${i + 1}. ${p.label}\n${p.explorerUrl || `tx ${p.txHash}`}`));
+  const replyMarkup = keyboard([[miniAppButton(deps, "Open Proof Ledger", { tab: "proofs" })]]);
+  if (proofs.length === 0) return { text: "<b>PARSEC PROOF LEDGER</b>\nNo proof transactions are recorded in deployments/testnet.json.", replyMarkup };
+  const lines = [`<b>PARSEC PROOF LEDGER</b> · ${proofs.length} recorded Stellar Testnet proof transactions`];
+  proofs.forEach((p, i) => {
+    const link = /^https:\/\//.test(p.explorerUrl ?? "") ? ` · <a href="${escapeHtml(p.explorerUrl)}">Explorer</a>` : "";
+    lines.push(`<b>${i + 1}.</b> ${escapeHtml(p.label)}\n    ${code(short(p.txHash, 8, 8))}${link}`);
+  });
   if (deps.verifyP30Auth) {
     try {
       const v = await deps.verifyP30Auth();
       lines.push(
         v.liveRpcVerified
-          ? `Live re-check: the CustomAccount __check_auth proof is ${v.txStatus} at ledger ${fmtInt(v.ledger)} and its enforcing-mode simulation still passes (latest ledger ${fmtInt(v.latestLedger)}).`
-          : `Live re-check: the CustomAccount proof did not fully verify (tx ${v.txStatus}).`
+          ? `<b>LIVE RE-CHECK</b> · the CustomAccount ${code("__check_auth")} proof is ${code(v.txStatus)} at ledger ${code(fmtInt(v.ledger))} and its enforcing-mode simulation still passes (latest ledger ${code(fmtInt(v.latestLedger))}).`
+          : `<b>LIVE RE-CHECK</b> · the CustomAccount proof did not fully verify (tx ${code(v.txStatus)}).`
       );
     } catch (err) {
-      lines.push(`Live re-check unavailable: ${errText(err)}`);
+      lines.push(`<b>LIVE RE-CHECK</b> · unavailable: ${escapeHtml(errText(err))}`);
     }
   }
-  return lines.join("\n");
+  return { text: lines.join("\n"), replyMarkup };
 }
 
 export interface TelegramReply {
   /** Recognized command name, `unknown` for an unknown command, or null for plain text. */
   command: TelegramCommandName | "unknown" | null;
+  /** Telegram HTML (every dynamic value escaped). */
   text: string;
+  parseMode: "HTML";
+  /** Inline keyboard; absent when no button applies. */
+  replyMarkup?: TelegramReplyMarkup;
 }
+
+const reply = (command: TelegramReply["command"], card: Card): TelegramReply => ({
+  command,
+  text: card.text,
+  parseMode: "HTML",
+  ...(card.replyMarkup ? { replyMarkup: card.replyMarkup } : {}),
+});
 
 /** Computes the reply to one message text. Live failures become a readable reply, not an exception. */
 export async function buildTelegramReply(text: string, deps: TelegramBotDeps): Promise<TelegramReply> {
   const cmd = parseTelegramCommand(text);
-  if (!cmd) return { command: null, text: "Send /help to see what this bot can do." };
+  if (!cmd) return reply(null, { text: "Send /help to see what this bot can do.", replyMarkup: helpCard(deps).replyMarkup });
   try {
     switch (cmd.name) {
       case "start":
-        return { command: "start", text: startText(deps) };
+        return reply("start", startCard(deps));
       case "help":
-        return { command: "help", text: helpText() };
+        return reply("help", helpCard(deps));
       case "fleet":
-        return { command: "fleet", text: await fleetText(deps) };
+        return reply("fleet", await fleetCard(deps));
       case "check":
-        return { command: "check", text: await checkText(deps, cmd.args) };
+        return reply("check", await checkCard(deps, cmd.args));
       case "stats":
-        return { command: "stats", text: await statsText(deps) };
+        return reply("stats", await statsCard(deps));
       case "proofs":
-        return { command: "proofs", text: await proofsText(deps) };
+        return reply("proofs", await proofsCard(deps));
       default:
-        return { command: "unknown", text: `Unknown command /${cmd.name}. Send /help for the list.` };
+        return reply("unknown", { text: `Unknown command ${code(`/${cmd.name}`)}. Send /help for the list.` });
     }
   } catch (err) {
     const name = cmd.name as TelegramCommandName;
-    return { command: name, text: `Live Stellar Testnet request failed for /${name}: ${errText(err)}. Please try again shortly.` };
+    return reply(name, {
+      text: `<b>LIVE REQUEST FAILED</b> · /${escapeHtml(name)}\nLive Stellar Testnet request failed for /${escapeHtml(name)}: ${escapeHtml(errText(err))}. Please try again shortly.`,
+      replyMarkup: keyboard([[cb("Retry", `cb:${name}`)]].filter(() => ["fleet", "stats", "proofs"].includes(name))),
+    });
   }
+}
+
+/** Short toast text for `answerCallbackQuery`. */
+export function callbackAnswerText(command: string | null): string {
+  if (!command) return "Unknown action";
+  const check = /^\/check (.+)$/.exec(command);
+  if (check) return `Simulating ${check[1]} XLM (read-only)`;
+  return (
+    { "/fleet": "Loading live fleet telemetry", "/stats": "Loading live stats", "/proofs": "Loading proof ledger", "/help": "Commands", "/start": "Parsec" }[command] ??
+    "Working"
+  );
 }

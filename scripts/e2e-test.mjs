@@ -153,9 +153,10 @@ async function main() {
       const text = await getText(`${base}/api/audit-log.csv`, "text/csv");
       const lines = text.trim().split(/\r\n/);
       assert(lines[0].startsWith("source,timestamp,kind"), "unexpected CSV header");
+      const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
       const proofs = lines.filter((l) => l.startsWith("deployment-proof,")).length;
-      assert(proofs === 11, `expected 11 proof rows, got ${proofs}`);
-      return `${lines.length - 1} rows, 11 proofs`;
+      assert(proofs === expectedProofs, `expected ${expectedProofs} proof rows, got ${proofs}`);
+      return `${lines.length - 1} rows, ${proofs} proofs`;
     });
 
     await check("POST /mcp initialize + notifications/initialized + ping", async () => {
@@ -252,7 +253,8 @@ async function main() {
       assert(stats.schema === "parsec-stats/v1", `schema ${stats.schema}`);
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}, protocol ${stats.protocolVersion}`);
       assert(stats.contracts.deployed === 6, `${stats.contracts.deployed} contracts`);
-      assert(stats.proofs.count === 11, `${stats.proofs.count} proofs`);
+      const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
+      assert(expectedProofs >= 11 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded fingerprint failed API re-verification");
       assert(stats.prices.XLM?.priceUsd > 0 && stats.prices.USDC?.depegHealthy === true, "live Reflector prices missing");
@@ -302,16 +304,39 @@ async function main() {
       const send = (text) => postJson(`${base}/api/telegram/webhook`, { update_id: 1, message: { message_id: 1, chat: { id: 1 }, text } });
       const blocked = await send("/check 20");
       assert(blocked.status === 200 && blocked.json.handled === true && blocked.json.delivered === false, `HTTP ${blocked.status}`);
-      assert(blocked.json.reply.includes("BLOCKED") && blocked.json.reply.includes("#13"), blocked.json.reply);
+      assert(blocked.json.parseMode === "HTML", "reply is not an HTML card");
+      assert(blocked.json.reply.startsWith("<b>BLOCKED") && blocked.json.reply.includes("(#13)</b>"), blocked.json.reply);
       const allowed = await send("/check 2");
-      assert(allowed.json.reply.startsWith("ALLOWED"), allowed.json.reply);
+      assert(allowed.json.reply.startsWith("<b>ALLOWED</b>"), allowed.json.reply);
       const stats = await send("/stats");
-      assert(/Payload SHA-256: [0-9a-f]{64}/.test(stats.json.reply), stats.json.reply);
+      assert(/<code>SHA-256<\/code> <code>[0-9a-f]{64}<\/code>/.test(stats.json.reply), stats.json.reply);
       const fleet = await send("/fleet");
-      assert(/Fleet mode: (NORMAL|LOCKDOWN)/.test(fleet.json.reply), fleet.json.reply);
+      const mode = /Mode {5}<b>(NORMAL|LOCKDOWN)<\/b>/.exec(fleet.json.reply)?.[1];
+      assert(mode, fleet.json.reply);
+      // Inline keyboard button: same read-only handler, no web_app buttons on this http:// origin.
+      const cb = await postJson(`${base}/api/telegram/webhook`, {
+        update_id: 2,
+        callback_query: { id: "e2e-1", from: { id: 1 }, message: { message_id: 1, chat: { id: 1, type: "private" } }, data: "cb:check:20" },
+      });
+      assert(cb.json.callbackQuery === true && cb.json.command === "check" && cb.json.reply.startsWith("<b>BLOCKED"), JSON.stringify(cb.json));
+      assert(!JSON.stringify(cb.json.replyMarkup).includes("web_app"), "web_app button on a non-HTTPS origin");
       const status = JSON.parse(await getText(`${base}/api/telegram/status`, "application/json"));
       assert(status.commands.length === 6 && status.botTokenConfigured === false, "status mismatch");
-      return `/check 20 BLOCKED #13, /check 2 ALLOWED, /stats sealed, /fleet ${fleet.json.reply.split("\n")[0].replace("Fleet mode: ", "").split(" ")[0]}`;
+      assert(status.miniAppSupported === true && status.callbackQueriesSupported === true && status.menuButtonUrl === `${base}/?tg=1`, "mini app status mismatch");
+      return `/check 20 BLOCKED #13, /check 2 ALLOWED, /stats sealed, /fleet ${mode}, cb:check:20 BLOCKED, Mini App ${status.menuButtonUrl}`;
+    });
+
+    await check("CSP: SPA frameable by Telegram, /recovery locked down", async () => {
+      const spa = await fetch(`${base}/?tg=1&tab=redteam`);
+      const spaCsp = spa.headers.get("content-security-policy") ?? "";
+      assert(spaCsp.includes("default-src 'self'") && spaCsp.includes("script-src 'self';"), spaCsp);
+      assert(spaCsp.includes("frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"), spaCsp);
+      assert(!spa.headers.get("x-frame-options"), "SPA must not send X-Frame-Options");
+      const rec = await fetch(`${base}/recovery`);
+      const recCsp = rec.headers.get("content-security-policy") ?? "";
+      assert(rec.status === 200 && rec.headers.get("x-frame-options") === "DENY", `recovery HTTP ${rec.status}`);
+      assert(recCsp.startsWith("default-src 'none'") && recCsp.endsWith("frame-ancestors 'none'"), recCsp);
+      return "SPA frame-ancestors Telegram, /recovery DENY + default-src 'none'";
     });
   } finally {
     await api.close();

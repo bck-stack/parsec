@@ -3,16 +3,24 @@ import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import { z } from "zod";
-import { StrKey } from "@stellar/stellar-sdk";
+import { StrKey, hash as sha256 } from "@stellar/stellar-sdk";
 import {
+  DEMO_MPP_ED25519_SEED_HEX,
   MCP_HTTP_PROTOCOL_VERSIONS,
   type LiveGuardRun,
+  type SignedVoucher,
   StreamSession,
+  buildPqActionMessage,
+  bytesToHex,
+  checkStreamVoucher,
   decodeSubAccountAddress,
+  ed25519PublicKeyFromSeed,
   finalizeLiveGuardRun,
   encodeSubAccountAddress,
+  generatePqKeypair,
   hexToBytes,
   parseSubAccountAddress,
+  signPqAction,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import type { LiveTelemetry, ParsecRelay, RedteamAttack, RedteamResult, SimulateSpendResult } from "./relay.js";
@@ -43,17 +51,42 @@ import {
 } from "./webhooks.js";
 import { LiveRunsFileCache, MAX_SESSION_RUNS, SnapshotStore, buildStatsPayload } from "./stats.js";
 import {
+  TELEGRAM_CALLBACKS,
   TELEGRAM_COMMANDS,
+  TELEGRAM_MINI_APP_TABS,
   TELEGRAM_SECRET_HEADER,
   TelegramBotClient,
+  type TelegramReply,
   type TelegramSender,
   type TelegramUpdate,
   buildTelegramReply,
+  callbackAnswerText,
+  callbackDataToCommand,
+  extractTelegramCallback,
   extractTelegramMessage,
+  htmlToPlainText,
+  telegramMiniAppUrl,
   telegramSecretMatches,
 } from "./telegram.js";
 import { resolveRequestOrigin, rewriteDocOrigin } from "./origin.js";
 import { SWR_CACHE_HEADER, SwrCache } from "./swr-cache.js";
+import { securityHeaders, setRecoveryHeaders } from "./security-headers.js";
+
+/** Reads the recovery HTML bundle once per file version (mtime + size); null when it is not built. */
+const recoveryHtmlCache = new Map<string, { key: string; html: string }>();
+function readRecoveryHtml(filePath: string): string | null {
+  try {
+    const st = fs.statSync(filePath);
+    const key = `${st.mtimeMs}:${st.size}`;
+    const hit = recoveryHtmlCache.get(filePath);
+    if (hit && hit.key === key) return hit.html;
+    const html = fs.readFileSync(filePath, "utf8");
+    recoveryHtmlCache.set(filePath, { key, html });
+    return html;
+  } catch {
+    return null;
+  }
+}
 
 export interface CreateAppOptions {
   config: ApiConfig;
@@ -74,7 +107,20 @@ export interface CreateAppOptions {
   stateCacheTtlMs?: number;
   /** Starts a non-blocking `GET /api/state` warm-up load right away (the live server sets this). */
   warmStateCache?: boolean;
+  /**
+   * When a Q-Day lockdown is signed with the public demo guardian seed, schedule an automatic
+   * guardian-signed `restore_fleet_normal` after this many milliseconds so the shared live demo
+   * never stays frozen. `0` (the default) disables it; the live server passes 120 seconds.
+   * A manual restore cancels the pending timer.
+   */
+  autoRestoreLockdownMs?: number;
 }
+
+/** Live-server default for {@link CreateAppOptions.autoRestoreLockdownMs}. */
+export const DEMO_AUTO_RESTORE_MS = 120_000;
+/** Upper bound on client-signed vouchers (one per token) accepted by `POST /api/mpp/stream`. */
+const MAX_STREAM_TOKENS = 120;
+const STREAM_RATE_STROOPS_PER_TOKEN = 10_000n;
 
 const MAX_SESSION_EVENTS = 200;
 const TELEMETRY_TTL_MS = 10_000;
@@ -118,6 +164,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
   // One TLS-terminating proxy hop (Render, a load balancer) sits in front of the live service.
   app.set("trust proxy", 1);
+  app.use(securityHeaders(() => readRecoveryHtml(opts.config.recoveryHtmlPath)));
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
 
@@ -183,7 +230,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     if (sessionEvents.length > MAX_SESSION_EVENTS) sessionEvents.length = MAX_SESSION_EVENTS;
   }
 
-  const requestOrigin = (req: Request) => resolveRequestOrigin(req);
+  const requestOrigin = (req: Request) => resolveRequestOrigin(req, opts.config);
 
   // Stale-while-revalidate cache for the multi-call Soroban RPC aggregation behind GET /api/state.
   const stateTtlMs = opts.stateCacheTtlMs ?? STATE_CACHE_TTL_MS;
@@ -426,7 +473,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
         xlmPriceUsd,
         estimatedUsd,
         streamPath: "/api/mpp/stream",
+        sessionPath: "/api/mpp/session",
         settlePath: "/api/mpp/settle",
+        // POST /api/mpp/stream: the client signs one Ed25519 voucher per token; the server
+        // verifies each signature against the channel's on-chain key before releasing the token.
+        voucherSigner: "client",
       });
     }
 
@@ -437,6 +488,222 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   });
 
+  const streamChannelContract = () =>
+    opts.config.deployment.contracts.channelId ||
+    "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+
+  /**
+   * Merges the live on-chain channel cursor into the process cursor so a new stream always starts
+   * after the last settled voucher and after every voucher this process already accepted.
+   */
+  async function loadStreamCursor(): Promise<{
+    cursorSource: "on-chain" | "memory";
+    startSeq: number;
+    startStroops: bigint;
+    commitmentPkHex: string | null;
+  }> {
+    let cursorSource: "on-chain" | "memory" = "memory";
+    let commitmentPkHex: string | null = null;
+    try {
+      const cursor = await opts.relay.getChannelCursor();
+      if (cursor) {
+        cursorSource = "on-chain";
+        commitmentPkHex = cursor.commitmentPkHex ?? null;
+        const onChainStroops = BigInt(cursor.settledStroops);
+        streamSeqBase = Math.max(streamSeqBase, cursor.lastSeq);
+        streamStroopsBase =
+          onChainStroops > streamStroopsBase ? onChainStroops : streamStroopsBase;
+      }
+    } catch {
+      // Fall back to the in-memory cursor when RPC is unreachable.
+    }
+    return { cursorSource, startSeq: streamSeqBase, startStroops: streamStroopsBase, commitmentPkHex };
+  }
+
+  /** Ed25519 key the client's vouchers must verify against: the on-chain channel commitment. */
+  function voucherVerifierKey(commitmentPkHex: string | null): Uint8Array {
+    if (commitmentPkHex && /^[0-9a-fA-F]{64}$/.test(commitmentPkHex)) return hexToBytes(commitmentPkHex);
+    // Memory mode (RPC unreachable): the configured channel signer, else the public demo signer.
+    const seedHex =
+      opts.config.mppEd25519SeedHex && opts.config.mppEd25519SeedHex.length === 64
+        ? opts.config.mppEd25519SeedHex
+        : DEMO_MPP_ED25519_SEED_HEX;
+    return ed25519PublicKeyFromSeed(hexToBytes(seedHex));
+  }
+
+  const demoSignerPkHex = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
+
+  app.get("/api/mpp/session", async (_req, res) => {
+    const cursor = await loadStreamCursor();
+    const verifierPkHex = bytesToHex(voucherVerifierKey(cursor.commitmentPkHex));
+    const xlmPriceUsd = await getMeteringPriceUsd();
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({
+      protocol: "MPP-Stellar-Channel",
+      voucherSigner: "client",
+      verifier: "server (Ed25519 against the on-chain commitment_ed25519_pk)",
+      networkPassphrase: opts.config.networkPassphrase,
+      channelContract: streamChannelContract(),
+      channelId: opts.config.deployment.activeChannelId || "1",
+      cursorSource: cursor.cursorSource,
+      startSeq: cursor.startSeq,
+      startStroops: cursor.startStroops.toString(),
+      rateStroopsPerToken: STREAM_RATE_STROOPS_PER_TOKEN.toString(),
+      xlmPriceUsd,
+      maxTokens: MAX_STREAM_TOKENS,
+      commitmentPkHex: verifierPkHex,
+      demoSignerPkHex,
+      demoSignerMatchesChannel: verifierPkHex === demoSignerPkHex,
+      streamPath: "/api/mpp/stream",
+      settlePath: "/api/mpp/settle",
+    });
+  });
+
+  const ClientStreamSchema = z.object({
+    prompt: z.string().max(500).optional(),
+    channelId: z.string().regex(/^\d+$/),
+    startSeq: z.number().int().nonnegative(),
+    startStroops: z.string().regex(/^\d+$/),
+    vouchers: z
+      .array(
+        z.object({
+          seq: z.number().int().positive(),
+          cumulativeStroops: z.string().regex(/^\d+$/),
+          signatureHex: z.string().regex(/^[0-9a-fA-F]{128}$/),
+        })
+      )
+      .min(1)
+      .max(MAX_STREAM_TOKENS),
+  });
+
+  /**
+   * Client-signed MPP stream. The client (browser Tab 1 or `parsec pay`) signs one Ed25519 voucher
+   * per token with its channel key; this server never holds that key. Each voucher must extend the
+   * cursor by exactly one sequence and one token's price and must verify against the channel's
+   * on-chain `commitment_ed25519_pk` before the matching token is released. The last verified
+   * voucher is what `POST /api/mpp/settle` submits on-chain.
+   */
+  app.post("/api/mpp/stream", rateLimit, async (req, res) => {
+    const parsed = ClientStreamSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid stream payload" });
+    }
+    const body = parsed.data;
+    const channelId = opts.config.deployment.activeChannelId || "1";
+    if (body.channelId !== channelId) {
+      return res.status(400).json({ error: `Active MPP channel is #${channelId}` });
+    }
+    const cursor = await loadStreamCursor();
+    const startStroops = BigInt(body.startStroops);
+    // Replay protection: a batch must start at (or after) every voucher already accepted, so the
+    // same signed vouchers can never buy the same tokens twice.
+    if (body.startSeq < cursor.startSeq || startStroops < cursor.startStroops) {
+      return res.status(409).json({
+        error: "Voucher batch starts before the current channel cursor; fetch /api/mpp/session and re-sign",
+        startSeq: cursor.startSeq,
+        startStroops: cursor.startStroops.toString(),
+      });
+    }
+    const verifierKey = voucherVerifierKey(cursor.commitmentPkHex);
+    const vouchers: SignedVoucher[] = body.vouchers;
+    // Reserve the whole range up front so a concurrent request cannot reuse it.
+    const last = vouchers[vouchers.length - 1]!;
+    streamSeqBase = Math.max(streamSeqBase, body.startSeq + vouchers.length);
+    const reservedStroops = startStroops + STREAM_RATE_STROOPS_PER_TOKEN * BigInt(vouchers.length);
+    if (reservedStroops > streamStroopsBase) streamStroopsBase = reservedStroops;
+
+    const xlmPriceUsd = await getMeteringPriceUsd();
+    const usdFor = (cumulative: bigint): string | null =>
+      xlmPriceUsd === null ? null : ((Number(cumulative - startStroops) / 1e7) * xlmPriceUsd).toFixed(6);
+    const checkParams = {
+      networkPassphrase: opts.config.networkPassphrase,
+      contractId: streamChannelContract(),
+      channelId,
+      rateStroopsPerToken: STREAM_RATE_STROOPS_PER_TOKEN,
+      startSeq: body.startSeq,
+      startStroops,
+      commitmentPublicKey32: verifierKey,
+    };
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.write(
+      `event: session\ndata: ${JSON.stringify({
+        voucherSigner: "client",
+        verifier: "server",
+        channelId,
+        startSeq: body.startSeq,
+        startStroops: body.startStroops,
+        cursorSource: cursor.cursorSource,
+        commitmentPkHex: bytesToHex(verifierKey),
+        xlmPriceUsd,
+        rateStroopsPerToken: STREAM_RATE_STROOPS_PER_TOKEN.toString(),
+        vouchersReceived: vouchers.length,
+        lastOfferedSeq: last.seq,
+      })}\n\n`
+    );
+
+    const prompt = body.prompt?.trim() || "Explain Parsec Protocol 30";
+    const words = [...STREAM_WORDS, "Prompt:", ...prompt.split(/\s+/).filter(Boolean)];
+    const intervalMs = opts.streamIntervalMs ?? 24;
+    let index = 0;
+    let lastVerified: SignedVoucher | null = null;
+    const finish = (rejected: { index: number; seq: number; reason: string } | null) => {
+      clearInterval(timer);
+      if (rejected) {
+        res.write(`event: rejected\ndata: ${JSON.stringify(rejected)}\n\n`);
+      }
+      res.write(
+        `event: done\ndata: ${JSON.stringify({
+          voucherSigner: "client",
+          totalTokens: index,
+          verifiedVouchers: index,
+          finalSeq: lastVerified?.seq ?? body.startSeq,
+          cumulativeStroops: lastVerified?.cumulativeStroops ?? body.startStroops,
+          streamedStroops: lastVerified ? (BigInt(lastVerified.cumulativeStroops) - startStroops).toString() : "0",
+          usdCost: lastVerified ? usdFor(BigInt(lastVerified.cumulativeStroops)) : "0.000000",
+          xlmPriceUsd,
+          voucherSigHex: lastVerified?.signatureHex ?? "",
+        })}\n\n`
+      );
+      res.end();
+    };
+    const timer = setInterval(() => {
+      if (index >= vouchers.length) {
+        finish(null);
+        return;
+      }
+      const voucher = vouchers[index]!;
+      const verdict = checkStreamVoucher(checkParams, index, voucher);
+      if (!verdict.ok) {
+        finish({ index, seq: voucher.seq, reason: verdict.reason });
+        return;
+      }
+      lastVerified = voucher;
+      const token = words[index % words.length] + " ";
+      index += 1;
+      res.write(
+        `data: ${JSON.stringify({
+          token,
+          seq: voucher.seq,
+          tokensStreamed: index,
+          cumulativeStroops: voucher.cumulativeStroops,
+          usdCost: usdFor(BigInt(voucher.cumulativeStroops)),
+          xlmPriceUsd,
+          voucherSigHex: voucher.signatureHex,
+          verified: true,
+        })}\n\n`
+      );
+    }, intervalMs);
+
+    // `res` closes on client disconnect; `req` may close as soon as the JSON body is consumed.
+    res.on("close", () => {
+      clearInterval(timer);
+    });
+  });
+
+  /** Legacy server-signed stream (kept for older clients and the MCP tool). */
   app.get("/api/mpp/stream", async (req, res) => {
     const prompt = String(req.query.prompt || "Explain Parsec Protocol 30");
     const maxTokens = Math.min(Math.max(Number(req.query.maxTokens || 40), 1), 120);
@@ -447,25 +714,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
         ? hexToBytes(opts.config.mppEd25519SeedHex)
         : new Uint8Array(32).fill(0x11);
 
-    const channelContract =
-      opts.config.deployment.contracts.channelId ||
-      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+    const channelContract = streamChannelContract();
     const channelId = opts.config.deployment.activeChannelId || "1";
-    const rateStroopsPerToken = 10_000n;
+    const rateStroopsPerToken = STREAM_RATE_STROOPS_PER_TOKEN;
 
-    let cursorSource: "on-chain" | "memory" = "memory";
-    try {
-      const cursor = await opts.relay.getChannelCursor();
-      if (cursor) {
-        cursorSource = "on-chain";
-        const onChainStroops = BigInt(cursor.settledStroops);
-        streamSeqBase = Math.max(streamSeqBase, cursor.lastSeq);
-        streamStroopsBase =
-          onChainStroops > streamStroopsBase ? onChainStroops : streamStroopsBase;
-      }
-    } catch {
-      // Fall back to the in-memory cursor when RPC is unreachable.
-    }
+    const { cursorSource } = await loadStreamCursor();
     const xlmPriceUsd = await getMeteringPriceUsd();
 
     const session = new StreamSession({
@@ -485,6 +738,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     res.setHeader("Connection", "keep-alive");
     res.write(
       `event: session\ndata: ${JSON.stringify({
+        voucherSigner: "server",
         channelId,
         startSeq,
         startStroops: startStroops.toString(),
@@ -695,11 +949,15 @@ export function createApp(opts: CreateAppOptions): express.Express {
     nonce: z.string().regex(/^\d+$/),
   });
 
-  function recordQday(result: { txHash: string; cpuInstructions: number; fleetVaultsLocked: number }, restore: boolean) {
+  function recordQday(
+    result: { txHash: string; cpuInstructions: number; fleetVaultsLocked: number },
+    restore: boolean,
+    auto = false
+  ) {
     const fn = restore ? "restore_fleet_normal" : "activate_fleet_lockdown";
     recordSession({
       kind: fn,
-      label: `${fn} (ML-DSA-65)`,
+      label: `${fn} (ML-DSA-65${auto ? ", demo auto-restore" : ""})`,
       function: fn,
       contract: opts.config.deployment.contracts.fleetManagerId,
       txHash: result.txHash,
@@ -728,6 +986,85 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   }
 
+  // Shared-demo safeguard: a lockdown signed with the public demo guardian seed is restored by
+  // this server after `autoRestoreLockdownMs`, so a later visitor never lands on a frozen fleet.
+  // A lockdown signed with any other guardian key is never touched.
+  const autoRestoreMs = Math.max(0, opts.autoRestoreLockdownMs ?? 0);
+  const demoGuardianSeedHex = opts.config.demoPqSeedHex || "07".repeat(32);
+  let demoGuardianPkHex: string | null = null;
+  const demoGuardianPublicKeyHex = () => {
+    demoGuardianPkHex ??= bytesToHex(generatePqKeypair("ml-dsa-65", hexToBytes(demoGuardianSeedHex)).publicKey);
+    return demoGuardianPkHex;
+  };
+  let autoRestore: { timer: ReturnType<typeof setTimeout>; restoreAt: number } | null = null;
+  let lastAutoRestore: { at: string; txHash: string | null; error: string | null } | null = null;
+
+  function cancelAutoRestore() {
+    if (autoRestore) clearTimeout(autoRestore.timer);
+    autoRestore = null;
+  }
+
+  function autoRestoreStatus() {
+    return {
+      enabled: autoRestoreMs > 0,
+      delayMs: autoRestoreMs,
+      scheduled: autoRestore !== null,
+      restoreAt: autoRestore ? new Date(autoRestore.restoreAt).toISOString() : null,
+      lastRun: lastAutoRestore,
+    };
+  }
+
+  async function runAutoRestore() {
+    autoRestore = null;
+    try {
+      const fleetManagerId = opts.config.deployment.contracts.fleetManagerId;
+      const state = await opts.relay.getState();
+      const fleet = state.fleet as { lockdownActive?: boolean; pqNonce?: string } | null | undefined;
+      if (!fleetManagerId || !fleet?.lockdownActive) {
+        lastAutoRestore = { at: new Date().toISOString(), txHash: null, error: null };
+        return;
+      }
+      const kp = generatePqKeypair("ml-dsa-65", hexToBytes(demoGuardianSeedHex));
+      const nonce = BigInt(fleet.pqNonce ?? "0");
+      const msg = buildPqActionMessage({
+        networkPassphrase: opts.config.networkPassphrase,
+        contractId: fleetManagerId,
+        actionTag: "fleet_rest",
+        nonce,
+        payloadHash: new Uint8Array(sha256(Buffer.from("FLEET_RESTORE", "utf8"))),
+      });
+      const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
+      const result = await opts.relay
+        .qdayLockdown({
+          publicKeyHex: bytesToHex(kp.publicKey),
+          signatureHex: signed.signatureHex,
+          nonce: nonce.toString(),
+          restore: true,
+        })
+        .finally(invalidateState);
+      recordQday(result, true, true);
+      lastAutoRestore = { at: new Date().toISOString(), txHash: result.txHash, error: null };
+    } catch (err) {
+      lastAutoRestore = {
+        at: new Date().toISOString(),
+        txHash: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Returns the ISO restore time when a demo-seed lockdown was scheduled for auto-restore. */
+  function maybeScheduleAutoRestore(publicKeyHex: string): string | null {
+    if (autoRestoreMs <= 0 || publicKeyHex.toLowerCase() !== demoGuardianPublicKeyHex()) return null;
+    cancelAutoRestore();
+    const restoreAt = Date.now() + autoRestoreMs;
+    const timer = setTimeout(() => void runAutoRestore(), autoRestoreMs);
+    // Never keep a process (or a test runner) alive just for the safeguard.
+    timer.unref?.();
+    autoRestore = { timer, restoreAt };
+    return new Date(restoreAt).toISOString();
+  }
+
   app.post("/api/demo/qday-lockdown", rateLimit, async (req, res) => {
     const parsed = QdaySchema.safeParse(req.body);
     if (!parsed.success) {
@@ -738,7 +1075,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
     try {
       const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: false }).finally(invalidateState);
       recordQday(result, false);
-      return res.status(200).json(result);
+      const autoRestoreAt = maybeScheduleAutoRestore(parsed.data.publicKeyHex);
+      return res.status(200).json({ ...result, autoRestoreAt });
     } catch (err) {
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Q-Day lockdown failed",
@@ -755,6 +1093,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
     try {
       const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: true }).finally(invalidateState);
+      cancelAutoRestore();
       recordQday(result, true);
       return res.status(200).json(result);
     } catch (err) {
@@ -762,6 +1101,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
         error: err instanceof Error ? err.message : "Q-Day restore failed",
       });
     }
+  });
+
+  app.get("/api/demo/qday-auto-restore", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json(autoRestoreStatus());
   });
 
   app.get("/api/webhooks/events", (req, res) => {
@@ -1122,16 +1466,59 @@ export function createApp(opts: CreateAppOptions): express.Express {
         : null;
   const telegramSecret = opts.config.telegramWebhookSecret;
 
-  app.get("/api/telegram/status", (_req, res) => {
+  app.get("/api/telegram/status", (req, res) => {
+    const origin = requestOrigin(req);
     res.status(200).json({
       webhookPath: "/api/telegram/webhook",
       replyDelivery: telegramSender ? "telegram-bot-api" : "dry-run (PARSEC_TELEGRAM_BOT_TOKEN not set)",
       botTokenConfigured: Boolean(telegramSender),
       secretHeader: "X-Telegram-Bot-Api-Secret-Token",
       secretRequired: Boolean(telegramSecret),
+      parseMode: "HTML",
+      miniAppSupported: true,
+      callbackQueriesSupported: true,
+      menuButtonUrl: telegramMiniAppUrl(origin),
+      // Telegram only opens web_app buttons on HTTPS origins; plain http keeps callback buttons only.
+      webAppButtons: origin.startsWith("https://"),
+      miniAppTabs: TELEGRAM_MINI_APP_TABS,
+      callbacks: TELEGRAM_CALLBACKS,
+      readOnly: true,
       commands: TELEGRAM_COMMANDS,
     });
   });
+
+  const telegramDeps = (req: Request, chatType: string | null) => ({
+    deployment: opts.config.deployment,
+    publicOrigin: requestOrigin(req),
+    chatType,
+    getState: () => opts.relay.getState(),
+    simulateSpend: (p: { amountXlm: number }) => runSimulateSpend(p),
+    getStats: () => buildStats(),
+    verifyP30Auth: () => runVerifyP30Auth(),
+  });
+
+  const recordTelegram = (label: string, reply: TelegramReply) =>
+    recordSession({
+      kind: "telegram_command",
+      label,
+      function: "telegram",
+      contract: "",
+      txHash: "",
+      ledger: null,
+      cpuInstructions: null,
+      detail: htmlToPlainText(reply.text).split("\n")[0]!.slice(0, 160),
+    });
+
+  /** Delivers one reply card; failures are reported, never thrown, so Telegram does not redeliver. */
+  async function deliverTelegram(chatId: number | string, reply: TelegramReply): Promise<{ delivered: boolean; deliveryError?: string }> {
+    if (!telegramSender) return { delivered: false };
+    try {
+      await telegramSender.sendMessage(chatId, reply.text, { parseMode: reply.parseMode, replyMarkup: reply.replyMarkup });
+      return { delivered: true };
+    } catch (err) {
+      return { delivered: false, deliveryError: errText(err) };
+    }
+  }
 
   app.post("/api/telegram/webhook", rateLimit, async (req, res) => {
     if (telegramSecret && !telegramSecretMatches(telegramSecret, req.get(TELEGRAM_SECRET_HEADER))) {
@@ -1141,38 +1528,70 @@ export function createApp(opts: CreateAppOptions): express.Express {
     if (!update || typeof update !== "object" || Array.isArray(update)) {
       return res.status(400).json({ ok: false, error: "Expected a Telegram Update JSON object" });
     }
+
+    // Inline keyboard button press: same read-only handlers as the typed commands.
+    const callback = extractTelegramCallback(update);
+    if (callback) {
+      const commandText = callbackDataToCommand(callback.data);
+      let callbackAnswered = false;
+      let callbackError: string | undefined;
+      if (telegramSender) {
+        // Best-effort: stops the button spinner right away, before the live RPC work.
+        try {
+          await telegramSender.answerCallbackQuery(callback.callbackQueryId, callbackAnswerText(commandText));
+          callbackAnswered = true;
+        } catch (err) {
+          callbackError = errText(err);
+        }
+      }
+      const base = { ok: true, handled: true, callbackQuery: true, callbackData: callback.data, callbackAnswered, ...(callbackError ? { callbackError } : {}) };
+      if (!commandText) return res.status(200).json({ ...base, command: "unknown", delivered: false });
+      const reply = await buildTelegramReply(commandText, telegramDeps(req, callback.chatType));
+      recordTelegram(`telegram ${callback.data}`, reply);
+      if (callback.chatId === null) return res.status(200).json({ ...base, command: reply.command, delivered: false });
+      if (!telegramSender) {
+        return res.status(200).json({
+          ...base,
+          command: reply.command,
+          delivered: false,
+          chatId: callback.chatId,
+          reply: reply.text,
+          parseMode: reply.parseMode,
+          replyMarkup: reply.replyMarkup ?? null,
+        });
+      }
+      return res.status(200).json({ ...base, command: reply.command, ...(await deliverTelegram(callback.chatId, reply)) });
+    }
+
     const msg = extractTelegramMessage(update);
     if (!msg) return res.status(200).json({ ok: true, handled: false });
 
-    const reply = await buildTelegramReply(msg.text, {
-      deployment: opts.config.deployment,
-      publicOrigin: requestOrigin(req),
-      getState: () => opts.relay.getState(),
-      simulateSpend: (p) => runSimulateSpend(p),
-      getStats: () => buildStats(),
-      verifyP30Auth: () => runVerifyP30Auth(),
-    });
-    recordSession({
-      kind: "telegram_command",
-      label: `telegram ${reply.command ? `/${reply.command}` : "text"}`,
-      function: "telegram",
-      contract: "",
-      txHash: "",
-      ledger: null,
-      cpuInstructions: null,
-      detail: reply.text.split("\n")[0]!.slice(0, 160),
-    });
+    const reply = await buildTelegramReply(msg.text, telegramDeps(req, msg.chatType));
+    recordTelegram(`telegram ${reply.command ? `/${reply.command}` : "text"}`, reply);
 
     if (!telegramSender) {
-      return res.status(200).json({ ok: true, handled: true, command: reply.command, delivered: false, chatId: msg.chatId, reply: reply.text });
+      return res.status(200).json({
+        ok: true,
+        handled: true,
+        command: reply.command,
+        delivered: false,
+        chatId: msg.chatId,
+        reply: reply.text,
+        parseMode: reply.parseMode,
+        replyMarkup: reply.replyMarkup ?? null,
+      });
     }
-    try {
-      await telegramSender.sendMessage(msg.chatId, reply.text);
-      return res.status(200).json({ ok: true, handled: true, command: reply.command, delivered: true });
-    } catch (err) {
-      // Answer 200 so Telegram does not redeliver the same update in a loop.
-      return res.status(200).json({ ok: true, handled: true, command: reply.command, delivered: false, deliveryError: errText(err) });
-    }
+    // Answer 200 even when delivery fails so Telegram does not redeliver the same update in a loop.
+    return res.status(200).json({ ok: true, handled: true, command: reply.command, ...(await deliverTelegram(msg.chatId, reply)) });
+  });
+
+  // Offline recovery signer: never frameable, loads nothing external (headers set by securityHeaders).
+  app.get("/recovery", (_req, res) => {
+    const html = readRecoveryHtml(opts.config.recoveryHtmlPath);
+    setRecoveryHeaders(res, html);
+    if (!html) return res.status(404).type("text/plain").send("Recovery HTML bundle not built yet");
+    res.setHeader("Cache-Control", "no-cache");
+    return res.status(200).type("text/html").send(html);
   });
 
   app.get("/api/recovery-html", (_req, res) => {

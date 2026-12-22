@@ -1,8 +1,9 @@
 #![no_std]
 
 use parsec_types::{
-    build_pq_action_message, hash_bytes, verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket,
-    PqKeyCommitment, PqSignaturePayload, PriceGuardClient, SplitRule,
+    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
+    verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket, PqKeyCommitment, PqSignaturePayload,
+    PriceGuardClient, SplitRule,
 };
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
@@ -10,10 +11,13 @@ use soroban_sdk::{
     crypto::Hash,
     token,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, MuxedAddress, Symbol, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, Symbol, TryFromVal, Val, Vec,
 };
 
 const SECONDS_PER_DAY: u64 = 86_400;
+
+/// The only vault function a delegated (non-PQ) CAP-71 signer may ever authorize.
+const AGENT_SPEND_FN: &str = "agent_spend";
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -34,6 +38,8 @@ pub enum DataKey {
     AgentLastTx(Address),
     DelegateSigner(Address),
     ReconciledTx(BytesN<32>),
+    /// Guardian-registered oracle symbol for a token contract (e.g. XLM SAC -> `XLM`).
+    TokenSymbol(Address),
 }
 
 #[contracttype]
@@ -100,6 +106,15 @@ pub struct LockdownChangedEvent {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenRegisteredEvent {
+    #[topic]
+    pub token: Address,
+    pub asset_symbol: Symbol,
+    pub nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GuardianRotatedEvent {
     pub new_pk_hash: BytesN<32>,
     pub nonce: u64,
@@ -128,10 +143,67 @@ pub enum TreasuryError {
     AlreadyReconciled = 17,
     InsufficientUntrackedBalance = 18,
     ArithmeticOverflow = 19,
+    TokenNotRegistered = 20,
+    InvalidAssetSymbol = 21,
 }
 
 #[contract]
 pub struct ParsecTreasury;
+
+/// Writes a persistent entry and extends its TTL in the same call.
+fn put_persistent<V>(env: &Env, key: &DataKey, val: &V)
+where
+    V: IntoVal<Env, Val>,
+{
+    env.storage().persistent().set(key, val);
+    bump_persistent_ttl(env, key);
+}
+
+/// Validates every authorization context requested from a delegated (non-PQ) signer.
+///
+/// A delegated agent may only authorize `agent_spend` on this vault with the vault itself as
+/// the `agent` argument. Token transfers or approvals from the vault, `pq_*` governance calls,
+/// contract creation and calls into any other contract are rejected. Returns the recipient
+/// address of every authorized spend so the caller can check it against each delegate's
+/// allowlist.
+fn delegated_spend_recipients(
+    env: &Env,
+    auth_contexts: &Vec<Context>,
+) -> Result<Vec<Address>, TreasuryError> {
+    if auth_contexts.is_empty() {
+        return Err(TreasuryError::DelegateNotAuthorized);
+    }
+    let self_addr = env.current_contract_address();
+    let spend_fn = Symbol::new(env, AGENT_SPEND_FN);
+    let mut recipients: Vec<Address> = Vec::new(env);
+    for ctx in auth_contexts.iter() {
+        let call = match ctx {
+            Context::Contract(call) => call,
+            _ => return Err(TreasuryError::DelegateNotAuthorized),
+        };
+        if call.contract != self_addr || call.fn_name != spend_fn {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        // agent_spend(agent, token, to, amount, asset_symbol)
+        let agent_val = call
+            .args
+            .get(0)
+            .ok_or(TreasuryError::DelegateNotAuthorized)?;
+        let agent = Address::try_from_val(env, &agent_val)
+            .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
+        if agent != self_addr {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        let to_val = call
+            .args
+            .get(2)
+            .ok_or(TreasuryError::DelegateNotAuthorized)?;
+        let to = MuxedAddress::try_from_val(env, &to_val)
+            .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
+        recipients.push_back(to.address());
+    }
+    Ok(recipients)
+}
 
 fn verify_and_advance_pq_nonce(
     env: &Env,
@@ -161,6 +233,7 @@ fn verify_and_advance_pq_nonce(
         .checked_add(1)
         .ok_or(TreasuryError::ArithmeticOverflow)?;
     env.storage().instance().set(&DataKey::PqNonce, &next_nonce);
+    bump_instance_ttl(env);
     Ok(())
 }
 
@@ -212,31 +285,36 @@ fn apply_waterfall_credit(
     let prev_total: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
     let prev_sub: i128 = env.storage().persistent().get(&sub_key).unwrap_or(0);
 
-    env.storage().persistent().set(
+    put_persistent(
+        env,
         &cold_key,
         &prev_cold
             .checked_add(cold)
             .ok_or(TreasuryError::ArithmeticOverflow)?,
     );
-    env.storage().persistent().set(
+    put_persistent(
+        env,
         &reserve_key,
         &prev_reserve
             .checked_add(reserve)
             .ok_or(TreasuryError::ArithmeticOverflow)?,
     );
-    env.storage().persistent().set(
+    put_persistent(
+        env,
         &hot_key,
         &prev_hot
             .checked_add(hot)
             .ok_or(TreasuryError::ArithmeticOverflow)?,
     );
-    env.storage().persistent().set(
+    put_persistent(
+        env,
         &total_key,
         &prev_total
             .checked_add(amount)
             .ok_or(TreasuryError::ArithmeticOverflow)?,
     );
-    env.storage().persistent().set(
+    put_persistent(
+        env,
         &sub_key,
         &prev_sub
             .checked_add(amount)
@@ -252,6 +330,7 @@ fn apply_waterfall_credit(
         hot,
     }
     .publish(env);
+    bump_instance_ttl(env);
 
     Ok((cold, reserve, hot))
 }
@@ -284,6 +363,31 @@ impl ParsecTreasury {
         env.storage()
             .instance()
             .set(&DataKey::DefaultSplit, &default_split);
+        bump_instance_ttl(&env);
+        Ok(())
+    }
+
+    /// Guardian-signed binding of a token contract to the oracle symbol `agent_spend` prices it
+    /// with. Re-registering a token overwrites its symbol (for example after a feed rename).
+    pub fn pq_register_token(
+        env: Env,
+        token: Address,
+        asset_symbol: Symbol,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let mut raw = token.clone().to_xdr(&env);
+        raw.append(&asset_symbol.clone().to_xdr(&env));
+        let payload_hash = hash_bytes(&env, &raw);
+        verify_and_advance_pq_nonce(&env, b"reg_token", nonce, &payload_hash, &pq_sig)?;
+
+        put_persistent(&env, &DataKey::TokenSymbol(token.clone()), &asset_symbol);
+        TokenRegisteredEvent {
+            token,
+            asset_symbol,
+            nonce,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -306,7 +410,8 @@ impl ParsecTreasury {
         let payload_hash = hash_bytes(&env, &raw);
         verify_and_advance_pq_nonce(&env, b"reg_sub", nonce, &payload_hash, &pq_sig)?;
 
-        env.storage().persistent().set(
+        put_persistent(
+            &env,
             &DataKey::SubAccount(muxed_id),
             &SubAccountConfig {
                 label,
@@ -368,7 +473,7 @@ impl ParsecTreasury {
             return Err(TreasuryError::InsufficientUntrackedBalance);
         }
 
-        env.storage().persistent().set(&rec_key, &true);
+        put_persistent(&env, &rec_key, &true);
         // Permissionless sweep: always apply the conservative DefaultSplit (defense in depth).
         apply_waterfall_credit(&env, muxed_id, &token, amount, true)?;
         Ok(())
@@ -388,12 +493,8 @@ impl ParsecTreasury {
 
         let agent = policy.agent.clone();
         let delegate_active = !policy.revoked;
-        env.storage()
-            .persistent()
-            .set(&DataKey::AgentPolicyKey(agent.clone()), &policy);
-        env.storage()
-            .persistent()
-            .set(&DataKey::DelegateSigner(agent), &delegate_active);
+        put_persistent(&env, &DataKey::AgentPolicyKey(agent.clone()), &policy);
+        put_persistent(&env, &DataKey::DelegateSigner(agent), &delegate_active);
         Ok(())
     }
 
@@ -412,13 +513,9 @@ impl ParsecTreasury {
             .get::<DataKey, AgentPolicy>(&DataKey::AgentPolicyKey(agent.clone()))
         {
             policy.revoked = true;
-            env.storage()
-                .persistent()
-                .set(&DataKey::AgentPolicyKey(agent.clone()), &policy);
+            put_persistent(&env, &DataKey::AgentPolicyKey(agent.clone()), &policy);
         }
-        env.storage()
-            .persistent()
-            .set(&DataKey::DelegateSigner(agent), &false);
+        put_persistent(&env, &DataKey::DelegateSigner(agent), &false);
         Ok(())
     }
 
@@ -442,6 +539,17 @@ impl ParsecTreasury {
         }
         if amount <= 0 {
             return Err(TreasuryError::InvalidAmount);
+        }
+
+        // The oracle symbol is bound to the token contract by the guardian, never by the caller:
+        // an agent cannot move USDC while having it priced as XLM (or any other feed).
+        let registered_symbol: Symbol = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TokenSymbol(token.clone()))
+            .ok_or(TreasuryError::TokenNotRegistered)?;
+        if registered_symbol != asset_symbol {
+            return Err(TreasuryError::InvalidAssetSymbol);
         }
 
         let policy: AgentPolicy = env
@@ -472,7 +580,7 @@ impl ParsecTreasury {
 
         let price_guard: Address = env.storage().instance().get(&DataKey::PriceGuard).unwrap();
         let usd_e7 = PriceGuardClient::new(&env, &price_guard)
-            .try_convert_to_usd_e7(&Asset::Other(asset_symbol), &amount)
+            .try_convert_to_usd_e7(&Asset::Other(registered_symbol), &amount)
             .map_err(|_| TreasuryError::OracleCheckFailed)?
             .map_err(|_| TreasuryError::OracleCheckFailed)?;
 
@@ -499,22 +607,25 @@ impl ParsecTreasury {
         let total_key = DataKey::TotalTracked(token.clone());
         let tracked: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
 
-        env.storage().persistent().set(
+        put_persistent(
+            &env,
             &hot_key,
             &hot_balance
                 .checked_sub(amount)
                 .ok_or(TreasuryError::ArithmeticOverflow)?,
         );
-        env.storage().persistent().set(
+        put_persistent(
+            &env,
             &total_key,
             &tracked
                 .checked_sub(amount)
                 .ok_or(TreasuryError::ArithmeticOverflow)?,
         );
-        env.storage().persistent().set(&spend_key, &next_daily);
-        env.storage()
-            .persistent()
-            .set(&DataKey::AgentLastTx(agent.clone()), &now);
+        put_persistent(&env, &spend_key, &next_daily);
+        put_persistent(&env, &DataKey::AgentLastTx(agent.clone()), &now);
+        bump_persistent_ttl(&env, &DataKey::AgentPolicyKey(agent.clone()));
+        bump_persistent_ttl(&env, &DataKey::TokenSymbol(token.clone()));
+        bump_instance_ttl(&env);
 
         token::Client::new(&env, &token).transfer(&env.current_contract_address(), &to, &amount);
 
@@ -569,13 +680,15 @@ impl ParsecTreasury {
         let total_key = DataKey::TotalTracked(token.clone());
         let tracked: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
 
-        env.storage().persistent().set(
+        put_persistent(
+            &env,
             &bucket_key,
             &bucket_bal
                 .checked_sub(amount)
                 .ok_or(TreasuryError::ArithmeticOverflow)?,
         );
-        env.storage().persistent().set(
+        put_persistent(
+            &env,
             &total_key,
             &tracked
                 .checked_sub(amount)
@@ -728,6 +841,11 @@ impl ParsecTreasury {
             .get(&DataKey::AgentPolicyKey(agent))
     }
 
+    /// Oracle symbol registered for `token` via `pq_register_token`, if any.
+    pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
+        env.storage().persistent().get(&DataKey::TokenSymbol(token))
+    }
+
     pub fn get_agent_daily_spend(env: Env, agent: Address) -> i128 {
         let day_index = env.ledger().timestamp() / SECONDS_PER_DAY;
         env.storage()
@@ -746,8 +864,11 @@ impl CustomAccountInterface for ParsecTreasury {
         env: Env,
         signature_payload: Hash<32>,
         signatures: Option<PqSignaturePayload>,
-        _auth_contexts: Vec<Context>,
+        auth_contexts: Vec<Context>,
     ) -> Result<(), TreasuryError> {
+        // PQ guardian path: an ML-DSA signature over the auth payload is the vault's sovereign
+        // key, so it may authorize any context (including SAC transfers and approvals), and it
+        // keeps working while the vault is locked down.
         if let Some(pq_sig) = signatures {
             let guardian: PqKeyCommitment =
                 env.storage().instance().get(&DataKey::Guardian).unwrap();
@@ -757,7 +878,11 @@ impl CustomAccountInterface for ParsecTreasury {
             return Ok(());
         }
 
-        // Classical / delegated CAP-71 path
+        // Delegated CAP-71 path. Scope is checked first: a delegated agent may only authorize
+        // `agent_spend` on this vault, so it can never call SAC.transfer / approve from the vault
+        // or any pq_* entry point to bypass the AgentPolicy and drain ColdPq or TaxReserve.
+        let recipients = delegated_spend_recipients(&env, &auth_contexts)?;
+
         let locked: bool = env
             .storage()
             .instance()
@@ -772,13 +897,16 @@ impl CustomAccountInterface for ParsecTreasury {
             return Err(TreasuryError::DelegateNotAuthorized);
         }
 
+        let self_addr = env.current_contract_address();
         let now = env.ledger().timestamp();
         for delegate in delegates.iter() {
-            let addr = delegate.clone();
+            if delegate == self_addr {
+                return Err(TreasuryError::DelegateNotAuthorized);
+            }
             let registered: bool = env
                 .storage()
                 .persistent()
-                .get(&DataKey::DelegateSigner(addr.clone()))
+                .get(&DataKey::DelegateSigner(delegate.clone()))
                 .unwrap_or(false);
             if !registered {
                 return Err(TreasuryError::DelegateNotAuthorized);
@@ -786,14 +914,21 @@ impl CustomAccountInterface for ParsecTreasury {
             let policy: AgentPolicy = env
                 .storage()
                 .persistent()
-                .get(&DataKey::AgentPolicyKey(addr))
+                .get(&DataKey::AgentPolicyKey(delegate.clone()))
                 .ok_or(TreasuryError::DelegateNotAuthorized)?;
             if policy.revoked || now > policy.expires_at {
                 return Err(TreasuryError::AgentRevokedOrExpired);
             }
-            env.custom_account().delegate_auth(&delegate);
+            for recipient in recipients.iter() {
+                if !policy.allowlist.contains(&recipient) {
+                    return Err(TreasuryError::RecipientNotAllowlisted);
+                }
+            }
         }
 
+        for delegate in delegates.iter() {
+            env.custom_account().delegate_auth(&delegate);
+        }
         Ok(())
     }
 }

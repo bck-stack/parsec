@@ -14,8 +14,10 @@ import {
   TELEGRAM_SECRET_HEADER,
   TelegramBotClient,
   type TelegramBotDeps,
+  type TelegramSendOptions,
   type TelegramSender,
   buildTelegramReply,
+  escapeHtml,
   extractTelegramMessage,
   parseCheckAmount,
   parseTelegramCommand,
@@ -170,7 +172,7 @@ describe("GET /api/stats", () => {
     expect(s.latestLedger).toBe(6390000);
     expect(s.contracts.deployed).toBe(6);
     expect(s.proofs.count).toBe(PROOF_COUNT);
-    expect(PROOF_COUNT).toBe(11);
+    expect(PROOF_COUNT).toBe(12);
     expect(s.heartbeat.recordedRuns).toBe(RECORDED_RUNS.length);
     expect(s.heartbeat.recordedRuns).toBeGreaterThanOrEqual(15);
     expect(s.heartbeat.recordedValidFingerprints).toBe(RECORDED_RUNS.length);
@@ -192,7 +194,7 @@ describe("GET /api/stats", () => {
   it("detects any tampered field in the served payload", async () => {
     const app = createApp({ config: CONFIG, relay: relay() });
     const s = (await request(app).get("/api/stats")).body;
-    expect(verifyStatsPayload({ ...s, proofs: { ...s.proofs, count: 12 } }).valid).toBe(false);
+    expect(verifyStatsPayload({ ...s, proofs: { ...s.proofs, count: PROOF_COUNT + 1 } }).valid).toBe(false);
     expect(canonicalJson({ ...s, sha256: undefined })).not.toContain('"sha256"');
   });
 
@@ -356,11 +358,15 @@ function update(text: string, extra: Record<string, unknown> = {}) {
 }
 
 class FakeSender implements TelegramSender {
-  sent: Array<{ chatId: number | string; text: string }> = [];
+  sent: Array<{ chatId: number | string; text: string; options?: TelegramSendOptions }> = [];
+  answered: Array<{ id: string; text?: string }> = [];
   constructor(private readonly fail = false) {}
-  async sendMessage(chatId: number | string, text: string) {
+  async sendMessage(chatId: number | string, text: string, options?: TelegramSendOptions) {
     if (this.fail) throw new Error("network down");
-    this.sent.push({ chatId, text });
+    this.sent.push({ chatId, text, options });
+  }
+  async answerCallbackQuery(id: string, text?: string) {
+    this.answered.push({ id, text });
   }
 }
 
@@ -385,7 +391,7 @@ describe("Telegram command parsing", () => {
   });
 
   it("extracts chat and text from message updates only", () => {
-    expect(extractTelegramMessage(update("/help"))).toEqual({ chatId: 4242, text: "/help", messageId: 7 });
+    expect(extractTelegramMessage(update("/help"))).toEqual({ chatId: 4242, text: "/help", messageId: 7, chatType: "private" });
     expect(extractTelegramMessage({ edited_message: { chat: { id: "-100" }, text: "/stats" } })).toMatchObject({ chatId: "-100" });
     expect(extractTelegramMessage({ update_id: 2 })).toBeNull();
     expect(extractTelegramMessage({ message: { chat: { id: 1 } } })).toBeNull();
@@ -424,41 +430,45 @@ describe("Telegram command replies (no live token)", () => {
   it("/start explains Parsec and lists every command", async () => {
     const r = await buildTelegramReply("/start", deps());
     expect(r.command).toBe("start");
-    expect(r.text).toContain("Parsec caps what AI agents spend");
-    for (const c of TELEGRAM_COMMANDS) expect(r.text).toContain(c.usage);
+    expect(r.text).toContain("treasury guard for AI agents");
+    expect(r.parseMode).toBe("HTML");
+    for (const c of TELEGRAM_COMMANDS) expect(r.text).toContain(escapeHtml(c.usage));
   });
 
   it("/help lists every command", async () => {
     const r = await buildTelegramReply("/help", deps());
     expect(r.command).toBe("help");
-    expect(r.text.split("\n")).toHaveLength(TELEGRAM_COMMANDS.length + 1);
+    expect(r.text.split("\n")).toHaveLength(TELEGRAM_COMMANDS.length + 2);
   });
 
   it("/fleet reports the live mode and vault buckets", async () => {
     const r = await buildTelegramReply("/fleet", deps());
     expect(r.command).toBe("fleet");
-    expect(r.text).toContain("Fleet mode: NORMAL");
-    expect(r.text).toContain("Ledger 6,390,000 | Protocol 30");
-    expect(r.text).toContain("Vaults: 3 | guardian nonce 4");
-    expect(r.text).toContain("26.83 XLM (cold 18.728, tax 5.408, agent 2.694)");
-    expect(r.text).toContain("Vault Beta");
-    expect(r.text).toContain("balances unavailable");
-    expect(r.text).toContain("Reflector XLM/USD $0.1111");
+    expect(r.text).toContain("<b>PARSEC FLEET TELEMETRY</b>");
+    expect(r.text).toContain("Mode     <b>NORMAL</b>");
+    expect(r.text).toContain("Ledger   <code>6,390,000</code> · Protocol <code>30</code>");
+    expect(r.text).toContain("Vaults   <code>3</code> · Guardian nonce <code>4</code>");
+    expect(r.text).toContain("Alpha      26.83  18.728 / 5.408 / 2.694");
+    expect(r.text).toContain("Beta           -  balances unavailable");
+    expect(r.text).toContain("Reflector XLM/USD <code>$0.1111</code>");
     const locked = await buildTelegramReply(
       "/fleet",
       deps({ getState: async () => ({ latestLedger: 1, protocolVersion: 30, fleet: { lockdownActive: true }, vaults: [] }) })
     );
-    expect(locked.text).toContain("Fleet mode: LOCKDOWN");
+    expect(locked.text).toContain("Mode     <b>LOCKDOWN</b>");
   });
 
   it("/check 2 is ALLOWED and /check 20 is BLOCKED by #13", async () => {
     const allowed = await buildTelegramReply("/check 2", deps());
     expect(allowed.command).toBe("check");
-    expect(allowed.text).toContain("ALLOWED: 2 XLM ($0.2222)");
-    expect(allowed.text).toContain("$1.00 per-transaction cap");
+    expect(allowed.text.startsWith("<b>ALLOWED</b>")).toBe(true);
+    expect(allowed.text).toContain("Amount      <code>2 XLM</code>");
+    expect(allowed.text).toContain("USD value   <code>$0.2222</code>");
+    expect(allowed.text).toContain("Per-tx cap  <code>$1.00</code> (Vault Alpha)");
     const blocked = await buildTelegramReply("/check 20", deps());
-    expect(blocked.text).toContain("BLOCKED: 20 XLM");
-    expect(blocked.text).toContain("TreasuryError::PerTxCapExceeded (ContractError #13)");
+    expect(blocked.text.startsWith("<b>BLOCKED · TreasuryError::PerTxCapExceeded (#13)</b>")).toBe(true);
+    expect(blocked.text).toContain("Amount      <code>20 XLM</code>");
+    expect(blocked.text).toContain("Rejected on-chain (ContractError #13)");
     const missing = await buildTelegramReply("/check", deps());
     expect(missing.text).toContain("Missing amount");
     const bad = await buildTelegramReply("/check lots", deps());
@@ -468,20 +478,21 @@ describe("Telegram command replies (no live token)", () => {
   it("/stats summarizes the live, SHA-256 sealed stats payload", async () => {
     const r = await buildTelegramReply("/stats", deps());
     expect(r.command).toBe("stats");
-    expect(r.text).toContain("Live ledger 6,390,000 | Protocol 30");
-    expect(r.text).toContain("Contracts deployed: 6 | proof txs: 11");
-    expect(r.text).toContain(`Guard runs: ${RECORDED_RUNS.length} (${RECORDED_RUNS.length} recorded + 0 this session)`);
-    expect(r.text).toContain("TTL: 21/21 (min 30.9 days)");
-    expect(r.text).toMatch(/Payload SHA-256: [0-9a-f]{64}/);
-    expect(r.text).toContain("https://parsec.test/?view=stats");
+    expect(r.text).toContain("<b>PARSEC LIVE STATS</b>");
+    expect(r.text).toContain("Ledger      <code>6,390,000</code> · Protocol <code>30</code>");
+    expect(r.text).toContain(`Contracts   <code>6</code> · Proof txs <code>${PROOF_COUNT}</code>`);
+    expect(r.text).toContain(`Guard runs  <code>${RECORDED_RUNS.length}</code> (${RECORDED_RUNS.length} recorded + 0 this session)`);
+    expect(r.text).toContain("TTL         <code>21/21</code> (min 30.9 days)");
+    expect(r.text).toMatch(/<code>SHA-256<\/code> <code>[0-9a-f]{64}<\/code>/);
+    expect(r.text).toContain('<a href="https://parsec.test/?view=stats">https://parsec.test/?view=stats</a>');
   });
 
   it("/proofs lists all recorded proofs and the live CustomAccount re-check", async () => {
     const r = await buildTelegramReply("/proofs", deps());
     expect(r.command).toBe("proofs");
-    expect(r.text).toContain("11 recorded Stellar Testnet proof transactions");
-    for (const p of Object.values(DEPLOYMENT.proofs ?? {})) expect(r.text).toContain(p.explorerUrl);
-    expect(r.text).toContain("Live re-check: the CustomAccount __check_auth proof is SUCCESS at ledger 6,382,312");
+    expect(r.text).toContain(`${PROOF_COUNT} recorded Stellar Testnet proof transactions`);
+    for (const p of Object.values(DEPLOYMENT.proofs ?? {})) expect(r.text).toContain(`<a href="${p.explorerUrl}">Explorer</a>`);
+    expect(r.text).toContain("<b>LIVE RE-CHECK</b> · the CustomAccount <code>__check_auth</code> proof is <code>SUCCESS</code> at ledger <code>6,382,312</code>");
     const offline = await buildTelegramReply(
       "/proofs",
       deps({
@@ -490,11 +501,15 @@ describe("Telegram command replies (no live token)", () => {
         },
       })
     );
-    expect(offline.text).toContain("Live re-check unavailable: rpc down");
+    expect(offline.text).toContain("<b>LIVE RE-CHECK</b> · unavailable: rpc down");
   });
 
   it("answers unknown commands, plain text and live failures with readable text", async () => {
-    expect(await buildTelegramReply("/launch", deps())).toEqual({ command: "unknown", text: "Unknown command /launch. Send /help for the list." });
+    expect(await buildTelegramReply("/launch", deps())).toEqual({
+      command: "unknown",
+      text: "Unknown command <code>/launch</code>. Send /help for the list.",
+      parseMode: "HTML",
+    });
     expect((await buildTelegramReply("hi", deps())).command).toBeNull();
     const failing = await buildTelegramReply(
       "/fleet",
@@ -551,7 +566,8 @@ describe("POST /api/telegram/webhook", () => {
     expect(res.body).toEqual({ ok: true, handled: true, command: "check", delivered: true });
     expect(sender.sent).toHaveLength(1);
     expect(sender.sent[0]!.chatId).toBe(4242);
-    expect(sender.sent[0]!.text).toContain("ALLOWED: 2 XLM");
+    expect(sender.sent[0]!.text.startsWith("<b>ALLOWED</b>")).toBe(true);
+    expect(sender.sent[0]!.options?.parseMode).toBe("HTML");
   });
 
   it("answers 200 with deliveryError when sending fails, so Telegram does not retry forever", async () => {

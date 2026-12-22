@@ -8,6 +8,8 @@ import {
 } from "@parsec/sdk";
 import type { DeploymentInfo } from "./config.js";
 import type { ContractEventRecord } from "./relay.js";
+import { TELEGRAM_BOT_HANDLE, TELEGRAM_BOT_URL } from "./origin.js";
+import { TELEGRAM_CALLBACKS, TELEGRAM_COMMANDS, TELEGRAM_MINI_APP_TABS, telegramMiniAppUrl } from "./telegram.js";
 
 export const VAULT_NAMES = ["Vault Alpha", "Vault Beta", "Vault Gamma"] as const;
 
@@ -16,6 +18,7 @@ export const PROOF_FUNCTIONS: Record<string, string> = {
   depositMuxed: "deposit_muxed",
   setAgentPolicy: "pq_set_agent_policy",
   agentSpend: "agent_spend",
+  delegatedAgentSpend: "agent_spend",
   openChannel: "open_channel",
   settleVoucher: "settle_voucher",
   reconcile: "reconcile_direct_muxed_deposit",
@@ -206,6 +209,24 @@ export function buildWellKnown(deployment: DeploymentInfo, origin: string) {
       ],
     },
     cli: { package: "@parsec/cli", binary: "parsec", commands: PARSEC_CLI_COMMANDS },
+    telegram: {
+      bot: TELEGRAM_BOT_HANDLE,
+      botUrl: TELEGRAM_BOT_URL,
+      readOnly: true,
+      parseMode: "HTML",
+      webhook: abs("/api/telegram/webhook"),
+      status: abs("/api/telegram/status"),
+      commands: TELEGRAM_COMMANDS.map((c) => c.usage),
+      callbackQueries: TELEGRAM_CALLBACKS,
+      miniApp: {
+        url: telegramMiniAppUrl(origin),
+        webAppButtons: origin.startsWith("https://"),
+        deepLinkTabs: TELEGRAM_MINI_APP_TABS.map((tab) => ({ tab, url: telegramMiniAppUrl(origin, { tab }) })),
+        statsView: telegramMiniAppUrl(origin, { view: "stats" }),
+        frameAncestors: "'self' https://web.telegram.org https://*.telegram.org",
+        externalScripts: 0,
+      },
+    },
     endpoints: PARSEC_API_ENDPOINTS.map((e) => ({ ...e, url: abs(e.path) })),
     docs: { llmsTxt: abs("/llms.txt"), skill: abs("/skill.md"), auditCsv: abs("/api/audit-log.csv") },
     proofs: Object.fromEntries(

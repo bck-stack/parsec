@@ -13,12 +13,32 @@ export interface OriginRequest {
 }
 
 /**
- * Public origin of a request. Behind a TLS-terminating proxy (Render, a load balancer) the
- * socket is plain HTTP, so `https` wins whenever `X-Forwarded-Proto` lists it, Express already
- * resolved `req.protocol` to it, or the host is a Render service (always served over HTTPS).
+ * Normalizes a configured public origin (`PARSEC_PUBLIC_ORIGIN`) to `scheme://host[:port]`.
+ * Returns null for anything that is not an absolute http(s) origin without credentials.
+ */
+export function normalizePublicOrigin(value: string | undefined): string | null {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password) return null;
+    if (!HOST_RE.test(u.host)) return null;
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Public origin of a request. A valid configured `publicOrigin` (`PARSEC_PUBLIC_ORIGIN`) wins.
+ * Otherwise, behind a TLS-terminating proxy (Render, a load balancer) the socket is plain HTTP,
+ * so `https` wins whenever `X-Forwarded-Proto` lists it, Express already resolved
+ * `req.protocol` to it, or the host is a Render service (always served over HTTPS).
  * A malformed Host header falls back to the local default instead of being reflected.
  */
-export function resolveRequestOrigin(req: OriginRequest): string {
+export function resolveRequestOrigin(req: OriginRequest, config?: { publicOrigin?: string }): string {
+  const configured = normalizePublicOrigin(config?.publicOrigin);
+  if (configured) return configured;
   const rawHost = (req.get("host") ?? "").trim();
   const host = HOST_RE.test(rawHost) ? rawHost : "127.0.0.1";
   const forwardedProto = (req.get("x-forwarded-proto") ?? "").toLowerCase();

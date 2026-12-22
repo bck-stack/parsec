@@ -2,16 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
+  DEMO_MPP_ED25519_SEED_HEX,
   PARSEC_CLI_COMMANDS,
   ParsecRpcClient,
   type PqAlgorithm,
   buildPqActionMessage,
   bytesToHex,
   decodeSubAccountAddress,
+  ed25519PublicKeyFromSeed,
   encodeSubAccountAddress,
   generatePqKeypair,
   hexToBytes,
   signPqAction,
+  signVoucherBatch,
 } from "@parsec/sdk";
 
 const VAULT_NAMES = ["Vault Alpha", "Vault Beta", "Vault Gamma"] as const;
@@ -148,7 +151,23 @@ export interface MppChallenge {
   channelId?: string | number;
   rateStroopsPerToken?: string | number;
   streamPath?: string;
+  sessionPath?: string;
   settlePath?: string;
+  voucherSigner?: "client" | "server";
+}
+
+/** `GET /api/mpp/session`: the cursor and key a client-signed voucher batch must match. */
+export interface MppSession {
+  networkPassphrase: string;
+  channelContract: string;
+  channelId: string;
+  startSeq: number;
+  startStroops: string;
+  rateStroopsPerToken: string;
+  xlmPriceUsd: number | null;
+  maxTokens: number;
+  commitmentPkHex: string;
+  streamPath?: string;
 }
 
 export interface MppStreamResult {
@@ -159,6 +178,10 @@ export interface MppStreamResult {
   voucherSigHex: string;
   usdCost: string | null;
   xlmPriceUsd: number | null;
+  /** `client`: this CLI signed every voucher and the server verified each one before the token. */
+  voucherSigner: "client" | "server";
+  /** Why the legacy server-signed stream was used, when it was. */
+  signerNote?: string;
 }
 
 export interface MppPayOptions {
@@ -168,6 +191,11 @@ export interface MppPayOptions {
   settle?: boolean;
   prompt?: string;
   maxTokens?: number;
+  /**
+   * 32-byte Ed25519 channel signer seed (hex). Defaults to `PARSEC_MPP_SIGNER_SEED_HEX`, then the
+   * public Testnet demo channel signer.
+   */
+  signerSeedHex?: string;
 }
 
 export interface MppPayResult {
@@ -193,6 +221,37 @@ export function parseSseEvents(body: string): Array<{ event: string; data: strin
     if (dataLines.length > 0) out.push({ event, data: dataLines.join("\n") });
   }
   return out;
+}
+
+async function fetchMppSession(fetchImpl: typeof fetch, sessionUrl: string): Promise<MppSession | null> {
+  try {
+    const res = await fetchImpl(sessionUrl, { method: "GET", headers: { accept: "application/json" } });
+    if (res.status !== 200) return null;
+    const body = (await res.json()) as Partial<MppSession>;
+    if (
+      typeof body.channelContract !== "string" ||
+      typeof body.commitmentPkHex !== "string" ||
+      typeof body.startSeq !== "number" ||
+      typeof body.startStroops !== "string" ||
+      typeof body.rateStroopsPerToken !== "string"
+    ) {
+      return null;
+    }
+    return {
+      networkPassphrase: body.networkPassphrase ?? "Test SDF Network ; September 2015",
+      channelContract: body.channelContract,
+      channelId: String(body.channelId ?? "1"),
+      startSeq: body.startSeq,
+      startStroops: body.startStroops,
+      rateStroopsPerToken: body.rateStroopsPerToken,
+      xlmPriceUsd: typeof body.xlmPriceUsd === "number" ? body.xlmPriceUsd : null,
+      maxTokens: typeof body.maxTokens === "number" ? body.maxTokens : 120,
+      commitmentPkHex: body.commitmentPkHex,
+      streamPath: body.streamPath,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function runMppPay(
@@ -229,14 +288,67 @@ export async function runMppPay(
   }
 
   const origin = new URL(url).origin;
+  const maxTokens = options.maxTokens ?? 12;
   const streamUrl = new URL(challenge.streamPath ?? "/api/mpp/stream", origin);
-  streamUrl.searchParams.set("prompt", prompt);
-  streamUrl.searchParams.set("maxTokens", String(options.maxTokens ?? 12));
 
-  const streamRes = await fetchImpl(streamUrl.toString(), {
-    method: "GET",
-    headers: { accept: "text/event-stream" },
-  });
+  let streamRes: Response;
+  let voucherSigner: "client" | "server" = "server";
+  let signerNote: string | undefined;
+  const session = challenge.sessionPath
+    ? await fetchMppSession(fetchImpl, new URL(challenge.sessionPath, origin).toString())
+    : null;
+  const seedHex = options.signerSeedHex ?? process.env.PARSEC_MPP_SIGNER_SEED_HEX ?? DEMO_MPP_ED25519_SEED_HEX;
+  const signerSeed = hexToBytes(seedHex);
+  if (signerSeed.length !== 32) {
+    throw new Error("MPP signer seed must be 32 bytes (64 hex characters)");
+  }
+  const signerPkHex = bytesToHex(ed25519PublicKeyFromSeed(signerSeed));
+
+  if (session && session.commitmentPkHex.toLowerCase() === signerPkHex) {
+    // Client-signed path: every voucher is signed here, the server only verifies.
+    const tokens = Math.min(maxTokens, session.maxTokens);
+    const commitUsd =
+      session.xlmPriceUsd === null
+        ? null
+        : (Number(BigInt(session.rateStroopsPerToken) * BigInt(tokens)) / 1e7) * session.xlmPriceUsd;
+    if (commitUsd !== null && commitUsd > maxUsd) {
+      throw new Error(
+        `Signing ${tokens} vouchers commits $${commitUsd.toFixed(6)}, above --max-usd $${maxUsd.toFixed(4)}`
+      );
+    }
+    const vouchers = signVoucherBatch({
+      networkPassphrase: session.networkPassphrase,
+      contractId: session.channelContract,
+      channelId: session.channelId,
+      rateStroopsPerToken: session.rateStroopsPerToken,
+      startSeq: session.startSeq,
+      startStroops: session.startStroops,
+      count: tokens,
+      ed25519Seed32: signerSeed,
+    });
+    streamRes = (await fetchImpl(streamUrl.toString(), {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "text/event-stream" },
+      body: JSON.stringify({
+        prompt,
+        channelId: session.channelId,
+        startSeq: session.startSeq,
+        startStroops: session.startStroops,
+        vouchers,
+      }),
+    })) as Response;
+    voucherSigner = "client";
+  } else {
+    signerNote = session
+      ? `Channel commitment key ${session.commitmentPkHex} does not match this signer (${signerPkHex}); used the legacy server-signed stream.`
+      : "Server offered no client-signed session; used the legacy server-signed stream.";
+    streamUrl.searchParams.set("prompt", prompt);
+    streamUrl.searchParams.set("maxTokens", String(maxTokens));
+    streamRes = (await fetchImpl(streamUrl.toString(), {
+      method: "GET",
+      headers: { accept: "text/event-stream" },
+    })) as Response;
+  }
   if (streamRes.status !== 200 || typeof (streamRes as Response).text !== "function") {
     return {
       status: 402,
@@ -255,16 +367,25 @@ export async function runMppPay(
     xlmPriceUsd?: number | null;
   }
   let done = null as DoneEvent | null;
+  let rejected = null as { seq?: number; reason?: string } | null;
   for (const ev of events) {
     const payload = JSON.parse(ev.data) as Record<string, unknown>;
     if (ev.event === "done") {
       done = payload as DoneEvent;
+    } else if (ev.event === "rejected") {
+      rejected = payload as { seq?: number; reason?: string };
     } else if (ev.event === "message" && typeof payload.token === "string") {
       tokens.push(payload.token);
     }
   }
   if (!done || !done.finalSeq || !done.cumulativeStroops || !done.voucherSigHex) {
-    return { status: 402, challenge, streamError: "Stream ended without a final voucher" };
+    return {
+      status: 402,
+      challenge,
+      streamError: rejected
+        ? `Server rejected voucher seq ${rejected.seq} (${rejected.reason})`
+        : "Stream ended without a final voucher",
+    };
   }
 
   const stream: MppStreamResult = {
@@ -275,6 +396,8 @@ export async function runMppPay(
     voucherSigHex: done.voucherSigHex,
     usdCost: done.usdCost ?? null,
     xlmPriceUsd: done.xlmPriceUsd ?? null,
+    voucherSigner,
+    ...(signerNote ? { signerNote } : {}),
   };
 
   if (stream.usdCost !== null && Number(stream.usdCost) > maxUsd) {
@@ -455,6 +578,7 @@ export async function runCliCommand(
         settle: parsed.flags.settle === true,
         prompt: typeof parsed.flags.prompt === "string" ? parsed.flags.prompt : undefined,
         maxTokens: parseMaxTokens(parsed.flags["max-tokens"]),
+        signerSeedHex: typeof parsed.flags["signer-seed"] === "string" ? parsed.flags["signer-seed"] : undefined,
       });
       io.log(JSON.stringify(res, null, 2));
       return 0;

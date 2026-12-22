@@ -1,8 +1,8 @@
 #![no_std]
 
 use parsec_types::{
-    build_pq_action_message, hash_bytes, verify_pq_commitment_and_sig, Asset, PqKeyCommitment,
-    PqSignaturePayload, PriceGuardClient,
+    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
+    verify_pq_commitment_and_sig, Asset, PqKeyCommitment, PqSignaturePayload, PriceGuardClient,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Bytes,
@@ -126,6 +126,14 @@ fn build_voucher_bytes(
 
 fn recipient_muxed_address(ch: &ChannelState) -> MuxedAddress {
     ch.recipient_muxed.clone()
+}
+
+/// Persists a channel and keeps both the channel entry and the contract instance alive.
+fn save_channel(env: &Env, ch: &ChannelState) {
+    let key = DataKey::Channel(ch.channel_id);
+    env.storage().persistent().set(&key, ch);
+    bump_persistent_ttl(env, &key);
+    bump_instance_ttl(env);
 }
 
 fn settle_internal(
@@ -252,9 +260,7 @@ impl ParsecChannel {
             pq_nonce: 0,
             status: ChannelStatus::Open,
         };
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &state);
+        save_channel(&env, &state);
 
         ChannelOpenedEvent {
             channel_id,
@@ -299,9 +305,7 @@ impl ParsecChannel {
             .deposit
             .checked_add(amount)
             .ok_or(ChannelError::ArithmeticOverflow)?;
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &ch);
+        save_channel(&env, &ch);
         Ok(())
     }
 
@@ -333,12 +337,15 @@ impl ParsecChannel {
             .get(&DataKey::Channel(channel_id))
             .ok_or(ChannelError::ChannelNotFound)?;
         let delta = settle_internal(&env, &mut ch, cumulative_amount, seq, &ed25519_sig)?;
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &ch);
+        save_channel(&env, &ch);
         Ok(delta)
     }
 
+    /// Settles the final voucher, closes the channel and refunds the remainder to the funder.
+    ///
+    /// Only the channel recipient may close this way: a voucher observed in transit (or in a
+    /// mempool) cannot be used by a third party to end an active stream early. The funder's
+    /// unilateral path is `start_close` + `refund` after `wait_ledgers`.
     pub fn close_with_voucher(
         env: Env,
         channel_id: u64,
@@ -351,6 +358,7 @@ impl ParsecChannel {
             .persistent()
             .get(&DataKey::Channel(channel_id))
             .ok_or(ChannelError::ChannelNotFound)?;
+        ch.recipient_addr.require_auth();
         let delta = settle_internal(&env, &mut ch, cumulative_amount, seq, &ed25519_sig)?;
         ch.status = ChannelStatus::Closed;
         let remainder = ch
@@ -364,9 +372,7 @@ impl ParsecChannel {
                 &remainder,
             );
         }
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &ch);
+        save_channel(&env, &ch);
         Ok(delta)
     }
 
@@ -387,9 +393,7 @@ impl ParsecChannel {
             .ok_or(ChannelError::ArithmeticOverflow)?;
         ch.status = ChannelStatus::Closing;
         ch.close_deadline_ledger = deadline;
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &ch);
+        save_channel(&env, &ch);
         Ok(deadline)
     }
 
@@ -418,9 +422,7 @@ impl ParsecChannel {
                 &remainder,
             );
         }
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &ch);
+        save_channel(&env, &ch);
         Ok(remainder)
     }
 
@@ -471,9 +473,7 @@ impl ParsecChannel {
                 &reclaimed,
             );
         }
-        env.storage()
-            .persistent()
-            .set(&DataKey::Channel(channel_id), &ch);
+        save_channel(&env, &ch);
 
         ChannelFrozenEvent {
             channel_id,

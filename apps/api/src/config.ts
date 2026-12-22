@@ -69,6 +69,12 @@ export interface ApiConfig {
   telegramBotToken?: string;
   /** Optional value Telegram must send in `X-Telegram-Bot-Api-Secret-Token` (the setWebhook `secret_token`). */
   telegramWebhookSecret?: string;
+  /**
+   * Optional public origin (`PARSEC_PUBLIC_ORIGIN`, for example `https://parsec.example`) used for
+   * links and Telegram Mini App buttons instead of the request Host. Telegram only opens
+   * `web_app` buttons on HTTPS origins.
+   */
+  publicOrigin?: string;
 }
 
 function findRootFile(relPath: string): string {
@@ -149,5 +155,6 @@ export function loadApiConfig(): ApiConfig {
     liveRunsPath: path.join(path.dirname(depPath), "live-runs.json"),
     telegramBotToken: process.env.PARSEC_TELEGRAM_BOT_TOKEN?.trim() || undefined,
     telegramWebhookSecret: process.env.PARSEC_TELEGRAM_WEBHOOK_SECRET?.trim() || undefined,
+    publicOrigin: process.env.PARSEC_PUBLIC_ORIGIN?.trim() || undefined,
   };
 }

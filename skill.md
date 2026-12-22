@@ -4,7 +4,7 @@ This playbook shows an autonomous agent or treasury client how to use Parsec on 
 
 Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account.
 
-Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs`).
+Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs` as HTML cards with inline buttons). Its Mini App opens Mission Control at `/?tg=1` with deep links `?tab=vault|redteam|qday|mpp|proofs` and `?view=stats`; `GET /api/telegram/status` returns the `menuButtonUrl`.
 
 ## 0. Discover the deployment in one call
 
@@ -30,7 +30,7 @@ Call a tool:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/mcp -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parsec_decode_muxed_address","arguments":{"wAddress":"WAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSAAAAAAAAAAPWVKFG"}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parsec_decode_muxed_address","arguments":{"wAddress":"WDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPOAAAAAAAAAAPWV5WG"}}}'
 ```
 
 Generic HTTP MCP client configuration:
@@ -103,7 +103,7 @@ parsec pay http://127.0.0.1:8787/api/mpp/inference --max-usd 0.50 --max-tokens 1
 
 1. `POST /api/mpp/inference` answers `402 Payment Required` with a `WWW-Authenticate: Payment method="stellar"` header and an `estimatedUsd` priced from the live Reflector XLM/USD median.
 2. The CLI refuses to pay when `estimatedUsd` is missing or above `--max-usd`.
-3. `GET /api/mpp/stream` sends one SSE token per voucher. Each voucher is an Ed25519 signature over the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token.
+3. The CLI reads `GET /api/mpp/session`, signs one Ed25519 voucher per token itself (the public Testnet demo channel key unless `--signer-seed` or `PARSEC_MPP_SIGNER_SEED_HEX` is set), and sends them to `POST /api/mpp/stream`. Each voucher covers the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token. The server verifies every signature against the channel's on-chain commitment key before it streams that token. When the channel key is not this signer, the CLI falls back to the legacy server-signed `GET /api/mpp/stream` and says so in `signerNote`.
 4. With `--settle`, the final voucher goes to `POST /api/mpp/settle`, which runs `settle_voucher` on `parsec-channel` and then `reconcile_direct_muxed_deposit`, so the delta lands in the 70/20/10 buckets of `W... #4021` on Vault Alpha.
 
 Without `--settle` the stream runs and nothing is submitted on-chain.
@@ -111,8 +111,8 @@ Without `--settle` the stream runs and nothing is submitted on-chain.
 ## 5. Verify a CAP-84 `W...` deposit address before funding it
 
 ```bash
-parsec muxed CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N 4021
-parsec decode WAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSAAAAAAAAAAPWVKFG
+parsec muxed CDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPPQNJ 4021
+parsec decode WDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPOAAAAAAAAAAPWV5WG
 ```
 
 Check that the decoded base contract is one of the three vaults (Vault Alpha, Vault Beta, Vault Gamma) listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
@@ -125,7 +125,7 @@ A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `
 curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
 ```
 
-The endpoint confirms transaction `ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the public Testnet demo key, and simulates the same `XLM SAC.approve` call twice: once in recording mode (expected to fail with `host.0.storage.try_borrow_mut`) and once in enforcing mode with an explicit ML-DSA-65 `SorobanAuthorizationEntry` (expected to pass). `liveRpcVerified: true` means all three checks passed. Nothing is submitted and 0 XLM is spent.
+The endpoint confirms transaction `fb22c9c881762066bad6b88d75fd1eeb4a12ab658233acd73d69d09946d85e24` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the public Testnet demo key, and simulates the same `XLM SAC.approve` call twice: once in recording mode (expected to fail with `host.0.storage.try_borrow_mut`) and once in enforcing mode with an explicit ML-DSA-65 `SorobanAuthorizationEntry` (expected to pass). `liveRpcVerified: true` means all three checks passed. Nothing is submitted and 0 XLM is spent.
 
 ## 7. Export the audit trail
 
@@ -134,7 +134,7 @@ curl -s http://127.0.0.1:8787/api/audit-log
 curl -s -o parsec-audit-log.csv http://127.0.0.1:8787/api/audit-log.csv
 ```
 
-The log combines the 11 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
+The log combines the 12 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
 
 ## 8. Subscribe to signed policy and kill-switch alerts
 

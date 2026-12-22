@@ -147,6 +147,8 @@ export const TREASURY_ERRORS: Record<number, string> = {
   17: "AlreadyReconciled",
   18: "InsufficientUntrackedBalance",
   19: "ArithmeticOverflow",
+  20: "TokenNotRegistered",
+  21: "InvalidAssetSymbol",
 };
 
 export const LOCKDOWN_ERRORS: Record<number, string> = {
@@ -287,6 +289,8 @@ export interface ChannelCursor {
   recipientAddress: string | null;
   recipientMuxedId: string | null;
   status: number;
+  /** Hex of the 32-byte Ed25519 key every voucher for this channel must be signed with. */
+  commitmentPkHex: string | null;
 }
 
 export class ParsecRpcClient {
@@ -433,6 +437,7 @@ export class ParsecRpcClient {
     const muxedIdNative = muxedIdVal ? (scValToNative(muxedIdVal) as unknown) : null;
     const statusVal = field("status");
     const recipientVal = field("recipient_addr");
+    const commitmentVal = field("commitment_ed25519_pk");
     return {
       channelId: BigInt(channelId).toString(),
       lastSeq: Number(asBig(field("last_seq"))),
@@ -442,6 +447,10 @@ export class ParsecRpcClient {
       recipientMuxedId:
         muxedIdNative === null || muxedIdNative === undefined ? null : String(muxedIdNative),
       status: statusVal ? Number(scValToNative(statusVal)) : 0,
+      commitmentPkHex:
+        commitmentVal && commitmentVal.type === "scvBytes"
+          ? bytesToHex(new Uint8Array(scValToNative(commitmentVal) as Uint8Array))
+          : null,
     };
   }
 

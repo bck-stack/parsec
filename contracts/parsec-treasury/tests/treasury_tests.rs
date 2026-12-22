@@ -1,21 +1,28 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
 use parsec_price_guard::ParsecPriceGuard;
-use parsec_treasury::{ParsecTreasury, ParsecTreasuryClient, TreasuryError};
+use parsec_treasury::{DataKey, ParsecTreasury, ParsecTreasuryClient, TreasuryError};
 use parsec_types::{
     build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket,
     PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
 };
 use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short,
+    auth::{
+        Context, ContractContext, ContractExecutable, CreateContractHostFnContext,
+        CustomAccountInterface,
+    },
+    contract, contracterror, contractimpl, contracttype,
+    crypto::Hash,
+    symbol_short,
     testutils::{Address as _, Ledger as _, MuxedAddress as _},
     token::{Client as TokenClient, StellarAssetClient},
     vec,
     xdr::{
-        AccountId, PublicKey, ScAddress, SorobanAddressCredentials, SorobanAuthorizationEntry,
-        SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, ToXdr, Uint256,
-        VecM,
+        InvokeContractArgs, ScAddress, ScVal, SorobanAddressCredentials,
+        SorobanAddressCredentialsWithDelegates, SorobanAuthorizationEntry,
+        SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials,
+        SorobanDelegateSignature, StringM, ToXdr, VecM,
     },
-    Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, Symbol, TryFromVal, Val, Vec,
 };
 
 #[contract]
@@ -181,6 +188,15 @@ fn setup_fixture<'a>() -> Fixture<'a> {
         ),
     );
     let treasury = ParsecTreasuryClient::new(&env, &treasury_id);
+    // Test-only shortcut equivalent to a guardian-signed `pq_register_token(token, "XLM")`. It
+    // stays outside the PQ nonce sequence so the governance tests keep their nonces;
+    // `pq_register_token` itself is covered by `test_pq_register_token_and_usdc_priced_as_xlm_rejected`.
+    env.as_contract(&treasury_id, || {
+        env.storage().persistent().set(
+            &DataKey::TokenSymbol(token_id.clone()),
+            &symbol_short!("XLM"),
+        );
+    });
 
     Fixture {
         env,
@@ -865,79 +881,563 @@ fn test_direct_check_auth_mldsa_works_even_when_locked_down() {
     assert!(res.is_ok());
 }
 
-#[test]
-fn test_cap71_delegated_auth_via_set_auths() {
-    let f = setup_fixture();
-    let delegate_addr = Address::generate(&f.env);
-    let rcpt = Address::generate(&f.env);
+/// Stand-in for an agent's own signing account (a G... key or smart wallet). It approves every
+/// payload the vault delegates to it, so the tests below isolate the vault's own scope checks.
+#[contract]
+pub struct AgentKeyAccount;
 
-    // Register delegate as an active agent
-    let policy = AgentPolicy {
-        agent: delegate_addr.clone(),
-        daily_usd_cap_e7: 100_000_000,
-        per_tx_usd_cap_e7: 100_000_000,
-        min_interval_secs: 0,
-        allowlist: vec![&f.env, rcpt],
-        expires_at: 2_000_000,
-        revoked: false,
-    };
-    let sig0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
-    f.treasury.pq_set_agent_policy(&policy, &0, &sig0);
-
-    // Build AddressWithDelegates SorobanAuthorizationEntry for get_state? Wait:
-    // AddressWithDelegates requires an AccountId delegate signer.
-    let delegate_acc = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([0x33; 32])));
-    let delegate_sdk_addr = Address::from_str(&f.env, stellar_strkey_ed25519([0x33; 32]));
-    // Register that exact Ed25519 account address as an agent delegate
-    let policy2 = AgentPolicy {
-        agent: delegate_sdk_addr.clone(),
-        daily_usd_cap_e7: 100_000_000,
-        per_tx_usd_cap_e7: 100_000_000,
-        min_interval_secs: 0,
-        allowlist: vec![&f.env, delegate_sdk_addr.clone()],
-        expires_at: 2_000_000,
-        revoked: false,
-    };
-    let sig1 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy2, 1);
-    f.treasury.pq_set_agent_policy(&policy2, &1, &sig1);
-
-    let mut addr_xdr = f.treasury_id.clone().to_xdr(&f.env);
-    let _ = &mut addr_xdr;
-    let sc_addr = ScAddress::from(f.treasury_id.clone());
-    let fn_call = soroban_sdk::xdr::InvokeContractArgs {
-        contract_address: sc_addr.clone(),
-        function_name: "get_state".try_into().unwrap(),
-        args: VecM::default(),
-    };
-    let auth_entry = SorobanAuthorizationEntry {
-        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
-            address: sc_addr,
-            nonce: 1,
-            signature_expiration_ledger: 100,
-            signature: soroban_sdk::xdr::ScVal::Void,
-        }),
-        root_invocation: SorobanAuthorizedInvocation {
-            function: SorobanAuthorizedFunction::ContractFn(fn_call),
-            sub_invocations: VecM::default(),
-        },
-    };
-    let _ = (delegate_acc, auth_entry);
-    // Verify None signature rejects in __check_auth
-    let payload = BytesN::from_array(&f.env, &[0x55; 32]);
-    let none_sig: Option<PqSignaturePayload> = None;
-    let res = f.env.try_invoke_contract_check_auth::<TreasuryError>(
-        &f.treasury_id,
-        &payload,
-        none_sig.into_val(&f.env),
-        &Vec::new(&f.env),
-    );
-    assert!(res.is_err());
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum AgentKeyError {
+    Rejected = 1,
 }
 
-fn stellar_strkey_ed25519(raw: [u8; 32]) -> &'static str {
-    let _ = raw;
-    // Valid Stellar G... test public key for deterministic delegate test
-    "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+#[contractimpl]
+impl CustomAccountInterface for AgentKeyAccount {
+    type Signature = ();
+    type Error = AgentKeyError;
+
+    fn __check_auth(
+        _env: Env,
+        _signature_payload: Hash<32>,
+        _signatures: (),
+        _auth_contexts: Vec<Context>,
+    ) -> Result<(), AgentKeyError> {
+        Ok(())
+    }
+}
+
+/// A `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry: `account` (the vault) authorizes
+/// `contract.fn_name(args)` with no PQ signature, delegating authentication to `delegate`.
+fn delegated_entry(
+    env: &Env,
+    account: &Address,
+    delegate: &Address,
+    contract: &Address,
+    fn_name: &str,
+    args: Vec<Val>,
+    nonce: i64,
+) -> SorobanAuthorizationEntry {
+    let account_addr: ScAddress = account.clone().into();
+    let sc_args: std::vec::Vec<ScVal> = args
+        .iter()
+        .map(|v| ScVal::try_from_val(env, &v).unwrap())
+        .collect();
+    SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::AddressWithDelegates(
+            SorobanAddressCredentialsWithDelegates {
+                address_credentials: SorobanAddressCredentials {
+                    address: account_addr,
+                    nonce,
+                    signature_expiration_ledger: 1_000,
+                    signature: ScVal::Void,
+                },
+                delegates: std::vec![SorobanDelegateSignature {
+                    address: delegate.clone().into(),
+                    signature: ScVal::Void,
+                    nested_delegates: VecM::default(),
+                }]
+                .try_into()
+                .unwrap(),
+            },
+        ),
+        root_invocation: SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: contract.clone().into(),
+                function_name: StringM::try_from(fn_name).unwrap().into(),
+                args: sc_args.try_into().unwrap(),
+            }),
+            sub_invocations: VecM::default(),
+        },
+    }
+}
+
+fn agent_policy(env: &Env, agent: &Address, rcpt: &Address, expires_at: u64) -> AgentPolicy {
+    AgentPolicy {
+        agent: agent.clone(),
+        daily_usd_cap_e7: 100_000_000,
+        per_tx_usd_cap_e7: 100_000_000,
+        min_interval_secs: 0,
+        allowlist: vec![env, rcpt.clone()],
+        expires_at,
+        revoked: false,
+    }
+}
+
+/// Deposits 100 XLM (10 XLM AgentHot), registers `delegate` as an agent (nonce 0) and the
+/// vault-level delegated-spend policy for `agent = vault` (nonce 1). Returns (delegate, rcpt).
+fn setup_delegated(f: &Fixture, delegate_expires_at: u64) -> (Address, Address) {
+    deposit_for_agent(f, 1_000_000_000, 4021);
+    let delegate = f.env.register(AgentKeyAccount, ());
+    let rcpt = Address::generate(&f.env);
+    let p_delegate = agent_policy(&f.env, &delegate, &rcpt, delegate_expires_at);
+    let s0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p_delegate, 0);
+    f.treasury.pq_set_agent_policy(&p_delegate, &0, &s0);
+    let p_vault = agent_policy(&f.env, &f.treasury_id, &rcpt, 2_000_000);
+    let s1 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p_vault, 1);
+    f.treasury.pq_set_agent_policy(&p_vault, &1, &s1);
+    (delegate, rcpt)
+}
+
+fn spend_args(f: &Fixture, rcpt: &Address, amount: i128) -> Vec<Val> {
+    (
+        f.treasury_id.clone(),
+        f.token_id.clone(),
+        MuxedAddress::from(rcpt.clone()),
+        amount,
+        symbol_short!("XLM"),
+    )
+        .into_val(&f.env)
+}
+
+fn check_auth_with(
+    f: &Fixture,
+    contexts: Vec<Context>,
+) -> Result<(), Result<TreasuryError, soroban_sdk::InvokeError>> {
+    let none_sig: Option<PqSignaturePayload> = None;
+    f.env.try_invoke_contract_check_auth::<TreasuryError>(
+        &f.treasury_id,
+        &BytesN::from_array(&f.env, &[0x55; 32]),
+        none_sig.into_val(&f.env),
+        &contexts,
+    )
+}
+
+#[test]
+fn test_cap71_delegated_agent_spend_accepted_via_address_with_delegates() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &rcpt, 4_000_000),
+        1,
+    )]);
+    // 0.4 XLM at $0.25 = $0.10 (1_000_000 e7), bounded by the vault-level delegated policy.
+    let usd = f.treasury.agent_spend(
+        &f.treasury_id,
+        &f.token_id,
+        MuxedAddress::from(rcpt.clone()),
+        &4_000_000,
+        &symbol_short!("XLM"),
+    );
+    assert_eq!(usd, 1_000_000);
+    assert_eq!(f.token.balance(&rcpt), 4_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&f.treasury_id), 1_000_000);
+    assert_eq!(
+        f.treasury.get_bucket_balances(&f.token_id).agent_hot,
+        100_000_000 - 4_000_000
+    );
+}
+
+#[test]
+fn test_cap71_delegated_sac_transfer_drain_of_vault_rejected_end_to_end() {
+    let f = setup_fixture();
+    let (delegate, _rcpt) = setup_delegated(&f, 2_000_000);
+    let attacker = Address::generate(&f.env);
+    let all_funds = f.token.balance(&f.treasury_id);
+    assert_eq!(all_funds, 1_000_000_000);
+
+    // A compromised agent signs SAC.transfer(vault, attacker, ALL_FUNDS) as a vault delegate.
+    let args: Vec<Val> = (f.treasury_id.clone(), attacker.clone(), all_funds).into_val(&f.env);
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.token_id,
+        "transfer",
+        args,
+        2,
+    )]);
+    assert!(f
+        .token
+        .try_transfer(&f.treasury_id, &attacker, &all_funds)
+        .is_err());
+    assert_eq!(f.token.balance(&attacker), 0);
+    assert_eq!(f.token.balance(&f.treasury_id), all_funds);
+    let bals = f.treasury.get_bucket_balances(&f.token_id);
+    assert_eq!(bals.cold_pq, 700_000_000);
+    assert_eq!(bals.tax_reserve, 200_000_000);
+}
+
+#[test]
+fn test_cap71_delegated_approve_rejected_end_to_end() {
+    let f = setup_fixture();
+    let (delegate, _rcpt) = setup_delegated(&f, 2_000_000);
+    let attacker = Address::generate(&f.env);
+    let args: Vec<Val> = (
+        f.treasury_id.clone(),
+        attacker.clone(),
+        1_000_000_000i128,
+        500u32,
+    )
+        .into_val(&f.env);
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.token_id,
+        "approve",
+        args,
+        3,
+    )]);
+    assert!(f
+        .token
+        .try_approve(&f.treasury_id, &attacker, &1_000_000_000, &500)
+        .is_err());
+    assert_eq!(f.token.allowance(&f.treasury_id, &attacker), 0);
+}
+
+#[test]
+fn test_cap71_delegated_spend_to_recipient_outside_delegate_allowlist_rejected() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let other = Address::generate(&f.env);
+    // Widen only the vault-level policy; the delegate's own allowlist still holds just `rcpt`.
+    let mut p_vault = agent_policy(&f.env, &f.treasury_id, &rcpt, 2_000_000);
+    p_vault.allowlist.push_back(other.clone());
+    let s2 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p_vault, 2);
+    f.treasury.pq_set_agent_policy(&p_vault, &2, &s2);
+
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &other, 1_000_000),
+        4,
+    )]);
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &f.treasury_id,
+            &f.token_id,
+            MuxedAddress::from(other.clone()),
+            &1_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_err());
+    assert_eq!(f.token.balance(&other), 0);
+}
+
+#[test]
+fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
+    let f = setup_fixture();
+    let (_delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let attacker = Address::generate(&f.env);
+    let other_contract = Address::generate(&f.env);
+    let ctx = |contract: &Address, fn_name: &str, args: Vec<Val>| {
+        Context::Contract(ContractContext {
+            contract: contract.clone(),
+            fn_name: Symbol::new(&f.env, fn_name),
+            args,
+        })
+    };
+    let withdraw_args: Vec<Val> = (
+        MuxedAddress::from(attacker.clone()),
+        f.token_id.clone(),
+        Bucket::ColdPq,
+        700_000_000i128,
+        2u64,
+    )
+        .into_val(&f.env);
+    let transfer_args: Vec<Val> =
+        (f.treasury_id.clone(), attacker.clone(), 1_000_000_000i128).into_val(&f.env);
+    let spend_for_other_agent: Vec<Val> = (
+        rcpt.clone(),
+        f.token_id.clone(),
+        MuxedAddress::from(rcpt.clone()),
+        1_000_000i128,
+        symbol_short!("XLM"),
+    )
+        .into_val(&f.env);
+
+    let rejected: std::vec::Vec<Vec<Context>> = std::vec![
+        Vec::new(&f.env),
+        vec![&f.env, ctx(&f.token_id, "transfer", transfer_args.clone())],
+        vec![&f.env, ctx(&f.token_id, "approve", transfer_args.clone())],
+        vec![&f.env, ctx(&f.treasury_id, "pq_withdraw", withdraw_args)],
+        vec![
+            &f.env,
+            ctx(&f.treasury_id, "pq_set_agent_policy", Vec::new(&f.env))
+        ],
+        vec![
+            &f.env,
+            ctx(&f.treasury_id, "pq_detach_from_fleet", Vec::new(&f.env))
+        ],
+        vec![
+            &f.env,
+            ctx(&other_contract, "agent_spend", spend_args(&f, &rcpt, 1))
+        ],
+        vec![
+            &f.env,
+            ctx(&f.treasury_id, "agent_spend", spend_for_other_agent)
+        ],
+        vec![&f.env, ctx(&f.treasury_id, "agent_spend", Vec::new(&f.env))],
+        vec![
+            &f.env,
+            ctx(&f.treasury_id, "agent_spend", spend_args(&f, &rcpt, 1)),
+            ctx(&f.token_id, "transfer", transfer_args),
+        ],
+        vec![
+            &f.env,
+            Context::CreateContractHostFn(CreateContractHostFnContext {
+                executable: ContractExecutable::Wasm(BytesN::from_array(&f.env, &[1; 32])),
+                salt: BytesN::from_array(&f.env, &[2; 32]),
+            }),
+        ],
+    ];
+    for contexts in rejected {
+        assert_eq!(
+            check_auth_with(&f, contexts),
+            Err(Ok(TreasuryError::DelegateNotAuthorized))
+        );
+    }
+}
+
+#[test]
+fn test_cap71_delegated_scope_checked_before_lockdown_and_lockdown_blocks_spend_context() {
+    let f = setup_fixture();
+    let (_delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let lock_hash = hash_bytes(&f.env, &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"));
+    let lock_msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"lockdown"),
+        2,
+        &lock_hash,
+    );
+    f.treasury
+        .pq_activate_lockdown(&2, &sign_65(&f.env, f.guardian_seed, &lock_msg));
+    let spend_ctx = Context::Contract(ContractContext {
+        contract: f.treasury_id.clone(),
+        fn_name: Symbol::new(&f.env, "agent_spend"),
+        args: spend_args(&f, &rcpt, 1_000_000),
+    });
+    assert_eq!(
+        check_auth_with(&f, vec![&f.env, spend_ctx]),
+        Err(Ok(TreasuryError::VaultLockedDown))
+    );
+}
+
+#[test]
+fn test_cap71_revoked_delegate_rejected_end_to_end() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let rev_hash = hash_bytes(&f.env, &delegate.clone().to_xdr(&f.env));
+    let rev_msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"rev_agent"),
+        2,
+        &rev_hash,
+    );
+    f.treasury
+        .pq_revoke_agent(&delegate, &2, &sign_65(&f.env, f.guardian_seed, &rev_msg));
+
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &rcpt, 4_000_000),
+        5,
+    )]);
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &f.treasury_id,
+            &f.token_id,
+            MuxedAddress::from(rcpt.clone()),
+            &4_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_err());
+    assert_eq!(f.token.balance(&rcpt), 0);
+}
+
+#[test]
+fn test_cap71_expired_delegate_rejected_end_to_end() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 1_000_100);
+    f.env.ledger().set_timestamp(1_000_200);
+    MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &25_000_000_000_000, &1_000_200);
+
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &rcpt, 4_000_000),
+        6,
+    )]);
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &f.treasury_id,
+            &f.token_id,
+            MuxedAddress::from(rcpt.clone()),
+            &4_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_err());
+    assert_eq!(f.token.balance(&rcpt), 0);
+}
+
+#[test]
+fn test_cap71_unregistered_delegate_rejected_end_to_end() {
+    let f = setup_fixture();
+    let (_delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let stranger = f.env.register(AgentKeyAccount, ());
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &stranger,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &rcpt, 4_000_000),
+        7,
+    )]);
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &f.treasury_id,
+            &f.token_id,
+            MuxedAddress::from(rcpt.clone()),
+            &4_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_err());
+    assert_eq!(f.token.balance(&rcpt), 0);
+}
+
+fn sign_register_token(
+    f: &Fixture,
+    token: &Address,
+    symbol: &Symbol,
+    nonce: u64,
+    seed: [u8; 32],
+) -> PqSignaturePayload {
+    let mut raw = token.clone().to_xdr(&f.env);
+    raw.append(&symbol.clone().to_xdr(&f.env));
+    let msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"reg_token"),
+        nonce,
+        &hash_bytes(&f.env, &raw),
+    );
+    sign_65(&f.env, seed, &msg)
+}
+
+#[test]
+fn test_pq_register_token_and_usdc_priced_as_xlm_rejected() {
+    let f = setup_fixture();
+    let usdc_id = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    let xlm = symbol_short!("XLM");
+    let usdc = symbol_short!("USDC");
+
+    // Guardian binds XLM_SAC -> "XLM" and USDC_SAC -> "USDC".
+    let s0 = sign_register_token(&f, &f.token_id, &xlm, 0, f.guardian_seed);
+    f.treasury.pq_register_token(&f.token_id, &xlm, &0, &s0);
+    let s1 = sign_register_token(&f, &usdc_id, &usdc, 1, f.guardian_seed);
+    f.treasury.pq_register_token(&usdc_id, &usdc, &1, &s1);
+    assert_eq!(f.treasury.get_token_symbol(&f.token_id), Some(xlm.clone()));
+    assert_eq!(f.treasury.get_token_symbol(&usdc_id), Some(usdc.clone()));
+
+    // Replay and wrong-key registrations are rejected.
+    assert_eq!(
+        f.treasury.try_pq_register_token(&usdc_id, &xlm, &1, &s1),
+        Err(Ok(TreasuryError::InvalidNonce))
+    );
+    let bad = sign_register_token(&f, &usdc_id, &xlm, 2, [0x99; 32]);
+    assert_eq!(
+        f.treasury.try_pq_register_token(&usdc_id, &xlm, &2, &bad),
+        Err(Ok(TreasuryError::PqAuthFailed))
+    );
+
+    // Fund USDC AgentHot and authorize an agent.
+    let depositor = Address::generate(&f.env);
+    StellarAssetClient::new(&f.env, &usdc_id).mint(&depositor, &1_000_000_000);
+    f.treasury.deposit_muxed(
+        &depositor,
+        MuxedAddress::new(f.treasury_id.clone(), 4021),
+        &usdc_id,
+        &1_000_000_000,
+    );
+    let agent = Address::generate(&f.env);
+    let rcpt = Address::generate(&f.env);
+    let policy = agent_policy(&f.env, &agent, &rcpt, 2_000_000);
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 2);
+    f.treasury.pq_set_agent_policy(&policy, &2, &sig);
+
+    // USDC priced as XLM is rejected before the price guard is consulted.
+    assert_eq!(
+        f.treasury.try_agent_spend(
+            &agent,
+            &usdc_id,
+            MuxedAddress::from(rcpt.clone()),
+            &10_000_000,
+            &xlm
+        ),
+        Err(Ok(TreasuryError::InvalidAssetSymbol))
+    );
+    // An unregistered token is rejected outright.
+    let rogue = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    assert_eq!(
+        f.treasury.try_agent_spend(
+            &agent,
+            &rogue,
+            MuxedAddress::from(rcpt.clone()),
+            &10_000_000,
+            &xlm
+        ),
+        Err(Ok(TreasuryError::TokenNotRegistered))
+    );
+    assert_eq!(f.treasury.get_token_symbol(&rogue), None);
+    // The registered pairing still works and nothing moved on the rejected attempts.
+    f.treasury.agent_spend(
+        &agent,
+        &usdc_id,
+        MuxedAddress::from(rcpt.clone()),
+        &10_000_000,
+        &usdc,
+    );
+    assert_eq!(
+        TokenClient::new(&f.env, &usdc_id).balance(&rcpt),
+        10_000_000
+    );
+}
+#[test]
+fn test_register_token_payload_matches_sdk_vector() {
+    // Same inputs as packages/sdk/test (buildRegisterTokenPayloadHash parity vector).
+    let env = Env::default();
+    let token = Address::from_str(
+        &env,
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    );
+    let mut raw = token.to_xdr(&env);
+    raw.append(&symbol_short!("XLM").to_xdr(&env));
+    let expected: [u8; 32] = [
+        0xb9, 0x95, 0x6f, 0x5f, 0x57, 0x8e, 0xa7, 0x48, 0xd5, 0x73, 0x5a, 0x78, 0x7c, 0xbc, 0x63,
+        0x62, 0x68, 0x3e, 0x8a, 0xae, 0xfb, 0x62, 0x15, 0xfa, 0xb2, 0x25, 0x32, 0x92, 0x5c, 0x5d,
+        0x63, 0x6d,
+    ];
+    assert_eq!(hash_bytes(&env, &raw).to_array(), expected);
 }
 
 #[test]

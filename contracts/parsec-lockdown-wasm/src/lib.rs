@@ -1,8 +1,8 @@
 #![no_std]
 
 use parsec_types::{
-    build_pq_action_message, hash_bytes, verify_pq_commitment_and_sig, AgentPolicy, Bucket,
-    PqKeyCommitment, PqSignaturePayload,
+    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
+    verify_pq_commitment_and_sig, AgentPolicy, Bucket, PqKeyCommitment, PqSignaturePayload,
 };
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
@@ -32,6 +32,7 @@ pub enum DataKey {
     AgentLastTx(Address),
     DelegateSigner(Address),
     ReconciledTx(BytesN<32>),
+    TokenSymbol(Address),
 }
 
 #[contracttype]
@@ -85,8 +86,11 @@ fn verify_and_advance_pq_nonce(
         .checked_add(1)
         .ok_or(LockdownError::ArithmeticOverflow)?;
     env.storage().instance().set(&DataKey::PqNonce, &next_nonce);
+    bump_instance_ttl(env);
     Ok(())
 }
+
+const SECONDS_PER_DAY: u64 = 86_400;
 
 #[contractimpl]
 impl ParsecLockdownVault {
@@ -184,6 +188,8 @@ impl ParsecLockdownVault {
                 .checked_sub(amount)
                 .ok_or(LockdownError::ArithmeticOverflow)?,
         );
+        bump_persistent_ttl(&env, &bucket_key);
+        bump_persistent_ttl(&env, &total_key);
 
         token::Client::new(&env, &token).transfer(&env.current_contract_address(), &to, &amount);
         Ok(())
@@ -233,6 +239,35 @@ impl ParsecLockdownVault {
                 .get(&DataKey::TotalTracked(token))
                 .unwrap_or(0),
         }
+    }
+
+    // Read-only views with the same signatures as `parsec-treasury`, so dashboards, guard
+    // checks and judges keep reading policies, sub-account totals and token bindings while the
+    // fleet is locked down. None of them can move funds.
+
+    pub fn get_subaccount_total(env: Env, muxed_id: u64, token: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SubAccountTotal(muxed_id, token))
+            .unwrap_or(0)
+    }
+
+    pub fn get_agent_policy(env: Env, agent: Address) -> Option<AgentPolicy> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AgentPolicyKey(agent))
+    }
+
+    pub fn get_agent_daily_spend(env: Env, agent: Address) -> i128 {
+        let day_index = env.ledger().timestamp() / SECONDS_PER_DAY;
+        env.storage()
+            .persistent()
+            .get(&DataKey::AgentDailySpend(agent, day_index))
+            .unwrap_or(0)
+    }
+
+    pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
+        env.storage().persistent().get(&DataKey::TokenSymbol(token))
     }
 }
 
@@ -396,6 +431,46 @@ mod tests {
         client.pq_withdraw(&to_w, &token_id, &Bucket::ColdPq, &50_000, &0, &pq_sig);
         assert_eq!(token.balance(&rcpt), 50_000);
         assert_eq!(client.get_nonce(), 1);
+    }
+
+    #[test]
+    fn test_lockdown_wasm_read_only_views_match_treasury_layout() {
+        let env = Env::default();
+        env.ledger().set_timestamp(86_400 * 12 + 5);
+        let id = env.register(ParsecLockdownVault, ());
+        let client = ParsecLockdownVaultClient::new(&env, &id);
+        let token = Address::generate(&env);
+        let agent = Address::generate(&env);
+        let policy = AgentPolicy {
+            agent: agent.clone(),
+            daily_usd_cap_e7: 50_000_000,
+            per_tx_usd_cap_e7: 10_000_000,
+            min_interval_secs: 0,
+            allowlist: Vec::new(&env),
+            expires_at: 9_999_999,
+            revoked: false,
+        };
+        env.as_contract(&id, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::AgentPolicyKey(agent.clone()), &policy);
+            env.storage()
+                .persistent()
+                .set(&DataKey::SubAccountTotal(4021, token.clone()), &123_456i128);
+            env.storage()
+                .persistent()
+                .set(&DataKey::TokenSymbol(token.clone()), &symbol_short!("XLM"));
+            env.storage()
+                .persistent()
+                .set(&DataKey::AgentDailySpend(agent.clone(), 12), &7_000i128);
+        });
+        assert_eq!(client.get_agent_policy(&agent), Some(policy));
+        assert_eq!(client.get_agent_policy(&Address::generate(&env)), None);
+        assert_eq!(client.get_subaccount_total(&4021, &token), 123_456);
+        assert_eq!(client.get_subaccount_total(&1, &token), 0);
+        assert_eq!(client.get_token_symbol(&token), Some(symbol_short!("XLM")));
+        assert_eq!(client.get_token_symbol(&agent), None);
+        assert_eq!(client.get_agent_daily_spend(&agent), 7_000);
     }
 
     #[test]

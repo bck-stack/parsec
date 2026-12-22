@@ -241,3 +241,43 @@ export function buildPqWithdrawPayloadHash(params: {
 }): Uint8Array {
   return new Uint8Array(sha256(Buffer.from(buildPqWithdrawPayload(params))));
 }
+
+/**
+ * `pq_register_token` payload hash (action tag `reg_token`), byte-identical to Rust
+ * `sha256(token.to_xdr() || asset_symbol.to_xdr())`.
+ */
+export function buildRegisterTokenPayloadHash(tokenId: string, assetSymbol: string): Uint8Array {
+  const tokenXdr = new Uint8Array(Address.fromString(tokenId).toScVal().toXDR());
+  const symbolXdr = new Uint8Array(xdr.ScVal.scvSymbol(assetSymbol).toXDR());
+  return new Uint8Array(sha256(Buffer.from(concatBytes(tokenXdr, symbolXdr))));
+}
+
+export interface DeployFleetVaultPayloadParams {
+  salt: Uint8Array;
+  vaultGuardianAlg: PqAlgorithm;
+  vaultGuardianPkHash: Uint8Array;
+  priceGuardId: string;
+  split: { coldBps: number; reserveBps: number; hotBps: number };
+  taxUnlockTimestamp: bigint | number;
+}
+
+/**
+ * `deploy_fleet_vault` payload hash (action tag `dep_vault`), byte-identical to Rust
+ * `parsec_fleet_manager::deploy_vault_payload`: `salt || param_set (u32 BE) || pk_hash ||
+ * price_guard XDR || cold/reserve/hot bps (u32 BE) || tax_unlock_timestamp (u64 BE)`.
+ */
+export function buildDeployFleetVaultPayloadHash(params: DeployFleetVaultPayloadParams): Uint8Array {
+  if (params.salt.length !== 32) throw new Error("salt must be 32 bytes");
+  if (params.vaultGuardianPkHash.length !== 32) throw new Error("vaultGuardianPkHash must be 32 bytes");
+  const raw = concatBytes(
+    params.salt,
+    u32ToBeBytes(PQ_SIZES[params.vaultGuardianAlg].paramSet),
+    params.vaultGuardianPkHash,
+    new Uint8Array(Address.fromString(params.priceGuardId).toScVal().toXDR()),
+    u32ToBeBytes(params.split.coldBps),
+    u32ToBeBytes(params.split.reserveBps),
+    u32ToBeBytes(params.split.hotBps),
+    u64ToBeBytes(params.taxUnlockTimestamp)
+  );
+  return new Uint8Array(sha256(Buffer.from(raw)));
+}

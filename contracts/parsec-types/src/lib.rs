@@ -1,9 +1,35 @@
 #![no_std]
 
 use soroban_sdk::{
-    contractclient, contracterror, contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol,
-    Vec,
+    contractclient, contracterror, contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env, IntoVal,
+    Symbol, Val, Vec,
 };
+
+/// Contract-internal TTL policy: when an entry has fewer than this many ledgers left
+/// (about 1 day at 5 s per ledger), it is extended.
+pub const TTL_BUMP_THRESHOLD_LEDGERS: u32 = 17_280;
+
+/// Contract-internal TTL policy: extended entries live for this many ledgers (about 8 days).
+pub const TTL_BUMP_TO_LEDGERS: u32 = 138_240;
+
+/// Extends the current contract instance (and its WASM code entry) when its TTL is below
+/// [`TTL_BUMP_THRESHOLD_LEDGERS`]. Cheap no-op when the instance is already above the threshold.
+pub fn bump_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(TTL_BUMP_THRESHOLD_LEDGERS, TTL_BUMP_TO_LEDGERS);
+}
+
+/// Extends a persistent entry that the caller has just written (or read and knows exists).
+/// The host panics on a missing key, so only call this for keys that are present.
+pub fn bump_persistent_ttl<K>(env: &Env, key: &K)
+where
+    K: IntoVal<Env, Val>,
+{
+    env.storage()
+        .persistent()
+        .extend_ttl(key, TTL_BUMP_THRESHOLD_LEDGERS, TTL_BUMP_TO_LEDGERS);
+}
 
 /// Domain separation context for all Parsec ML-DSA signatures (FIPS 204).
 pub const PARSEC_MLDSA_CONTEXT: &[u8] = b"parsec/v1";

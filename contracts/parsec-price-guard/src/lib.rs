@@ -1,6 +1,6 @@
 #![no_std]
 
-use parsec_types::{Asset, GuardedPrice, Sep40OracleClient, USD_E7_SCALE};
+use parsec_types::{bump_instance_ttl, Asset, GuardedPrice, Sep40OracleClient, USD_E7_SCALE};
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
 
 const MAX_FUTURE_SKEW_SECS: u64 = 60;
@@ -129,6 +129,7 @@ impl ParsecPriceGuard {
         env.storage()
             .instance()
             .set(&DataKey::MaxDeviationBps, &max_deviation_bps);
+        bump_instance_ttl(&env);
         Ok(())
     }
 
@@ -144,6 +145,7 @@ impl ParsecPriceGuard {
         }
         oracles.push_back(oracle);
         env.storage().instance().set(&DataKey::Oracles, &oracles);
+        bump_instance_ttl(&env);
         Ok(())
     }
 
@@ -169,6 +171,7 @@ impl ParsecPriceGuard {
             return Err(GuardError::InvalidConfig);
         }
         env.storage().instance().set(&DataKey::Oracles, &next);
+        bump_instance_ttl(&env);
         Ok(())
     }
 
@@ -199,6 +202,7 @@ impl ParsecPriceGuard {
         env.storage()
             .instance()
             .set(&DataKey::MaxDeviationBps, &max_deviation_bps);
+        bump_instance_ttl(&env);
         Ok(())
     }
 
@@ -304,6 +308,8 @@ impl ParsecPriceGuard {
         if token_amount_e7 < 0 {
             return Err(GuardError::InvalidAmount);
         }
+        // Called inside every agent_spend / settle_voucher write, which keeps the guard alive.
+        bump_instance_ttl(&env);
         let guarded = Self::get_guarded_price_e7(env, asset)?;
         if token_amount_e7 == 0 {
             return Ok(0);

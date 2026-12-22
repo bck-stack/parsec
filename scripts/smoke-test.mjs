@@ -234,7 +234,9 @@ async function main() {
 
     const { statsPayloadHash } = await import("../packages/sdk/dist/index.js");
     const stats = await (await fetch(`${BASE}/api/stats`)).json();
-    assert(stats.protocolVersion === 30 && stats.contracts.deployed === 6 && stats.proofs.count === 11, "GET /api/stats counters mismatch");
+    const proofTotal = Object.keys((await (await fetch(`${BASE}/api/state`)).json()).proofs ?? {}).length;
+    assert(proofTotal >= 11, `only ${proofTotal} recorded proofs`);
+    assert(stats.protocolVersion === 30 && stats.contracts.deployed === 6 && stats.proofs.count === proofTotal, "GET /api/stats counters mismatch");
     assert(stats.heartbeat.recordedRuns >= 15 && stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "heartbeat runs missing or invalid");
     assert(statsPayloadHash(stats) === stats.sha256, "GET /api/stats sha256 does not re-derive");
     const tgStatus = await (await fetch(`${BASE}/api/telegram/status`)).json();

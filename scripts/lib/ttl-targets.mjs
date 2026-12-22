@@ -62,6 +62,7 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   const c = deploy.contracts;
   const vaultNames = ["vaultAlpha", "vaultBeta", "vaultGamma"];
   const xlm = Address.fromString(c.xlmSacId).toScVal();
+  const usdc = c.usdcSacId ? Address.fromString(c.usdcSacId).toScVal() : null;
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
   const sampleId = 4021n;
   const out = [];
@@ -76,15 +77,24 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
     add(`${v} TotalTracked XLM`, vaultId, dataKey(StellarSdk, "TotalTracked", xlm));
     add(`${v} SubAccountTotal #4021`, vaultId, dataKey(StellarSdk, "SubAccountTotal", nativeToScVal(sampleId, { type: "u64" }), xlm));
     add(`${v} SubAccount #4021`, vaultId, dataKey(StellarSdk, "SubAccount", nativeToScVal(sampleId, { type: "u64" })));
+    add(`${v} TokenSymbol XLM`, vaultId, dataKey(StellarSdk, "TokenSymbol", xlm));
+    if (usdc) add(`${v} TokenSymbol USDC`, vaultId, dataKey(StellarSdk, "TokenSymbol", usdc));
     if (agent) {
       add(`${v} AgentPolicy`, vaultId, dataKey(StellarSdk, "AgentPolicyKey", agent));
       add(`${v} DelegateSigner`, vaultId, dataKey(StellarSdk, "DelegateSigner", agent));
       add(`${v} AgentLastTx`, vaultId, dataKey(StellarSdk, "AgentLastTx", agent));
     }
+    // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
+    const self = Address.fromString(vaultId).toScVal();
+    add(`${v} delegated-spend AgentPolicy`, vaultId, dataKey(StellarSdk, "AgentPolicyKey", self));
+    add(`${v} delegated-spend AgentLastTx`, vaultId, dataKey(StellarSdk, "AgentLastTx", self));
   });
   const channelId = BigInt(deploy.activeChannelId || "1");
   add(`channel #${channelId} state`, c.channelId, dataKey(StellarSdk, "Channel", nativeToScVal(channelId, { type: "u64" })));
-  add("fleetManager FleetVaults registry", c.fleetManagerId, dataKey(StellarSdk, "FleetVaults"));
+  c.treasuryVaults.forEach((_, i) =>
+    add(`fleetManager FleetVaultAt #${i}`, c.fleetManagerId, dataKey(StellarSdk, "FleetVaultAt", xdr.ScVal.scvU32(i)))
+  );
+  add("fleetManager FleetVaults registry (legacy)", c.fleetManagerId, dataKey(StellarSdk, "FleetVaults"));
   return out;
 }
 

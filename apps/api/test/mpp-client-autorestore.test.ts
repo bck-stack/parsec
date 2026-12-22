@@ -4,10 +4,14 @@ import {
   DEMO_MPP_ED25519_SEED_HEX,
   bytesToHex,
   ed25519PublicKeyFromSeed,
+  formatVoucherAuthorization,
   generatePqKeypair,
   hexToBytes,
   signVoucherBatch,
+  verifyPqAction,
+  buildPqActionMessage,
 } from "@parsec/sdk";
+import { hash as sha256 } from "@stellar/stellar-sdk";
 import { createApp } from "../src/app.js";
 import type { ApiConfig } from "../src/config.js";
 import type { ParsecRelay } from "../src/relay.js";
@@ -15,7 +19,10 @@ import type { ParsecRelay } from "../src/relay.js";
 const CHANNEL = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const PASSPHRASE = "Test SDF Network ; September 2015";
 const DEMO_PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
-const DEMO_GUARDIAN_PK_HEX = bytesToHex(generatePqKeypair("ml-dsa-65", hexToBytes("07".repeat(32))).publicKey);
+// Test-only server guardian seed (stands in for a private PARSEC_GUARDIAN_SEED_HEX).
+const SERVER_GUARDIAN_SEED_HEX = "5a".repeat(32);
+const SERVER_GUARDIAN = generatePqKeypair("ml-dsa-65", hexToBytes(SERVER_GUARDIAN_SEED_HEX));
+const DEMO_GUARDIAN_PK_HEX = bytesToHex(SERVER_GUARDIAN.publicKey);
 
 const CONFIG: ApiConfig = {
   port: 8787,
@@ -24,7 +31,7 @@ const CONFIG: ApiConfig = {
   feePayerSecret: "",
   mppEd25519SeedHex: "",
   recoveryHtmlPath: "/nonexistent/parsec-recovery.html",
-  demoPqSeedHex: "07".repeat(32),
+  guardianSeedHex: SERVER_GUARDIAN_SEED_HEX,
   deployment: {
     network: "testnet",
     rpcUrl: "https://soroban-testnet.stellar.org",
@@ -186,10 +193,147 @@ describe("client-signed MPP stream (POST /api/mpp/stream)", () => {
   });
 });
 
+describe("HTTP 402 voucher gate (POST /api/mpp/inference)", () => {
+  const voucherAuth = (v: { seq: number; cumulativeStroops: string; signatureHex: string }, channelId = "1") =>
+    formatVoucherAuthorization({ channelId, cumulativeStroops: v.cumulativeStroops, seq: v.seq, sigHex: v.signatureHex });
+
+  it("answers 402 with a Stellar-MPP challenge when the voucher is missing", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    const res = await request(app).post("/api/mpp/inference").send({ prompt: "hi" });
+    expect(res.status).toBe(402);
+    expect(res.headers["www-authenticate"]).toMatch(/^Stellar-MPP /);
+    expect(res.body).toMatchObject({ reason: "missing", mode: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)" });
+  });
+
+  it("no longer accepts any header that merely contains the word stellar", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    for (const header of ["stellar", 'Payment method="stellar", voucher="abc"', "Stellar-Voucher {}"]) {
+      const res = await request(app).post("/api/mpp/inference").set("Authorization", header).send({});
+      expect(res.status).toBe(402);
+      expect(res.body.reason).toBe("format");
+      expect(res.body.ok).toBeUndefined();
+    }
+  });
+
+  it("rejects a forged Ed25519 signature with 401", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    const [genuine] = batch(1);
+    const forged = signVoucherBatch({
+      networkPassphrase: PASSPHRASE,
+      contractId: CHANNEL,
+      channelId: "1",
+      rateStroopsPerToken: 10_000n,
+      startSeq: 10,
+      startStroops: "100000",
+      count: 1,
+      ed25519Seed32: new Uint8Array(32).fill(0x44),
+    })[0]!;
+    const res = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(forged)).send({});
+    expect(res.status).toBe(401);
+    expect(res.headers["www-authenticate"]).toMatch(/^Stellar-MPP /);
+    expect(res.body.reason).toBe("signature");
+    // A genuine signature over a different amount is also a forgery.
+    const tampered = { ...genuine!, cumulativeStroops: "999999" };
+    expect((await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(tampered)).send({})).status).toBe(401);
+  });
+
+  it("returns 200 with exactly the tokens a valid voucher pays for, then refuses its replay", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    const vouchers = batch(3);
+    const last = vouchers[2]!; // seq 13, 130000 stroops: 3 tokens after the on-chain cursor
+    const res = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(last)).send({ prompt: "hi" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      ok: true,
+      mode: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
+      tokensPaid: 3,
+      paidStroops: "30000",
+      voucher: { seq: 13, cumulativeStroops: "130000", verified: true },
+      commitmentPkHex: DEMO_PK_HEX,
+    });
+    expect(res.body.tokens).toHaveLength(3);
+    const replay = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(last)).send({});
+    expect(replay.status).toBe(402);
+    expect(replay.body).toMatchObject({ reason: "stale", startSeq: 13, startStroops: "130000" });
+  });
+
+  it("accepts the X-MPP-Voucher header and rejects the wrong channel or an over-deposit amount", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    const [v] = batch(1);
+    const wrong = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(v!, "2")).send({});
+    expect(wrong.body.reason).toBe("channel");
+    const ok = await request(app)
+      .post("/api/mpp/inference")
+      .set("X-MPP-Voucher", voucherAuth(v!).replace(/^Stellar-Voucher /, ""))
+      .send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body.tokensPaid).toBe(1);
+    const big = signVoucherBatch({
+      networkPassphrase: PASSPHRASE,
+      contractId: CHANNEL,
+      channelId: "1",
+      rateStroopsPerToken: 60_000_000n,
+      startSeq: 11,
+      startStroops: "110000",
+      count: 1,
+      ed25519Seed32: hexToBytes(DEMO_MPP_ED25519_SEED_HEX),
+    })[0]!;
+    const over = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(big)).send({});
+    expect(over.status).toBe(402);
+    expect(over.body.reason).toBe("deposit");
+  });
+});
+
+describe("server-held demo guardian (useDemoGuardian)", () => {
+  it("signs fleet_lock / fleet_rest with the server key so the browser never holds it", async () => {
+    const r = relay();
+    const app = createApp({ config: CONFIG, relay: r });
+    const lock = await request(app).post("/api/qday/lockdown").send({ useDemoGuardian: true });
+    expect(lock.status).toBe(200);
+    expect(lock.body).toMatchObject({ signedBy: "server-guardian", fleetVaultsLocked: 3 });
+    const call = vi.mocked(r.qdayLockdown).mock.calls[0]![0];
+    expect(call).toMatchObject({ restore: false, nonce: "4", publicKeyHex: DEMO_GUARDIAN_PK_HEX });
+    const msg = buildPqActionMessage({
+      networkPassphrase: PASSPHRASE,
+      contractId: CHANNEL,
+      actionTag: "fleet_lock",
+      nonce: 4n,
+      payloadHash: new Uint8Array(sha256(Buffer.from("FLEET_LOCKDOWN", "utf8"))),
+    });
+    expect(verifyPqAction(hexToBytes(call.signatureHex), SERVER_GUARDIAN.publicKey, "ml-dsa-65", msg)).toBe(true);
+
+    const restore = await request(app).post("/api/qday/restore").send({ useDemoGuardian: true });
+    expect(restore.status).toBe(200);
+    expect(vi.mocked(r.qdayLockdown).mock.calls[1]![0]).toMatchObject({ restore: true, nonce: "5" });
+  });
+
+  it("reports 503 for useDemoGuardian when PARSEC_GUARDIAN_SEED_HEX is not configured", async () => {
+    const app = createApp({ config: { ...CONFIG, guardianSeedHex: undefined }, relay: relay() });
+    const res = await request(app).post("/api/qday/lockdown").send({ useDemoGuardian: true });
+    expect(res.status).toBe(503);
+    expect(res.body.error).toContain("PARSEC_GUARDIAN_SEED_HEX");
+    const status = await request(app).get("/api/qday/guardian");
+    expect(status.body).toMatchObject({ serverGuardianConfigured: false, pkHashHex: null });
+  });
+
+  it("publishes only the commitment and the narrow scope, never the key", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    const res = await request(app).get("/api/qday/guardian");
+    expect(res.body).toMatchObject({
+      serverGuardianConfigured: true,
+      paramSet: 65,
+      pkHashHex: SERVER_GUARDIAN.pkHashHex,
+      scope: ["activate_fleet_lockdown", "restore_fleet_normal"],
+      neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade"],
+    });
+    expect(JSON.stringify(res.body)).not.toContain(SERVER_GUARDIAN_SEED_HEX);
+  });
+});
+
 describe("Q-Day demo auto-restore safeguard", () => {
   const lockBody = (publicKeyHex: string) => ({ publicKeyHex, signatureHex: "bb".repeat(3309), nonce: "4" });
 
-  it("restores a demo-seed lockdown automatically with a guardian-signed restore", async () => {
+  it("restores a server-guardian lockdown automatically with a guardian-signed restore", async () => {
     const r = relay();
     const app = createApp({ config: CONFIG, relay: r, autoRestoreLockdownMs: 25 });
     const lock = await request(app).post("/api/demo/qday-lockdown").send(lockBody(DEMO_GUARDIAN_PK_HEX));

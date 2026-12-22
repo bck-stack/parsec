@@ -133,6 +133,22 @@ export interface LiveGuardObservation {
   };
   simulations: { allow2Xlm: GuardSpendSimulation; block20Xlm: GuardSpendSimulation };
   fleet: { fleetManagerId: string; mode: "NORMAL" | "LOCKDOWN"; lockdownActive: boolean; activeWasmHash: string; pqNonce: string };
+  /**
+   * Guardian commitment check: the live `get_guardian` of Vault Alpha and the fleet manager's
+   * guardian versus the pinned deployment commitment. Absent on runs recorded before the check
+   * existed; when present it adds an 8th check that fails on any guardian change.
+   */
+  guardian?: GuardianCommitmentObservation;
+}
+
+export interface GuardianCommitmentObservation {
+  /** Pinned ML-DSA pk_hash (deployments/testnet.json `guardianPkHashHex`), or null if unknown. */
+  expectedPkHashHex: string | null;
+  vaultAlphaParamSet: number | null;
+  vaultAlphaPkHashHex: string | null;
+  fleetManagerPkHashHex: string | null;
+  /** True only when both live commitments equal the pinned commitment. */
+  matches: boolean;
 }
 
 export interface LiveGuardCheck {
@@ -162,6 +178,8 @@ export const HEARTBEAT_FINGERPRINT_FIELDS = [
   "vaultAlpha",
   "simulations",
   "fleet",
+  // Optional: omitted from canonical JSON when absent, so earlier runs keep their fingerprints.
+  "guardian",
 ] as const;
 
 export const HEARTBEAT_CHECK_NAMES = [
@@ -173,6 +191,9 @@ export const HEARTBEAT_CHECK_NAMES = [
   "agent_spend 20 XLM blocked #13 (simulation)",
   "Fleet NORMAL (get_fleet_status)",
 ] as const;
+
+/** 8th check, evaluated only when the observation carries `guardian`. */
+export const GUARDIAN_CHECK_NAME = "Guardian commitment unchanged (get_guardian)";
 
 export const USDC_DEPEG_BAND = 0.02;
 
@@ -186,7 +207,7 @@ export function heartbeatFingerprint(run: Pick<LiveGuardObservation, (typeof HEA
   return fingerprint(heartbeatFingerprintInput(run));
 }
 
-/** Evaluates the 7 guard checks for an observation. */
+/** Evaluates the 7 guard checks (8 with the guardian commitment check) for an observation. */
 export function evaluateGuardChecks(obs: LiveGuardObservation): LiveGuardCheck[] {
   const { XLM, USDC } = obs.prices;
   const policy = obs.vaultAlpha.policy;
@@ -205,7 +226,19 @@ export function evaluateGuardChecks(obs: LiveGuardObservation): LiveGuardCheck[]
     [!block.allowed && block.errorCode === "ContractError #13", block.allowed ? "ALLOWED (expected #13)" : `${block.errorName} (${block.errorCode})`],
     [!obs.fleet.lockdownActive, `mode ${obs.fleet.mode}, nonce ${obs.fleet.pqNonce}`],
   ] as const;
-  return values.map(([pass, detail], i) => ({ name: HEARTBEAT_CHECK_NAMES[i]!, pass, detail }));
+  const checks: LiveGuardCheck[] = values.map(([pass, detail], i) => ({ name: HEARTBEAT_CHECK_NAMES[i]!, pass, detail }));
+  if (obs.guardian) {
+    const g = obs.guardian;
+    const short = (h: string | null) => (h ? `${h.slice(0, 12)}...` : "unreadable");
+    checks.push({
+      name: GUARDIAN_CHECK_NAME,
+      pass: g.matches,
+      detail: g.matches
+        ? `vault + fleet guardian pk_hash ${short(g.expectedPkHashHex)} (ML-DSA-${g.vaultAlphaParamSet ?? "?"})`
+        : `GUARDIAN CHANGED: expected ${short(g.expectedPkHashHex)}, vault ${short(g.vaultAlphaPkHashHex)}, fleet ${short(g.fleetManagerPkHashHex)}`,
+    });
+  }
+  return checks;
 }
 
 /** Turns raw observations into a numbered, fingerprinted run. */

@@ -16,9 +16,11 @@ const VOUCHER_DOMAIN: &[u8] = b"parsec:mpp:v1";
 #[repr(u32)]
 pub enum ChannelStatus {
     Open = 0,
+    /// Unilateral close in progress (`start_close` or `pq_freeze_channel`). The recipient can
+    /// still settle any valid voucher until `close_deadline_ledger`; only then can the funder
+    /// (`refund`) or the guardian (`pq_reclaim_after_wait`) return the unspent remainder.
     Closing = 1,
     Closed = 2,
-    Frozen = 3,
 }
 
 #[contracttype]
@@ -70,12 +72,19 @@ pub struct VoucherSettledEvent {
     pub seq: u64,
     pub delta: i128,
     pub cumulative_amount: i128,
-    pub usd_e7: i128,
 }
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChannelFrozenEvent {
+    #[topic]
+    pub channel_id: u64,
+    pub close_deadline_ledger: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChannelReclaimedEvent {
     #[topic]
     pub channel_id: u64,
     pub reclaimed: i128,
@@ -96,7 +105,7 @@ pub enum ChannelError {
     OracleCheckFailed = 9,
     UsdCapExceeded = 10,
     CloseNotStarted = 11,
-    WaitPeriodNotElapsed = 12,
+    CloseWindowNotElapsed = 12,
     InvalidNonce = 13,
     PqAuthFailed = 14,
     UnauthorizedFunder = 15,
@@ -136,6 +145,79 @@ fn save_channel(env: &Env, ch: &ChannelState) {
     bump_instance_ttl(env);
 }
 
+fn load_channel(env: &Env, channel_id: u64) -> Result<ChannelState, ChannelError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Channel(channel_id))
+        .ok_or(ChannelError::ChannelNotFound)
+}
+
+/// Enforces the USD cap on the total locked deposit at the moment the funder locks funds.
+///
+/// The cap is checked only at `open_channel` and `top_up`. Settlement never calls the oracle,
+/// so a stale feed or a price swing after delivery cannot block a recipient from settling a
+/// voucher the funder's key already signed.
+fn check_deposit_usd_cap(
+    env: &Env,
+    price_guard: &Address,
+    asset_symbol: &Symbol,
+    deposit: i128,
+    max_usd_cap_e7: i128,
+) -> Result<(), ChannelError> {
+    let usd_e7 = PriceGuardClient::new(env, price_guard)
+        .try_convert_to_usd_e7(&Asset::Other(asset_symbol.clone()), &deposit)
+        .map_err(|_| ChannelError::OracleCheckFailed)?
+        .map_err(|_| ChannelError::OracleCheckFailed)?;
+    if usd_e7 > max_usd_cap_e7 {
+        return Err(ChannelError::UsdCapExceeded);
+    }
+    Ok(())
+}
+
+/// Returns `deposit - settled_amount` to the funder and marks the channel `Closed`.
+fn pay_remainder_and_close(env: &Env, ch: &mut ChannelState) -> Result<i128, ChannelError> {
+    ch.status = ChannelStatus::Closed;
+    let remainder = ch
+        .deposit
+        .checked_sub(ch.settled_amount)
+        .ok_or(ChannelError::ArithmeticOverflow)?;
+    if remainder > 0 {
+        token::Client::new(env, &ch.token).transfer(
+            &env.current_contract_address(),
+            &ch.funder,
+            &remainder,
+        );
+    }
+    Ok(remainder)
+}
+
+fn verify_guardian(
+    env: &Env,
+    ch: &ChannelState,
+    action: &[u8],
+    nonce: u64,
+    pq_sig: &PqSignaturePayload,
+) -> Result<(), ChannelError> {
+    if nonce != ch.pq_nonce {
+        return Err(ChannelError::InvalidNonce);
+    }
+    let raw = Bytes::from_array(env, &ch.channel_id.to_be_bytes());
+    let payload_hash = hash_bytes(env, &raw);
+    let msg = build_pq_action_message(
+        env,
+        &env.current_contract_address(),
+        &Bytes::from_slice(env, action),
+        nonce,
+        &payload_hash,
+    );
+    verify_pq_commitment_and_sig(env, &ch.pq_guardian, &msg, pq_sig)
+        .map_err(|_| ChannelError::PqAuthFailed)
+}
+
+/// Settles a voucher. Checks only channel status, the Ed25519 signature, a strictly increasing
+/// `seq` and `settled_amount < cumulative_amount <= deposit`. Allowed while `Open` and during
+/// the whole `Closing` window, so neither the funder nor the guardian can outrun a recipient
+/// that holds a valid voucher.
 fn settle_internal(
     env: &Env,
     ch: &mut ChannelState,
@@ -143,7 +225,7 @@ fn settle_internal(
     seq: u64,
     ed25519_sig: &BytesN<64>,
 ) -> Result<i128, ChannelError> {
-    if ch.status == ChannelStatus::Closed || ch.status == ChannelStatus::Frozen {
+    if ch.status == ChannelStatus::Closed {
         return Err(ChannelError::ChannelFrozenOrClosed);
     }
     if seq <= ch.last_seq {
@@ -166,14 +248,6 @@ fn settle_internal(
     env.crypto()
         .ed25519_verify(&ch.commitment_ed25519_pk, &msg, ed25519_sig);
 
-    let usd_e7 = PriceGuardClient::new(env, &ch.price_guard)
-        .try_convert_to_usd_e7(&Asset::Other(ch.asset_symbol.clone()), &cumulative_amount)
-        .map_err(|_| ChannelError::OracleCheckFailed)?
-        .map_err(|_| ChannelError::OracleCheckFailed)?;
-    if usd_e7 > ch.max_usd_cap_e7 {
-        return Err(ChannelError::UsdCapExceeded);
-    }
-
     let delta = cumulative_amount
         .checked_sub(ch.settled_amount)
         .ok_or(ChannelError::ArithmeticOverflow)?;
@@ -188,7 +262,6 @@ fn settle_internal(
         seq,
         delta,
         cumulative_amount,
-        usd_e7,
     }
     .publish(env);
 
@@ -218,6 +291,7 @@ impl ParsecChannel {
         if wait_ledgers == 0 {
             return Err(ChannelError::InvalidConfig);
         }
+        check_deposit_usd_cap(&env, &price_guard, &asset_symbol, deposit, max_usd_cap_e7)?;
 
         token::Client::new(&env, &token).transfer(
             &funder,
@@ -284,27 +358,32 @@ impl ParsecChannel {
         if amount <= 0 {
             return Err(ChannelError::InvalidAmount);
         }
-        let mut ch: ChannelState = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Channel(channel_id))
-            .ok_or(ChannelError::ChannelNotFound)?;
+        let mut ch = load_channel(&env, channel_id)?;
+
         if ch.funder != funder {
             return Err(ChannelError::UnauthorizedFunder);
         }
         if ch.status != ChannelStatus::Open {
             return Err(ChannelError::ChannelNotOpen);
         }
+        let new_deposit = ch
+            .deposit
+            .checked_add(amount)
+            .ok_or(ChannelError::ArithmeticOverflow)?;
+        check_deposit_usd_cap(
+            &env,
+            &ch.price_guard,
+            &ch.asset_symbol,
+            new_deposit,
+            ch.max_usd_cap_e7,
+        )?;
 
         token::Client::new(&env, &ch.token).transfer(
             &funder,
             env.current_contract_address(),
             &amount,
         );
-        ch.deposit = ch
-            .deposit
-            .checked_add(amount)
-            .ok_or(ChannelError::ArithmeticOverflow)?;
+        ch.deposit = new_deposit;
         save_channel(&env, &ch);
         Ok(())
     }
@@ -331,11 +410,8 @@ impl ParsecChannel {
         seq: u64,
         ed25519_sig: BytesN<64>,
     ) -> Result<i128, ChannelError> {
-        let mut ch: ChannelState = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Channel(channel_id))
-            .ok_or(ChannelError::ChannelNotFound)?;
+        let mut ch = load_channel(&env, channel_id)?;
+
         let delta = settle_internal(&env, &mut ch, cumulative_amount, seq, &ed25519_sig)?;
         save_channel(&env, &ch);
         Ok(delta)
@@ -344,8 +420,10 @@ impl ParsecChannel {
     /// Settles the final voucher, closes the channel and refunds the remainder to the funder.
     ///
     /// Only the channel recipient may close this way: a voucher observed in transit (or in a
-    /// mempool) cannot be used by a third party to end an active stream early. The funder's
-    /// unilateral path is `start_close` + `refund` after `wait_ledgers`.
+    /// mempool) cannot be used by a third party to end an active stream early. Works while
+    /// `Open` and during the `Closing` window. The funder's unilateral path is `start_close` +
+    /// `refund` after `wait_ledgers`; the guardian's is `pq_freeze_channel` +
+    /// `pq_reclaim_after_wait`.
     pub fn close_with_voucher(
         env: Env,
         channel_id: u64,
@@ -353,35 +431,16 @@ impl ParsecChannel {
         seq: u64,
         ed25519_sig: BytesN<64>,
     ) -> Result<i128, ChannelError> {
-        let mut ch: ChannelState = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Channel(channel_id))
-            .ok_or(ChannelError::ChannelNotFound)?;
+        let mut ch = load_channel(&env, channel_id)?;
         ch.recipient_addr.require_auth();
         let delta = settle_internal(&env, &mut ch, cumulative_amount, seq, &ed25519_sig)?;
-        ch.status = ChannelStatus::Closed;
-        let remainder = ch
-            .deposit
-            .checked_sub(ch.settled_amount)
-            .ok_or(ChannelError::ArithmeticOverflow)?;
-        if remainder > 0 {
-            token::Client::new(&env, &ch.token).transfer(
-                &env.current_contract_address(),
-                &ch.funder,
-                &remainder,
-            );
-        }
+        pay_remainder_and_close(&env, &mut ch)?;
         save_channel(&env, &ch);
         Ok(delta)
     }
 
     pub fn start_close(env: Env, channel_id: u64) -> Result<u32, ChannelError> {
-        let mut ch: ChannelState = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Channel(channel_id))
-            .ok_or(ChannelError::ChannelNotFound)?;
+        let mut ch = load_channel(&env, channel_id)?;
         ch.funder.require_auth();
         if ch.status != ChannelStatus::Open {
             return Err(ChannelError::ChannelNotOpen);
@@ -397,85 +456,88 @@ impl ParsecChannel {
         Ok(deadline)
     }
 
+    /// Returns only the unspent remainder (`deposit - settled_amount`) to the funder once the
+    /// `Closing` window (`wait_ledgers`) has elapsed.
     pub fn refund(env: Env, channel_id: u64) -> Result<i128, ChannelError> {
-        let mut ch: ChannelState = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Channel(channel_id))
-            .ok_or(ChannelError::ChannelNotFound)?;
+        let mut ch = load_channel(&env, channel_id)?;
         ch.funder.require_auth();
         if ch.status != ChannelStatus::Closing {
             return Err(ChannelError::CloseNotStarted);
         }
         if env.ledger().sequence() < ch.close_deadline_ledger {
-            return Err(ChannelError::WaitPeriodNotElapsed);
+            return Err(ChannelError::CloseWindowNotElapsed);
         }
-        ch.status = ChannelStatus::Closed;
-        let remainder = ch
-            .deposit
-            .checked_sub(ch.settled_amount)
-            .ok_or(ChannelError::ArithmeticOverflow)?;
-        if remainder > 0 {
-            token::Client::new(&env, &ch.token).transfer(
-                &env.current_contract_address(),
-                &ch.funder,
-                &remainder,
-            );
-        }
+        let remainder = pay_remainder_and_close(&env, &mut ch)?;
         save_channel(&env, &ch);
         Ok(remainder)
     }
 
-    pub fn pq_freeze_and_reclaim(
+    /// Guardian (ML-DSA, action `ch_freeze`) moves an `Open` channel to `Closing` with
+    /// `close_deadline_ledger = now + wait_ledgers`. No funds move: the recipient can still
+    /// settle or close with any valid voucher during the window, so a freeze never takes
+    /// tokens the recipient already earned. Returns the deadline ledger.
+    pub fn pq_freeze_channel(
         env: Env,
         channel_id: u64,
         nonce: u64,
         pq_sig: PqSignaturePayload,
-    ) -> Result<i128, ChannelError> {
-        let mut ch: ChannelState = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Channel(channel_id))
-            .ok_or(ChannelError::ChannelNotFound)?;
-        if ch.status == ChannelStatus::Closed || ch.status == ChannelStatus::Frozen {
+    ) -> Result<u32, ChannelError> {
+        let mut ch = load_channel(&env, channel_id)?;
+        if ch.status == ChannelStatus::Closed {
             return Err(ChannelError::ChannelFrozenOrClosed);
         }
-        if nonce != ch.pq_nonce {
-            return Err(ChannelError::InvalidNonce);
+        if ch.status != ChannelStatus::Open {
+            return Err(ChannelError::ChannelNotOpen);
         }
-
-        let raw = Bytes::from_array(&env, &channel_id.to_be_bytes());
-        let payload_hash = hash_bytes(&env, &raw);
-        let msg = build_pq_action_message(
-            &env,
-            &env.current_contract_address(),
-            &Bytes::from_slice(&env, b"freeze_chan"),
-            nonce,
-            &payload_hash,
-        );
-        verify_pq_commitment_and_sig(&env, &ch.pq_guardian, &msg, &pq_sig)
-            .map_err(|_| ChannelError::PqAuthFailed)?;
+        verify_guardian(&env, &ch, b"ch_freeze", nonce, &pq_sig)?;
 
         ch.pq_nonce = ch
             .pq_nonce
             .checked_add(1)
             .ok_or(ChannelError::ArithmeticOverflow)?;
-        ch.status = ChannelStatus::Frozen;
-
-        let reclaimed = ch
-            .deposit
-            .checked_sub(ch.settled_amount)
-            .ok_or(ChannelError::ArithmeticOverflow)?;
-        if reclaimed > 0 {
-            token::Client::new(&env, &ch.token).transfer(
-                &env.current_contract_address(),
-                &ch.funder,
-                &reclaimed,
-            );
-        }
+        let deadline = env.ledger().sequence().saturating_add(ch.wait_ledgers);
+        ch.status = ChannelStatus::Closing;
+        ch.close_deadline_ledger = deadline;
         save_channel(&env, &ch);
 
         ChannelFrozenEvent {
+            channel_id,
+            close_deadline_ledger: deadline,
+        }
+        .publish(&env);
+
+        Ok(deadline)
+    }
+
+    /// Guardian (ML-DSA, action `ch_reclaim`) returns only the unspent remainder
+    /// (`deposit - settled_amount`) to the funder after the `Closing` window has elapsed, and
+    /// marks the channel `Closed`. The funds always go to the recorded funder.
+    pub fn pq_reclaim_after_wait(
+        env: Env,
+        channel_id: u64,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<i128, ChannelError> {
+        let mut ch = load_channel(&env, channel_id)?;
+        if ch.status == ChannelStatus::Closed {
+            return Err(ChannelError::ChannelFrozenOrClosed);
+        }
+        if ch.status != ChannelStatus::Closing {
+            return Err(ChannelError::CloseNotStarted);
+        }
+        if env.ledger().sequence() < ch.close_deadline_ledger {
+            return Err(ChannelError::CloseWindowNotElapsed);
+        }
+        verify_guardian(&env, &ch, b"ch_reclaim", nonce, &pq_sig)?;
+
+        ch.pq_nonce = ch
+            .pq_nonce
+            .checked_add(1)
+            .ok_or(ChannelError::ArithmeticOverflow)?;
+        let reclaimed = pay_remainder_and_close(&env, &mut ch)?;
+        save_channel(&env, &ch);
+
+        ChannelReclaimedEvent {
             channel_id,
             reclaimed,
         }
@@ -483,7 +545,6 @@ impl ParsecChannel {
 
         Ok(reclaimed)
     }
-
     pub fn get_channel(env: Env, channel_id: u64) -> Option<ChannelState> {
         env.storage()
             .persistent()

@@ -17,8 +17,8 @@ const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
 
-const P30_AUTH_TX = "fb22c9c881762066bad6b88d75fd1eeb4a12ab658233acd73d69d09946d85e24";
-const RECOVERY_CLI_TX = "6fc84aaee9e6435ce638eedf7870a78658e3e512e4e2ae34c1df4d48ae34c7a7";
+const P30_AUTH_TX = "6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0";
+const RECOVERY_CLI_TX = "13f6efa5bc7c7c821d0da043967da7cbb706a13a84bf718ae471dbd9a0d7974a";
 /** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 535,000+ ledgers. */
 const MIN_TTL_LEDGERS = 120_960;
 const USDC_DEPEG_TOLERANCE = 0.02;
@@ -208,7 +208,7 @@ async function main() {
     assert(bad.length === 0, `${bad.length} run(s) fail SHA-256 re-verification (first: #${bad[0]?.run})`);
     const ledgers = runs.map((r) => r.latestLedger);
     const blocks = runs.filter((r) => r.simulations.block20Xlm.errorCode === "ContractError #13").length;
-    return `${runs.length}/${runs.length} fingerprints re-derived, all 7/7 PASS, ledgers ${Math.min(...ledgers)} to ${Math.max(...ledgers)}, ${blocks} x #13 blocks`;
+    return `${runs.length}/${runs.length} fingerprints re-derived, every check PASS, ledgers ${Math.min(...ledgers)} to ${Math.max(...ledgers)}, ${blocks} x #13 blocks`;
   });
 
   let api = null;

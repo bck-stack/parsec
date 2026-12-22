@@ -215,7 +215,7 @@ describe("live guard heartbeat runs", () => {
     expect(run.verified).toBe(true);
     expect(run.submitted).toBe(false);
     expect(run.xlmSpent).toBe("0");
-    expect(HEARTBEAT_FINGERPRINT_FIELDS).toEqual(["network", "protocolVersion", "latestLedger", "prices", "vaultAlpha", "simulations", "fleet"]);
+    expect(HEARTBEAT_FINGERPRINT_FIELDS).toEqual(["network", "protocolVersion", "latestLedger", "prices", "vaultAlpha", "simulations", "fleet", "guardian"]);
     // Timing fields are not covered, so the same live state gives the same fingerprint.
     const later = finalizeLiveGuardRun(observation({ startedAt: "2026-12-23T00:00:00.000Z", elapsedMs: 5, source: "api-session" }), 9);
     expect(later.fingerprint).toBe(run.fingerprint);

@@ -40,6 +40,8 @@ pub enum DataKey {
     ReconciledTx(BytesN<32>),
     /// Guardian-registered oracle symbol for a token contract (e.g. XLM SAC -> `XLM`).
     TokenSymbol(Address),
+    /// Guardian-registered address allowed to call `reconcile_direct_muxed_deposit`.
+    Reconciler,
 }
 
 #[contracttype]
@@ -115,6 +117,13 @@ pub struct TokenRegisteredEvent {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReconcilerSetEvent {
+    pub reconciler: Address,
+    pub nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GuardianRotatedEvent {
     pub new_pk_hash: BytesN<32>,
     pub nonce: u64,
@@ -145,6 +154,7 @@ pub enum TreasuryError {
     ArithmeticOverflow = 19,
     TokenNotRegistered = 20,
     InvalidAssetSymbol = 21,
+    ReconcilerNotSet = 22,
 }
 
 #[contract]
@@ -163,19 +173,19 @@ where
 ///
 /// A delegated agent may only authorize `agent_spend` on this vault with the vault itself as
 /// the `agent` argument. Token transfers or approvals from the vault, `pq_*` governance calls,
-/// contract creation and calls into any other contract are rejected. Returns the recipient
-/// address of every authorized spend so the caller can check it against each delegate's
-/// allowlist.
-fn delegated_spend_recipients(
+/// contract creation and calls into any other contract are rejected. Returns
+/// `(recipient, token, amount, asset_symbol)` for every authorized spend so the caller can check
+/// each one against every delegate's own allowlist and USD limits.
+fn delegated_spends(
     env: &Env,
     auth_contexts: &Vec<Context>,
-) -> Result<Vec<Address>, TreasuryError> {
+) -> Result<Vec<(Address, Address, i128, Symbol)>, TreasuryError> {
     if auth_contexts.is_empty() {
         return Err(TreasuryError::DelegateNotAuthorized);
     }
     let self_addr = env.current_contract_address();
     let spend_fn = Symbol::new(env, AGENT_SPEND_FN);
-    let mut recipients: Vec<Address> = Vec::new(env);
+    let mut spends: Vec<(Address, Address, i128, Symbol)> = Vec::new(env);
     for ctx in auth_contexts.iter() {
         let call = match ctx {
             Context::Contract(call) => call,
@@ -200,9 +210,111 @@ fn delegated_spend_recipients(
             .ok_or(TreasuryError::DelegateNotAuthorized)?;
         let to = MuxedAddress::try_from_val(env, &to_val)
             .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
-        recipients.push_back(to.address());
+        let token = Address::try_from_val(
+            env,
+            &call
+                .args
+                .get(1)
+                .ok_or(TreasuryError::DelegateNotAuthorized)?,
+        )
+        .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
+        let amount = i128::try_from_val(
+            env,
+            &call
+                .args
+                .get(3)
+                .ok_or(TreasuryError::DelegateNotAuthorized)?,
+        )
+        .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
+        let asset_symbol = Symbol::try_from_val(
+            env,
+            &call
+                .args
+                .get(4)
+                .ok_or(TreasuryError::DelegateNotAuthorized)?,
+        )
+        .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
+        spends.push_back((to.address(), token, amount, asset_symbol));
     }
-    Ok(recipients)
+    Ok(spends)
+}
+
+/// Prices `amount` of `token` in USD (e7) with the guardian-registered oracle symbol.
+///
+/// The symbol is bound to the token contract by the guardian, never by the caller: an agent
+/// cannot move USDC while having it priced as XLM (or any other feed).
+fn price_spend_usd_e7(
+    env: &Env,
+    token: &Address,
+    asset_symbol: &Symbol,
+    amount: i128,
+) -> Result<i128, TreasuryError> {
+    if amount <= 0 {
+        return Err(TreasuryError::InvalidAmount);
+    }
+    let registered_symbol: Symbol = env
+        .storage()
+        .persistent()
+        .get(&DataKey::TokenSymbol(token.clone()))
+        .ok_or(TreasuryError::TokenNotRegistered)?;
+    if &registered_symbol != asset_symbol {
+        return Err(TreasuryError::InvalidAssetSymbol);
+    }
+    let price_guard: Address = env.storage().instance().get(&DataKey::PriceGuard).unwrap();
+    PriceGuardClient::new(env, &price_guard)
+        .try_convert_to_usd_e7(&Asset::Other(registered_symbol), &amount)
+        .map_err(|_| TreasuryError::OracleCheckFailed)?
+        .map_err(|_| TreasuryError::OracleCheckFailed)
+}
+
+fn check_velocity(
+    env: &Env,
+    who: &Address,
+    policy: &AgentPolicy,
+    now: u64,
+) -> Result<(), TreasuryError> {
+    if let Some(last_tx) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::AgentLastTx(who.clone()))
+    {
+        if now.saturating_sub(last_tx) < policy.min_interval_secs {
+            return Err(TreasuryError::VelocityLimitExceeded);
+        }
+    }
+    Ok(())
+}
+
+/// Enforces one agent identity's velocity, per-tx and daily USD limits for a spend worth
+/// `usd_e7`, then records it in `AgentDailySpend(who, day)` and `AgentLastTx(who)`.
+///
+/// `agent_spend` charges the `agent` argument; the delegated CAP-71 path in `__check_auth`
+/// additionally charges every delegate that signed, so each delegate keeps its own independent
+/// limits instead of sharing one vault-wide budget.
+fn charge_agent_limits(
+    env: &Env,
+    who: &Address,
+    policy: &AgentPolicy,
+    usd_e7: i128,
+    now: u64,
+) -> Result<(), TreasuryError> {
+    check_velocity(env, who, policy, now)?;
+    if usd_e7 > policy.per_tx_usd_cap_e7 {
+        return Err(TreasuryError::PerTxCapExceeded);
+    }
+    let day_index = now / SECONDS_PER_DAY;
+    let spend_key = DataKey::AgentDailySpend(who.clone(), day_index);
+    let spent_today: i128 = env.storage().persistent().get(&spend_key).unwrap_or(0);
+    let next_daily = spent_today
+        .checked_add(usd_e7)
+        .ok_or(TreasuryError::ArithmeticOverflow)?;
+    if next_daily > policy.daily_usd_cap_e7 {
+        return Err(TreasuryError::DailyCapExceeded);
+    }
+    put_persistent(env, &spend_key, &next_daily);
+    put_persistent(env, &DataKey::AgentLastTx(who.clone()), &now);
+    bump_persistent_ttl(env, &DataKey::AgentPolicyKey(who.clone()));
+    Ok(())
 }
 
 fn verify_and_advance_pq_nonce(
@@ -240,10 +352,10 @@ fn verify_and_advance_pq_nonce(
 /// Credits `amount` to the three treasury buckets and to `SubAccountTotal(muxed_id, token)`.
 ///
 /// When `use_default_split_only` is true, any custom `SubAccount(muxed_id)` split rule is
-/// ignored and the conservative vault-wide `DefaultSplit` is applied. Permissionless entry
-/// points (e.g. `reconcile_direct_muxed_deposit`) MUST pass `true` so an unauthenticated
-/// caller can never route untracked funds through a high-`hot_bps` sub-account rule to
-/// inflate the agent-accessible `AgentHot` bucket.
+/// ignored and the conservative vault-wide `DefaultSplit` is applied. Entry points that do not
+/// carry the depositor's own authorization (e.g. `reconcile_direct_muxed_deposit`) MUST pass
+/// `true` so even the registered reconciler can never route untracked funds through a
+/// high-`hot_bps` sub-account rule to inflate the agent-accessible `AgentHot` bucket.
 fn apply_waterfall_credit(
     env: &Env,
     muxed_id: u64,
@@ -444,6 +556,27 @@ impl ParsecTreasury {
         Ok(())
     }
 
+    /// Guardian-signed (`set_recon`) registration of the single address allowed to call
+    /// `reconcile_direct_muxed_deposit` (typically the deployer or the API relayer).
+    pub fn pq_set_reconciler(
+        env: Env,
+        reconciler: Address,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &reconciler.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"set_recon", nonce, &payload_hash, &pq_sig)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::Reconciler, &reconciler);
+        ReconcilerSetEvent { reconciler, nonce }.publish(&env);
+        Ok(())
+    }
+
+    /// Credits an untracked direct SAC transfer to `W... #muxed_id` with the conservative
+    /// `DefaultSplit`. Only the guardian-registered `Reconciler` may call it, so a third party
+    /// cannot attribute untracked balance to arbitrary sub-accounts or burn arbitrary `tx_ref`
+    /// values. `tx_ref` is a replay key chosen by the reconciler (the deposit transaction hash).
     pub fn reconcile_direct_muxed_deposit(
         env: Env,
         muxed_id: u64,
@@ -451,6 +584,12 @@ impl ParsecTreasury {
         amount: i128,
         tx_ref: BytesN<32>,
     ) -> Result<(), TreasuryError> {
+        let reconciler: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Reconciler)
+            .ok_or(TreasuryError::ReconcilerNotSet)?;
+        reconciler.require_auth();
         if amount <= 0 {
             return Err(TreasuryError::InvalidAmount);
         }
@@ -474,7 +613,7 @@ impl ParsecTreasury {
         }
 
         put_persistent(&env, &rec_key, &true);
-        // Permissionless sweep: always apply the conservative DefaultSplit (defense in depth).
+        // Reconciler sweep: always apply the conservative DefaultSplit (defense in depth).
         apply_waterfall_credit(&env, muxed_id, &token, amount, true)?;
         Ok(())
     }
@@ -541,8 +680,7 @@ impl ParsecTreasury {
             return Err(TreasuryError::InvalidAmount);
         }
 
-        // The oracle symbol is bound to the token contract by the guardian, never by the caller:
-        // an agent cannot move USDC while having it priced as XLM (or any other feed).
+        // Fail fast on an unregistered or spoofed symbol before touching the policy.
         let registered_symbol: Symbol = env
             .storage()
             .persistent()
@@ -567,37 +705,10 @@ impl ParsecTreasury {
         if policy.allowlist.is_empty() || !policy.allowlist.contains(&to_addr) {
             return Err(TreasuryError::RecipientNotAllowlisted);
         }
+        check_velocity(&env, &agent, &policy, now)?;
 
-        if let Some(last_tx) = env
-            .storage()
-            .persistent()
-            .get::<DataKey, u64>(&DataKey::AgentLastTx(agent.clone()))
-        {
-            if now.saturating_sub(last_tx) < policy.min_interval_secs {
-                return Err(TreasuryError::VelocityLimitExceeded);
-            }
-        }
-
-        let price_guard: Address = env.storage().instance().get(&DataKey::PriceGuard).unwrap();
-        let usd_e7 = PriceGuardClient::new(&env, &price_guard)
-            .try_convert_to_usd_e7(&Asset::Other(registered_symbol), &amount)
-            .map_err(|_| TreasuryError::OracleCheckFailed)?
-            .map_err(|_| TreasuryError::OracleCheckFailed)?;
-
-        if usd_e7 > policy.per_tx_usd_cap_e7 {
-            return Err(TreasuryError::PerTxCapExceeded);
-        }
-
-        let day_index = now / SECONDS_PER_DAY;
-        let spend_key = DataKey::AgentDailySpend(agent.clone(), day_index);
-        let spent_today: i128 = env.storage().persistent().get(&spend_key).unwrap_or(0);
-        let next_daily = spent_today
-            .checked_add(usd_e7)
-            .ok_or(TreasuryError::ArithmeticOverflow)?;
-        if next_daily > policy.daily_usd_cap_e7 {
-            return Err(TreasuryError::DailyCapExceeded);
-        }
-
+        let usd_e7 = price_spend_usd_e7(&env, &token, &asset_symbol, amount)?;
+        charge_agent_limits(&env, &agent, &policy, usd_e7, now)?;
         let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
         let hot_balance: i128 = env.storage().persistent().get(&hot_key).unwrap_or(0);
         if hot_balance < amount {
@@ -621,9 +732,6 @@ impl ParsecTreasury {
                 .checked_sub(amount)
                 .ok_or(TreasuryError::ArithmeticOverflow)?,
         );
-        put_persistent(&env, &spend_key, &next_daily);
-        put_persistent(&env, &DataKey::AgentLastTx(agent.clone()), &now);
-        bump_persistent_ttl(&env, &DataKey::AgentPolicyKey(agent.clone()));
         bump_persistent_ttl(&env, &DataKey::TokenSymbol(token.clone()));
         bump_instance_ttl(&env);
 
@@ -803,6 +911,11 @@ impl ParsecTreasury {
         env.storage().instance().get(&DataKey::PqNonce).unwrap_or(0)
     }
 
+    /// Address allowed to call `reconcile_direct_muxed_deposit`, if the guardian set one.
+    pub fn get_reconciler(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Reconciler)
+    }
+
     pub fn get_bucket_balances(env: Env, token: Address) -> BucketBalances {
         BucketBalances {
             cold_pq: env
@@ -881,7 +994,7 @@ impl CustomAccountInterface for ParsecTreasury {
         // Delegated CAP-71 path. Scope is checked first: a delegated agent may only authorize
         // `agent_spend` on this vault, so it can never call SAC.transfer / approve from the vault
         // or any pq_* entry point to bypass the AgentPolicy and drain ColdPq or TaxReserve.
-        let recipients = delegated_spend_recipients(&env, &auth_contexts)?;
+        let spends = delegated_spends(&env, &auth_contexts)?;
 
         let locked: bool = env
             .storage()
@@ -919,10 +1032,26 @@ impl CustomAccountInterface for ParsecTreasury {
             if policy.revoked || now > policy.expires_at {
                 return Err(TreasuryError::AgentRevokedOrExpired);
             }
-            for recipient in recipients.iter() {
+            for (recipient, _, _, _) in spends.iter() {
                 if !policy.allowlist.contains(&recipient) {
                     return Err(TreasuryError::RecipientNotAllowlisted);
                 }
+            }
+        }
+
+        // Per-delegate USD limits: every spend is priced once, then charged against each
+        // signing delegate's own per-tx cap, daily cap and velocity (`AgentDailySpend(delegate,
+        // day)`, `AgentLastTx(delegate)`). `agent_spend` separately charges the vault-level
+        // policy (`agent = vault`), so a delegated spend must fit both budgets.
+        for (_, token, amount, asset_symbol) in spends.iter() {
+            let usd_e7 = price_spend_usd_e7(&env, &token, &asset_symbol, amount)?;
+            for delegate in delegates.iter() {
+                let policy: AgentPolicy = env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::AgentPolicyKey(delegate.clone()))
+                    .ok_or(TreasuryError::DelegateNotAuthorized)?;
+                charge_agent_limits(&env, &delegate, &policy, usd_e7, now)?;
             }
         }
 

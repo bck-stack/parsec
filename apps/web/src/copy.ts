@@ -53,13 +53,13 @@ export const COPY: Record<UiMode, ModeCopy> = {
       "Set hard dollar caps, split incoming funds automatically across cold, ops, and agent buckets, and freeze every wallet in 5 seconds if a key leaks.",
     lifecycle: "How Parsec protects your agents' money",
     tabs: {
-      stream: ["1. Fund & Pay", "Auto-split deposits, pay per answer"],
+      stream: ["1. Fund & Pay", "Auto-split deposits, pay per token"],
       redteam: ["2. Limits & Safety", "Risk calculator, caps, blocked attacks"],
       qday: ["3. Emergency Freeze", "Freeze every wallet in one step"],
       muxed: ["4. Withdraw Anytime", "Offline file, no server needed"],
     },
     panels: {
-      stream: "Pay per answer (HTTP 402 stream)",
+      stream: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
       meter: "Live payment meter",
       studio: "Unique Deposit Addresses (No Memos)",
       calculator: "How much could a leaked agent key cost you?",
@@ -91,7 +91,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       muxed: ["4. Sovereign Exit", "W... Studio + 0-CDN Recovery + Parity"],
     },
     panels: {
-      stream: "HTTP 402 per-token voucher stream",
+      stream: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
       meter: "Live off-chain voucher telemetry",
       studio: "CAP-84 W... Sub-Account Studio (derive, QR, decode)",
       calculator: "Fleet Exposure & Rent Savings Calculator (per-tx cap, CAP-85, CAP-87)",

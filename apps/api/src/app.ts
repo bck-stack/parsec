@@ -20,7 +20,9 @@ import {
   generatePqKeypair,
   hexToBytes,
   parseSubAccountAddress,
+  parseVoucherAuthorization,
   signPqAction,
+  verifyVoucherSignature,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import type { LiveTelemetry, ParsecRelay, RedteamAttack, RedteamResult, SimulateSpendResult } from "./relay.js";
@@ -120,6 +122,8 @@ export interface CreateAppOptions {
 export const DEMO_AUTO_RESTORE_MS = 120_000;
 /** Upper bound on client-signed vouchers (one per token) accepted by `POST /api/mpp/stream`. */
 const MAX_STREAM_TOKENS = 120;
+/** Honest label for the built-in token source: a deterministic corpus, not a hosted model. */
+export const INFERENCE_MODE = "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)";
 const STREAM_RATE_STROOPS_PER_TOKEN = 10_000n;
 
 const MAX_SESSION_EVENTS = 200;
@@ -159,6 +163,12 @@ const STREAM_WORDS = [
   "Protocol",
   "30.",
 ];
+
+class GuardianNotConfiguredError extends Error {
+  constructor() {
+    super("PARSEC_GUARDIAN_SEED_HEX is not configured on this API");
+  }
+}
 
 export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
@@ -439,30 +449,37 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   });
 
+  /**
+   * HTTP 402 pay-per-token gate. Without a voucher it answers `402 Payment Required` with a
+   * `WWW-Authenticate: Stellar-MPP ...` challenge. With `Authorization: Stellar-Voucher <payload>`
+   * (JSON or base64 JSON: `channelId`, `cumulativeStroops`, `seq`, `sigHex`) it verifies the
+   * Ed25519 signature against the live channel's `commitment_ed25519_pk` exactly as
+   * `settle_voucher` would, requires a fresh (monotonic) `seq` and amount within the deposit,
+   * then releases as many tokens as the voucher pays for. The tokens come from a deterministic
+   * text corpus, not from a hosted language model.
+   */
   app.post("/api/mpp/inference", async (req, res) => {
-    const authHeader = req.header("authorization") || req.header("x-mpp-voucher");
-    if (!authHeader || !authHeader.toLowerCase().includes("stellar")) {
-      const { channelId: channelContract, treasuryVaults } = opts.config.deployment.contracts;
-      const activeChannelId = opts.config.deployment.activeChannelId || "1";
-      const recipientMuxed =
-        opts.config.deployment.sampleMuxedAddress || treasuryVaults[0] || channelContract;
-      const rateStroopsPerToken = "10000"; // 0.001 XLM per token
-      const estimatedTokens = 40;
-      const estimatedStroops = BigInt(rateStroopsPerToken) * BigInt(estimatedTokens);
-      const xlmPriceUsd = await getMeteringPriceUsd();
-      const estimatedUsd =
-        xlmPriceUsd === null
-          ? null
-          : Number(((Number(estimatedStroops) / 1e7) * xlmPriceUsd).toFixed(6));
+    const { channelId: channelContract, treasuryVaults } = opts.config.deployment.contracts;
+    const activeChannelId = opts.config.deployment.activeChannelId || "1";
+    const recipientMuxed = opts.config.deployment.sampleMuxedAddress || treasuryVaults[0] || channelContract;
+    const rateStroopsPerToken = STREAM_RATE_STROOPS_PER_TOKEN.toString(); // 0.001 XLM per token
+    const xlmPriceUsd = await getMeteringPriceUsd();
 
+    async function challenge(status: 401 | 402, error: string, reason: string, extra: Record<string, unknown> = {}) {
+      const estimatedTokens = 40;
+      const estimatedStroops = STREAM_RATE_STROOPS_PER_TOKEN * BigInt(estimatedTokens);
+      const estimatedUsd =
+        xlmPriceUsd === null ? null : Number(((Number(estimatedStroops) / 1e7) * xlmPriceUsd).toFixed(6));
       res.setHeader(
         "WWW-Authenticate",
-        `Payment method="stellar", intent="session", network="testnet", channel="${channelContract}", channelId="${activeChannelId}", recipient="${recipientMuxed}", rateStroops="${rateStroopsPerToken}"`
+        `Stellar-MPP realm="parsec", method="stellar", intent="session", network="testnet", channel="${channelContract}", channelId="${activeChannelId}", recipient="${recipientMuxed}", rateStroops="${rateStroopsPerToken}", authorization="Stellar-Voucher"`
       );
-      return res.status(402).json({
-        status: 402,
-        error: "Payment Required",
+      return res.status(status).json({
+        status,
+        error,
+        reason,
         protocol: "MPP-Stellar-Channel",
+        mode: INFERENCE_MODE,
         channelContract,
         channelId: activeChannelId,
         recipientMuxed,
@@ -472,22 +489,94 @@ export function createApp(opts: CreateAppOptions): express.Express {
         estimatedStroops: estimatedStroops.toString(),
         xlmPriceUsd,
         estimatedUsd,
+        authorization: "Stellar-Voucher base64(JSON {channelId, cumulativeStroops, seq, sigHex})",
         streamPath: "/api/mpp/stream",
         sessionPath: "/api/mpp/session",
         settlePath: "/api/mpp/settle",
         // POST /api/mpp/stream: the client signs one Ed25519 voucher per token; the server
         // verifies each signature against the channel's on-chain key before releasing the token.
         voucherSigner: "client",
+        ...extra,
       });
     }
 
+    const authHeader = req.header("authorization");
+    const voucherHeader = req.header("x-mpp-voucher");
+    if (!authHeader && !voucherHeader) {
+      return challenge(402, "Payment Required", "missing");
+    }
+    const voucher =
+      parseVoucherAuthorization(authHeader) ??
+      (voucherHeader
+        ? parseVoucherAuthorization(/^\s*Stellar-Voucher\s/i.test(voucherHeader) ? voucherHeader : `Stellar-Voucher ${voucherHeader}`)
+        : null);
+    if (!voucher) {
+      return challenge(402, "Malformed or unsupported authorization: expected Stellar-Voucher", "format");
+    }
+    if (voucher.channelId !== activeChannelId) {
+      return challenge(402, `Voucher is for channel #${voucher.channelId}; the active MPP channel is #${activeChannelId}`, "channel");
+    }
+
+    const cursor = await loadStreamCursor();
+    const verifierPkHex = bytesToHex(voucherVerifierKey(cursor.commitmentPkHex));
+    const valid = verifyVoucherSignature({
+      networkPassphrase: opts.config.networkPassphrase,
+      contractId: streamChannelContract(),
+      ed25519PubkeyHex: verifierPkHex,
+      channelId: voucher.channelId,
+      cumulativeStroops: voucher.cumulativeStroops,
+      seq: voucher.seq,
+      sigHex: voucher.sigHex,
+    });
+    if (!valid) {
+      return challenge(401, "Invalid voucher signature for the channel commitment key", "signature", {
+        commitmentPkHex: verifierPkHex,
+      });
+    }
+
+    const cumulative = BigInt(voucher.cumulativeStroops);
+    const fresh = { startSeq: cursor.startSeq, startStroops: cursor.startStroops.toString() };
+    if (voucher.seq <= cursor.startSeq || cumulative <= cursor.startStroops) {
+      return challenge(402, "Voucher already spent: sign a new voucher with a higher seq and cumulative amount", "stale", fresh);
+    }
+    if (cursor.depositStroops !== null && cumulative > cursor.depositStroops) {
+      return challenge(402, "Voucher exceeds the channel deposit", "deposit", {
+        ...fresh,
+        depositStroops: cursor.depositStroops.toString(),
+      });
+    }
+    const tokensPaid = (cumulative - cursor.startStroops) / STREAM_RATE_STROOPS_PER_TOKEN;
+    if (tokensPaid < 1n) {
+      return challenge(402, `Voucher pays for less than one token (${rateStroopsPerToken} stroops)`, "underpaid", fresh);
+    }
+    if (tokensPaid > BigInt(MAX_STREAM_TOKENS)) {
+      return challenge(402, `Voucher pays for more than ${MAX_STREAM_TOKENS} tokens; sign a smaller amount`, "overpaid", fresh);
+    }
+
+    // Accept: advance the process cursor so the same voucher can never buy tokens twice.
+    streamSeqBase = Math.max(streamSeqBase, voucher.seq);
+    if (cumulative > streamStroopsBase) streamStroopsBase = cumulative;
+    const count = Number(tokensPaid);
+    const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.slice(0, 500) : "";
+    const words = [...STREAM_WORDS, "Prompt:", ...(prompt.trim() || "Explain Parsec Protocol 30").split(/\s+/)];
+    const tokens = Array.from({ length: count }, (_, i) => words[i % words.length]!);
+    const paidStroops = cumulative - cursor.startStroops;
     return res.status(200).json({
       ok: true,
-      prompt: req.body?.prompt ?? "",
-      message: "Voucher accepted",
+      mode: INFERENCE_MODE,
+      source: "deterministic text corpus (no hosted language model)",
+      prompt,
+      tokensPaid: count,
+      tokens,
+      text: tokens.join(" "),
+      paidStroops: paidStroops.toString(),
+      usdCost: xlmPriceUsd === null ? null : ((Number(paidStroops) / 1e7) * xlmPriceUsd).toFixed(6),
+      voucher: { ...voucher, verified: true, verifier: "Ed25519 against the on-chain commitment_ed25519_pk" },
+      commitmentPkHex: verifierPkHex,
+      cursorSource: cursor.cursorSource,
+      settlePath: "/api/mpp/settle",
     });
   });
-
   const streamChannelContract = () =>
     opts.config.deployment.contracts.channelId ||
     "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -501,14 +590,17 @@ export function createApp(opts: CreateAppOptions): express.Express {
     startSeq: number;
     startStroops: bigint;
     commitmentPkHex: string | null;
+    depositStroops: bigint | null;
   }> {
     let cursorSource: "on-chain" | "memory" = "memory";
     let commitmentPkHex: string | null = null;
+    let depositStroops: bigint | null = null;
     try {
       const cursor = await opts.relay.getChannelCursor();
       if (cursor) {
         cursorSource = "on-chain";
         commitmentPkHex = cursor.commitmentPkHex ?? null;
+        depositStroops = /^\d+$/.test(cursor.depositStroops) ? BigInt(cursor.depositStroops) : null;
         const onChainStroops = BigInt(cursor.settledStroops);
         streamSeqBase = Math.max(streamSeqBase, cursor.lastSeq);
         streamStroopsBase =
@@ -517,7 +609,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     } catch {
       // Fall back to the in-memory cursor when RPC is unreachable.
     }
-    return { cursorSource, startSeq: streamSeqBase, startStroops: streamStroopsBase, commitmentPkHex };
+    return { cursorSource, startSeq: streamSeqBase, startStroops: streamStroopsBase, commitmentPkHex, depositStroops };
   }
 
   /** Ed25519 key the client's vouchers must verify against: the on-chain channel commitment. */
@@ -943,11 +1035,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   });
 
-  const QdaySchema = z.object({
+  // Either a caller-supplied guardian signature (self-hosted operators) or `useDemoGuardian`,
+  // which asks this API to sign with its server-held PARSEC_GUARDIAN_SEED_HEX.
+  const QdaySignedSchema = z.object({
     publicKeyHex: z.string().regex(/^[0-9a-fA-F]{3904}$/),
     signatureHex: z.string().regex(/^[0-9a-fA-F]{6618}$/),
     nonce: z.string().regex(/^\d+$/),
   });
+  const QdayDemoSchema = z.object({ useDemoGuardian: z.literal(true) });
 
   function recordQday(
     result: { txHash: string; cpuInstructions: number; fleetVaultsLocked: number },
@@ -986,16 +1081,42 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   }
 
-  // Shared-demo safeguard: a lockdown signed with the public demo guardian seed is restored by
-  // this server after `autoRestoreLockdownMs`, so a later visitor never lands on a frozen fleet.
-  // A lockdown signed with any other guardian key is never touched.
+  // Shared-demo safeguard: a lockdown signed with the server-held guardian key
+  // (PARSEC_GUARDIAN_SEED_HEX) is restored by this server after `autoRestoreLockdownMs`, so a
+  // later visitor never lands on a frozen fleet. A lockdown signed with any other guardian key is
+  // never touched. The server key only ever signs `fleet_lock` and `fleet_rest`.
   const autoRestoreMs = Math.max(0, opts.autoRestoreLockdownMs ?? 0);
-  const demoGuardianSeedHex = opts.config.demoPqSeedHex || "07".repeat(32);
-  let demoGuardianPkHex: string | null = null;
-  const demoGuardianPublicKeyHex = () => {
-    demoGuardianPkHex ??= bytesToHex(generatePqKeypair("ml-dsa-65", hexToBytes(demoGuardianSeedHex)).publicKey);
-    return demoGuardianPkHex;
+  const serverGuardianSeedHex = opts.config.guardianSeedHex ?? null;
+  let serverGuardianKp: ReturnType<typeof generatePqKeypair> | null = null;
+  const serverGuardian = () => {
+    if (!serverGuardianSeedHex) return null;
+    serverGuardianKp ??= generatePqKeypair("ml-dsa-65", hexToBytes(serverGuardianSeedHex));
+    return serverGuardianKp;
   };
+  const serverGuardianPublicKeyHex = () => {
+    const kp = serverGuardian();
+    return kp ? bytesToHex(kp.publicKey) : null;
+  };
+
+  /** Signs `fleet_lock` / `fleet_rest` (and nothing else) with the server-held guardian key. */
+  async function signWithServerGuardian(restore: boolean): Promise<{ publicKeyHex: string; signatureHex: string; nonce: string }> {
+    const kp = serverGuardian();
+    const fleetManagerId = opts.config.deployment.contracts.fleetManagerId;
+    if (!kp) throw new GuardianNotConfiguredError();
+    if (!fleetManagerId) throw new Error("PARSEC_FLEET_MANAGER_ID not configured");
+    const state = await opts.relay.getState();
+    const fleet = state.fleet as { pqNonce?: string } | null | undefined;
+    const nonce = BigInt(fleet?.pqNonce ?? "0");
+    const msg = buildPqActionMessage({
+      networkPassphrase: opts.config.networkPassphrase,
+      contractId: fleetManagerId,
+      actionTag: restore ? "fleet_rest" : "fleet_lock",
+      nonce,
+      payloadHash: new Uint8Array(sha256(Buffer.from(restore ? "FLEET_RESTORE" : "FLEET_LOCKDOWN", "utf8"))),
+    });
+    const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
+    return { publicKeyHex: bytesToHex(kp.publicKey), signatureHex: signed.signatureHex, nonce: nonce.toString() };
+  }
   let autoRestore: { timer: ReturnType<typeof setTimeout>; restoreAt: number } | null = null;
   let lastAutoRestore: { at: string; txHash: string | null; error: string | null } | null = null;
 
@@ -1024,24 +1145,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
         lastAutoRestore = { at: new Date().toISOString(), txHash: null, error: null };
         return;
       }
-      const kp = generatePqKeypair("ml-dsa-65", hexToBytes(demoGuardianSeedHex));
-      const nonce = BigInt(fleet.pqNonce ?? "0");
-      const msg = buildPqActionMessage({
-        networkPassphrase: opts.config.networkPassphrase,
-        contractId: fleetManagerId,
-        actionTag: "fleet_rest",
-        nonce,
-        payloadHash: new Uint8Array(sha256(Buffer.from("FLEET_RESTORE", "utf8"))),
-      });
-      const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
-      const result = await opts.relay
-        .qdayLockdown({
-          publicKeyHex: bytesToHex(kp.publicKey),
-          signatureHex: signed.signatureHex,
-          nonce: nonce.toString(),
-          restore: true,
-        })
-        .finally(invalidateState);
+      const signed = await signWithServerGuardian(true);
+      const result = await opts.relay.qdayLockdown({ ...signed, restore: true }).finally(invalidateState);
       recordQday(result, true, true);
       lastAutoRestore = { at: new Date().toISOString(), txHash: result.txHash, error: null };
     } catch (err) {
@@ -1053,9 +1158,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   }
 
-  /** Returns the ISO restore time when a demo-seed lockdown was scheduled for auto-restore. */
+  /** Returns the ISO restore time when a server-guardian lockdown was scheduled for auto-restore. */
   function maybeScheduleAutoRestore(publicKeyHex: string): string | null {
-    if (autoRestoreMs <= 0 || publicKeyHex.toLowerCase() !== demoGuardianPublicKeyHex()) return null;
+    const serverPk = serverGuardianPublicKeyHex();
+    if (autoRestoreMs <= 0 || !serverPk || publicKeyHex.toLowerCase() !== serverPk) return null;
     cancelAutoRestore();
     const restoreAt = Date.now() + autoRestoreMs;
     const timer = setTimeout(() => void runAutoRestore(), autoRestoreMs);
@@ -1065,44 +1171,81 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return new Date(restoreAt).toISOString();
   }
 
-  app.post("/api/demo/qday-lockdown", rateLimit, async (req, res) => {
-    const parsed = QdaySchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({
-        error: "Expected 1952-byte ML-DSA-65 publicKeyHex, 3309-byte signatureHex, and integer nonce",
-      });
+  /** Resolves the signed guardian payload from the body, or a 400/503 error message. */
+  async function resolveQdayPayload(
+    body: unknown,
+    restore: boolean
+  ): Promise<{ ok: true; payload: { publicKeyHex: string; signatureHex: string; nonce: string }; serverSigned: boolean } | { ok: false; status: number; error: string }> {
+    if (QdayDemoSchema.safeParse(body).success) {
+      if (!serverGuardian()) {
+        return {
+          ok: false,
+          status: 503,
+          error: "useDemoGuardian requires PARSEC_GUARDIAN_SEED_HEX on this API; send a caller-signed publicKeyHex, signatureHex and nonce instead",
+        };
+      }
+      return { ok: true, payload: await signWithServerGuardian(restore), serverSigned: true };
     }
+    const parsed = QdaySignedSchema.safeParse(body);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Expected { useDemoGuardian: true } or a 1952-byte ML-DSA-65 publicKeyHex, 3309-byte signatureHex, and integer nonce",
+      };
+    }
+    return { ok: true, payload: parsed.data, serverSigned: false };
+  }
+
+  async function handleQdayLockdown(req: Request, res: Response) {
     try {
-      const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: false }).finally(invalidateState);
+      const resolved = await resolveQdayPayload(req.body, false);
+      if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+      const result = await opts.relay.qdayLockdown({ ...resolved.payload, restore: false }).finally(invalidateState);
       recordQday(result, false);
-      const autoRestoreAt = maybeScheduleAutoRestore(parsed.data.publicKeyHex);
-      return res.status(200).json({ ...result, autoRestoreAt });
+      const autoRestoreAt = maybeScheduleAutoRestore(resolved.payload.publicKeyHex);
+      return res.status(200).json({ ...result, signedBy: resolved.serverSigned ? "server-guardian" : "caller", autoRestoreAt });
     } catch (err) {
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Q-Day lockdown failed",
       });
     }
-  });
+  }
 
-  app.post("/api/demo/qday-restore", rateLimit, async (req, res) => {
-    const parsed = QdaySchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({
-        error: "Expected 1952-byte ML-DSA-65 publicKeyHex, 3309-byte signatureHex, and integer nonce",
-      });
-    }
+  async function handleQdayRestore(req: Request, res: Response) {
     try {
-      const result = await opts.relay.qdayLockdown({ ...parsed.data, restore: true }).finally(invalidateState);
+      const resolved = await resolveQdayPayload(req.body, true);
+      if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+      const result = await opts.relay.qdayLockdown({ ...resolved.payload, restore: true }).finally(invalidateState);
       cancelAutoRestore();
       recordQday(result, true);
-      return res.status(200).json(result);
+      return res.status(200).json({ ...result, signedBy: resolved.serverSigned ? "server-guardian" : "caller" });
     } catch (err) {
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Q-Day restore failed",
       });
     }
-  });
+  }
 
+  app.post("/api/qday/lockdown", rateLimit, handleQdayLockdown);
+  app.post("/api/qday/restore", rateLimit, handleQdayRestore);
+  // Original paths, kept for existing clients.
+  app.post("/api/demo/qday-lockdown", rateLimit, handleQdayLockdown);
+  app.post("/api/demo/qday-restore", rateLimit, handleQdayRestore);
+
+  /** Whether the API can sign the shared demo lockdown itself (never exposes the key). */
+  app.get("/api/qday/guardian", (_req, res) => {
+    const kp = serverGuardian();
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({
+      serverGuardianConfigured: kp !== null,
+      paramSet: kp ? 65 : null,
+      pkHashHex: kp ? kp.pkHashHex : null,
+      scope: ["activate_fleet_lockdown", "restore_fleet_normal"],
+      neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade"],
+      autoRestoreMs,
+    });
+  });
   app.get("/api/demo/qday-auto-restore", (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json(autoRestoreStatus());

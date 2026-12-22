@@ -33,6 +33,7 @@ pub enum DataKey {
     DelegateSigner(Address),
     ReconciledTx(BytesN<32>),
     TokenSymbol(Address),
+    Reconciler,
 }
 
 #[contracttype]
@@ -268,6 +269,10 @@ impl ParsecLockdownVault {
 
     pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
         env.storage().persistent().get(&DataKey::TokenSymbol(token))
+    }
+
+    pub fn get_reconciler(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Reconciler)
     }
 }
 

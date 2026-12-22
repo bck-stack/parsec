@@ -50,6 +50,8 @@ const XLM_SAC_ID = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const USDC_SAC_ID = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const REFLECTOR_ORACLE_ID = "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63";
 const CLI_ALIAS = process.env.PARSEC_STELLAR_CLI_ALIAS || "parsec-dev";
+/** Fleet upgrade timelock: 14 days (1,209,600 s). */
+const FLEET_UPGRADE_TIMELOCK_SECS = 1_209_600;
 
 /**
  * Runs the `stellar` CLI outside the repository (so the repo-local `.env` is never parsed
@@ -258,11 +260,17 @@ async function main() {
   const server = new rpc.Server(RPC_URL);
   console.log(`Using Testnet account: ${sponsor}`);
 
-  const demoSeedHex = process.env.PARSEC_DEMO_PQ_SEED_HEX || "07".repeat(32);
+  // Guardian seed of the shared demo fleet: never hardcoded or published. A fresh random 32-byte
+  // seed is generated per deployment (unless PARSEC_GUARDIAN_SEED_HEX is supplied) and written
+  // only to the gitignored .env, so the API can sign fleet_lock / fleet_rest server-side.
+  const guardianSeedHex = (process.env.PARSEC_GUARDIAN_SEED_HEX || bytesToHex(new Uint8Array(crypto.randomBytes(32)))).toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(guardianSeedHex)) {
+    throw new Error("PARSEC_GUARDIAN_SEED_HEX must be 64 hex characters (32 bytes)");
+  }
   // The channel signer defaults to the public demo key so browsers and `parsec pay` can sign
   // their own vouchers (the API only verifies them). Override for a private channel key.
   const mppSeedHex = process.env.PARSEC_MPP_ED25519_SEED_HEX || DEMO_MPP_ED25519_SEED_HEX;
-  const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(demoSeedHex));
+  const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(guardianSeedHex));
   const mppEdKp = Keypair.fromRawEd25519Seed(Buffer.from(hexToBytes(mppSeedHex)));
   const mppEdPkBytes = new Uint8Array(StrKey.decodeEd25519PublicKey(mppEdKp.publicKey()));
 
@@ -320,8 +328,9 @@ async function main() {
     wasmHashes.treasury,
     "--lockdown_wasm_hash",
     wasmHashes.lockdown,
+    // 14 days: no fleet upgrade proposed during judging can execute before review ends.
     "--timelock_secs",
-    "3600",
+    String(FLEET_UPGRADE_TIMELOCK_SECS),
   ]);
   console.log("parsec-fleet-manager:", fleetManagerId);
 
@@ -383,6 +392,20 @@ async function main() {
       ]);
       record(null, `pq_register_token (${symbol} SAC -> "${symbol}", vault #${vi + 1})`, txHash);
     }
+  }
+
+  // 4c. Guardian-signed reconciler: only the sponsor (also the API relayer) may call
+  // reconcile_direct_muxed_deposit, so third parties cannot attribute untracked balances.
+  for (const [vi, vaultId] of vaults.entries()) {
+    const nonce = BigInt(await client.readContractView(vaultId, "get_nonce"));
+    const reconcilerScVal = Address.fromString(sponsor).toScVal();
+    const payloadHash = new Uint8Array(sha256(Buffer.from(reconcilerScVal.toXDR())));
+    const { txHash } = await invoke(server, kp, vaultId, "pq_set_reconciler", [
+      reconcilerScVal,
+      nativeToScVal(nonce, { type: "u64" }),
+      signGovernance(pqKp, vaultId, "set_recon", nonce, payloadHash),
+    ]);
+    record(null, `pq_set_reconciler (sponsor, vault #${vi + 1})`, txHash);
   }
 
   // 5. parsec-channel
@@ -591,7 +614,7 @@ async function main() {
     // exact `stellar contract invoke` argument vector the recovery HTML prints.
     const nextNonce = BigInt(await client.readContractView(vaultAlpha, "get_nonce"));
     const offline = recovery.signAction({
-      seedHex: demoSeedHex,
+      seedHex: guardianSeedHex,
       alg: "ml-dsa-65",
       action: "withdraw",
       vaultId: vaultAlpha,
@@ -770,6 +793,10 @@ async function main() {
     deployedAt: new Date().toISOString(),
     sponsorPublicKey: sponsor,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
+    // Public commitment only (SHA-256 of the ML-DSA-65 public key); the live guard check flags
+    // any on-chain guardian that differs from it.
+    guardianPkHashHex: pqKp.pkHashHex,
+    fleetUpgradeTimelockSecs: FLEET_UPGRADE_TIMELOCK_SECS,
     contracts: {
       priceGuardId,
       fleetManagerId,
@@ -811,6 +838,7 @@ async function main() {
     `REFLECTOR_CEX_ORACLE_ID=${REFLECTOR_ORACLE_ID}`,
     `PARSEC_FEE_PAYER_SECRET=${secret}`,
     `PARSEC_MPP_ED25519_SEED_HEX=${mppSeedHex}`,
+    `PARSEC_GUARDIAN_SEED_HEX=${guardianSeedHex}`,
     `PARSEC_API_PORT=8787`,
     `PARSEC_WEB_PORT=5173`,
   ].join("\n");

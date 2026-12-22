@@ -89,7 +89,7 @@ struct ChanFixture<'a> {
     channel_id_addr: Address,
     client: ParsecChannelClient<'a>,
     guard_id: Address,
-    _oracle_id: Address,
+    oracle_id: Address,
     token_id: Address,
     token: TokenClient<'a>,
     _token_admin: StellarAssetClient<'a>,
@@ -145,7 +145,7 @@ fn setup_chan<'a>() -> ChanFixture<'a> {
         channel_id_addr,
         client,
         guard_id,
-        _oracle_id: oracle_id,
+        oracle_id,
         token_id,
         token,
         _token_admin: token_admin,
@@ -259,27 +259,106 @@ fn test_bad_ed25519_signature_rejected() {
 }
 
 #[test]
-fn test_usd_cap_breach_and_stale_oracle_rejected() {
+fn test_usd_cap_enforced_at_open_and_top_up_not_at_settle() {
     let f = setup_chan();
-    // Cap is $1.00 (10_000_000 e7). 5 XLM = 50_000_000 stroops = $1.25 > $1.00
-    let cid = open_default(&f, 100_000_000, 10_000_000);
-    let msg = f.client.prepare_voucher_message(&cid, &50_000_000, &1);
-    let sig = sign_voucher(&f.env, &f.ed_sk, &msg);
+    // Cap is $1.00 (10_000_000 e7). 10 XLM = 100_000_000 stroops = $2.50 > $1.00 at open.
+    let rcpt_w = MuxedAddress::new(f.recipient.clone(), 4021);
     assert_eq!(
-        f.client.try_settle_voucher(&cid, &50_000_000, &1, &sig),
+        f.client.try_open_channel(
+            &f.funder,
+            &rcpt_w,
+            &f.token_id,
+            &f.ed_pk,
+            &f.pq_guardian,
+            &10_000_000,
+            &f.guard_id,
+            &symbol_short!("XLM"),
+            &100_000_000,
+            &10
+        ),
         Err(Ok(ChannelError::UsdCapExceeded))
     );
-
-    // Within cap (2 XLM = $0.50), but oracle goes stale
-    f.env.ledger().set_timestamp(1_001_000);
-    let msg2 = f.client.prepare_voucher_message(&cid, &20_000_000, &1);
-    let sig2 = sign_voucher(&f.env, &f.ed_sk, &msg2);
+    // 4 XLM = $1.00 fits exactly; a top-up of 1 more XLM would make it $1.25.
+    let cid = open_default(&f, 40_000_000, 10_000_000);
     assert_eq!(
-        f.client.try_settle_voucher(&cid, &20_000_000, &1, &sig2),
+        f.client.try_top_up(&cid, &f.funder, &10_000_000),
+        Err(Ok(ChannelError::UsdCapExceeded))
+    );
+    assert_eq!(f.client.get_channel(&cid).unwrap().deposit, 40_000_000);
+
+    // Oracle goes stale: a new channel cannot lock funds.
+    f.env.ledger().set_timestamp(1_001_000);
+    assert_eq!(
+        f.client.try_open_channel(
+            &f.funder,
+            &rcpt_w,
+            &f.token_id,
+            &f.ed_pk,
+            &f.pq_guardian,
+            &100_000_000,
+            &f.guard_id,
+            &symbol_short!("XLM"),
+            &10_000_000,
+            &10
+        ),
         Err(Ok(ChannelError::OracleCheckFailed))
     );
 }
 
+#[test]
+fn test_recipient_can_settle_even_if_oracle_is_stale_or_price_spikes() {
+    let f = setup_chan();
+    // 4 XLM at $0.25 = $1.00, exactly the cap.
+    let cid = open_default(&f, 40_000_000, 10_000_000);
+
+    // XLM jumps 10x ($2.50): the locked 4 XLM is now worth $10, far over the $1 cap.
+    MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &250_000_000_000_000, &999_995);
+    let msg1 = f.client.prepare_voucher_message(&cid, &30_000_000, &1);
+    let sig1 = sign_voucher(&f.env, &f.ed_sk, &msg1);
+    assert_eq!(
+        f.client.settle_voucher(&cid, &30_000_000, &1, &sig1),
+        30_000_000
+    );
+    // The funder cannot add funds above the cap at the new price.
+    assert_eq!(
+        f.client.try_top_up(&cid, &f.funder, &1),
+        Err(Ok(ChannelError::UsdCapExceeded))
+    );
+
+    // Oracle goes stale: settlement still works, locking new funds does not.
+    f.env.ledger().set_timestamp(1_010_000);
+    assert_eq!(
+        f.client.try_top_up(&cid, &f.funder, &1),
+        Err(Ok(ChannelError::OracleCheckFailed))
+    );
+    let rcpt_w = MuxedAddress::new(f.recipient.clone(), 4021);
+    assert_eq!(
+        f.client.try_open_channel(
+            &f.funder,
+            &rcpt_w,
+            &f.token_id,
+            &f.ed_pk,
+            &f.pq_guardian,
+            &10_000_000,
+            &f.guard_id,
+            &symbol_short!("XLM"),
+            &1_000_000,
+            &10
+        ),
+        Err(Ok(ChannelError::OracleCheckFailed))
+    );
+    let msg2 = f.client.prepare_voucher_message(&cid, &40_000_000, &2);
+    let sig2 = sign_voucher(&f.env, &f.ed_sk, &msg2);
+    assert_eq!(
+        f.client.close_with_voucher(&cid, &40_000_000, &2, &sig2),
+        10_000_000
+    );
+    assert_eq!(f.token.balance(&f.recipient), 40_000_000);
+    assert_eq!(
+        f.client.get_channel(&cid).unwrap().status,
+        ChannelStatus::Closed
+    );
+}
 #[test]
 fn test_insufficient_deposit_rejected() {
     let f = setup_chan();
@@ -360,7 +439,7 @@ fn test_start_close_and_refund_after_wait_ledgers() {
     // Early refund rejected
     assert_eq!(
         f.client.try_refund(&cid),
-        Err(Ok(ChannelError::WaitPeriodNotElapsed))
+        Err(Ok(ChannelError::CloseWindowNotElapsed))
     );
 
     // Advance sequence past deadline -> refund succeeds
@@ -370,45 +449,146 @@ fn test_start_close_and_refund_after_wait_ledgers() {
     assert_eq!(f.token.balance(&f.funder), bal_before);
 }
 
+fn guardian_sig(f: &ChanFixture, action: &[u8], nonce: u64, cid: u64) -> PqSignaturePayload {
+    let msg = build_pq_action_message(
+        &f.env,
+        &f.channel_id_addr,
+        &Bytes::from_slice(&f.env, action),
+        nonce,
+        &hash_bytes(&f.env, &Bytes::from_array(&f.env, &cid.to_be_bytes())),
+    );
+    sign_pq_65(&f.env, f.pq_seed, &msg)
+}
+
 #[test]
-fn test_pq_freeze_and_reclaim_blocks_subsequent_valid_ed25519_voucher() {
+fn test_pq_freeze_still_allows_recipient_to_settle_during_wait_window() {
     let f = setup_chan();
     let bal_before = f.token.balance(&f.funder);
     let cid = open_default(&f, 50_000_000, 100_000_000);
 
-    // Settle 10M first
+    // Recipient settles 10M, then delivers more work against voucher #2 (40M).
     let msg1 = f.client.prepare_voucher_message(&cid, &10_000_000, &1);
     let sig1 = sign_voucher(&f.env, &f.ed_sk, &msg1);
     f.client.settle_voucher(&cid, &10_000_000, &1, &sig1);
-
-    // Pre-sign a valid Ed25519 voucher #2 (simulating leaked Ed25519 key!)
     let msg2 = f.client.prepare_voucher_message(&cid, &40_000_000, &2);
     let sig2 = sign_voucher(&f.env, &f.ed_sk, &msg2);
 
-    // Guardian executes ML-DSA-65 pq_freeze_and_reclaim!
-    let freeze_msg = build_pq_action_message(
-        &f.env,
-        &f.channel_id_addr,
-        &Bytes::from_slice(&f.env, b"freeze_chan"),
-        0,
-        &hash_bytes(&f.env, &Bytes::from_array(&f.env, &cid.to_be_bytes())),
-    );
-    let pq_sig = sign_pq_65(&f.env, f.pq_seed, &freeze_msg);
-    let reclaimed = f.client.pq_freeze_and_reclaim(&cid, &0, &pq_sig);
-    assert_eq!(reclaimed, 40_000_000);
-    assert_eq!(f.token.balance(&f.funder), bal_before - 10_000_000);
+    // Guardian freezes with ML-DSA-65: the channel enters the Closing window, no funds move.
+    let deadline = f
+        .client
+        .pq_freeze_channel(&cid, &0, &guardian_sig(&f, b"ch_freeze", 0, cid));
+    assert_eq!(deadline, 110);
+    let state = f.client.get_channel(&cid).unwrap();
+    assert_eq!(state.status, ChannelStatus::Closing);
+    assert_eq!(state.close_deadline_ledger, 110);
+    assert_eq!(f.token.balance(&f.funder), bal_before - 50_000_000);
+
+    // Neither the guardian nor the funder can reclaim early.
     assert_eq!(
-        f.client.get_channel(&cid).unwrap().status,
-        ChannelStatus::Frozen
+        f.client
+            .try_pq_reclaim_after_wait(&cid, &1, &guardian_sig(&f, b"ch_reclaim", 1, cid)),
+        Err(Ok(ChannelError::CloseWindowNotElapsed))
+    );
+    assert_eq!(
+        f.client.try_refund(&cid),
+        Err(Ok(ChannelError::CloseWindowNotElapsed))
+    );
+    // The guardian cannot freeze again to push the deadline.
+    assert_eq!(
+        f.client
+            .try_pq_freeze_channel(&cid, &1, &guardian_sig(&f, b"ch_freeze", 1, cid)),
+        Err(Ok(ChannelError::ChannelNotOpen))
     );
 
-    // Now the valid Ed25519 voucher #2 MUST be rejected!
+    // During the window the recipient still settles the voucher it earned.
+    f.env.ledger().set_sequence_number(109);
     assert_eq!(
-        f.client.try_settle_voucher(&cid, &40_000_000, &2, &sig2),
+        f.client.settle_voucher(&cid, &40_000_000, &2, &sig2),
+        30_000_000
+    );
+    assert_eq!(f.token.balance(&f.recipient), 40_000_000);
+
+    // After wait_ledgers the guardian returns only the unspent remainder to the funder.
+    f.env.ledger().set_sequence_number(110);
+    let reclaimed =
+        f.client
+            .pq_reclaim_after_wait(&cid, &1, &guardian_sig(&f, b"ch_reclaim", 1, cid));
+    assert_eq!(reclaimed, 10_000_000);
+    assert_eq!(f.token.balance(&f.funder), bal_before - 40_000_000);
+    assert_eq!(f.token.balance(&f.recipient), 40_000_000);
+    assert_eq!(
+        f.client.get_channel(&cid).unwrap().status,
+        ChannelStatus::Closed
+    );
+
+    // A later voucher cannot settle on a closed channel.
+    let msg3 = f.client.prepare_voucher_message(&cid, &45_000_000, &3);
+    let sig3 = sign_voucher(&f.env, &f.ed_sk, &msg3);
+    assert_eq!(
+        f.client.try_settle_voucher(&cid, &45_000_000, &3, &sig3),
         Err(Ok(ChannelError::ChannelFrozenOrClosed))
     );
 }
 
+#[test]
+fn test_pq_freeze_then_recipient_closes_with_final_voucher() {
+    let f = setup_chan();
+    let bal_before = f.token.balance(&f.funder);
+    let cid = open_default(&f, 50_000_000, 100_000_000);
+    f.client
+        .pq_freeze_channel(&cid, &0, &guardian_sig(&f, b"ch_freeze", 0, cid));
+    let msg = f.client.prepare_voucher_message(&cid, &20_000_000, &1);
+    let sig = sign_voucher(&f.env, &f.ed_sk, &msg);
+    assert_eq!(
+        f.client.close_with_voucher(&cid, &20_000_000, &1, &sig),
+        20_000_000
+    );
+    assert_eq!(f.token.balance(&f.funder), bal_before - 20_000_000);
+    f.env.ledger().set_sequence_number(200);
+    assert_eq!(
+        f.client.try_refund(&cid),
+        Err(Ok(ChannelError::CloseNotStarted))
+    );
+}
+
+#[test]
+fn test_pq_reclaim_requires_closing_and_guardian_signature() {
+    let f = setup_chan();
+    let cid = open_default(&f, 20_000_000, 100_000_000);
+    assert_eq!(
+        f.client
+            .try_pq_reclaim_after_wait(&cid, &0, &guardian_sig(&f, b"ch_reclaim", 0, cid)),
+        Err(Ok(ChannelError::CloseNotStarted))
+    );
+    f.client
+        .pq_freeze_channel(&cid, &0, &guardian_sig(&f, b"ch_freeze", 0, cid));
+    f.env.ledger().set_sequence_number(110);
+    // A freeze signature cannot be reused as a reclaim signature (action domain separation):
+    // the host ML-DSA verifier traps on the mismatched message.
+    assert!(f
+        .client
+        .try_pq_reclaim_after_wait(&cid, &1, &guardian_sig(&f, b"ch_freeze", 1, cid))
+        .is_err());
+    assert_eq!(
+        f.client.get_channel(&cid).unwrap().status,
+        ChannelStatus::Closing
+    );
+    assert_eq!(
+        f.client
+            .try_pq_reclaim_after_wait(&cid, &0, &guardian_sig(&f, b"ch_reclaim", 0, cid)),
+        Err(Ok(ChannelError::InvalidNonce))
+    );
+    assert_eq!(
+        f.client
+            .pq_reclaim_after_wait(&cid, &1, &guardian_sig(&f, b"ch_reclaim", 1, cid)),
+        20_000_000
+    );
+    assert_eq!(
+        f.client
+            .try_pq_reclaim_after_wait(&cid, &2, &guardian_sig(&f, b"ch_reclaim", 2, cid)),
+        Err(Ok(ChannelError::ChannelFrozenOrClosed))
+    );
+}
 #[test]
 fn test_invalid_open_channel_params_and_missing_channel() {
     let f = setup_chan();
@@ -498,27 +678,26 @@ fn test_pq_freeze_invalid_nonce_bad_sig_and_double_freeze_rejected() {
     let freeze_msg = build_pq_action_message(
         &f.env,
         &f.channel_id_addr,
-        &Bytes::from_slice(&f.env, b"freeze_chan"),
+        &Bytes::from_slice(&f.env, b"ch_freeze"),
         0,
         &hash_bytes(&f.env, &Bytes::from_array(&f.env, &cid.to_be_bytes())),
     );
     let bad_sig = sign_pq_65(&f.env, [0x99; 32], &freeze_msg);
     assert_eq!(
-        f.client.try_pq_freeze_and_reclaim(&cid, &1, &bad_sig),
+        f.client.try_pq_freeze_channel(&cid, &1, &bad_sig),
         Err(Ok(ChannelError::InvalidNonce))
     );
     assert_eq!(
-        f.client.try_pq_freeze_and_reclaim(&cid, &0, &bad_sig),
+        f.client.try_pq_freeze_channel(&cid, &0, &bad_sig),
         Err(Ok(ChannelError::PqAuthFailed))
     );
     let good_sig = sign_pq_65(&f.env, f.pq_seed, &freeze_msg);
-    f.client.pq_freeze_and_reclaim(&cid, &0, &good_sig);
+    f.client.pq_freeze_channel(&cid, &0, &good_sig);
     assert_eq!(
-        f.client.try_pq_freeze_and_reclaim(&cid, &1, &good_sig),
-        Err(Ok(ChannelError::ChannelFrozenOrClosed))
+        f.client.try_pq_freeze_channel(&cid, &1, &good_sig),
+        Err(Ok(ChannelError::ChannelNotOpen))
     );
 }
-
 #[test]
 fn test_close_with_voucher_on_closed_channel_rejected() {
     let f = setup_chan();
@@ -581,7 +760,7 @@ fn test_pq_freeze_missing_channel_rejected() {
     let msg = Bytes::from_slice(&f.env, b"x");
     let sig = sign_pq_65(&f.env, f.pq_seed, &msg);
     assert_eq!(
-        f.client.try_pq_freeze_and_reclaim(&999, &0, &sig),
+        f.client.try_pq_freeze_channel(&999, &0, &sig),
         Err(Ok(ChannelError::ChannelNotFound))
     );
 }
@@ -655,15 +834,11 @@ fn test_pq_freeze_zero_remainder_when_fully_settled() {
     let sig1 = sign_voucher(&f.env, &f.ed_sk, &msg1);
     f.client.settle_voucher(&cid, &10_000_000, &1, &sig1);
 
-    let freeze_msg = build_pq_action_message(
-        &f.env,
-        &f.channel_id_addr,
-        &Bytes::from_slice(&f.env, b"freeze_chan"),
-        0,
-        &hash_bytes(&f.env, &Bytes::from_array(&f.env, &cid.to_be_bytes())),
-    );
+    f.client
+        .pq_freeze_channel(&cid, &0, &guardian_sig(&f, b"ch_freeze", 0, cid));
+    f.env.ledger().set_sequence_number(110);
     let reclaimed =
         f.client
-            .pq_freeze_and_reclaim(&cid, &0, &sign_pq_65(&f.env, f.pq_seed, &freeze_msg));
+            .pq_reclaim_after_wait(&cid, &1, &guardian_sig(&f, b"ch_reclaim", 1, cid));
     assert_eq!(reclaimed, 0);
 }

@@ -2,7 +2,9 @@
 
 ![Parsec CI](https://github.com/bck-stack/parsec/actions/workflows/ci.yml/badge.svg)
 
-Post-quantum autonomous treasury, CAP-84 `W...` omnibus sub-account clearinghouse, and policy-bound per-token `MPP` streaming rail built natively on Stellar Protocol 30 ("Bell").
+**On-chain USD spending guardrails and a 1-ledger post-quantum kill switch for AI agent treasuries on Stellar Protocol 30.**
+
+Parsec is a post-quantum treasury with CAP-84 `W...` sub-accounts and a policy-bound, pay-per-token `MPP` payment channel, built natively on Stellar Protocol 30 ("Bell").
 
 ## Live Links
 
@@ -16,6 +18,56 @@ Post-quantum autonomous treasury, CAP-84 `W...` omnibus sub-account clearinghous
 
 Everything runs against live Stellar Testnet contracts (unaudited, Testnet only). The served discovery documents use the live `https://` origin; local examples below use `http://127.0.0.1:8787`.
 
+## Who Uses Parsec & When
+
+- **Teams running autonomous trading, ops or support agents with a Stellar treasury.** Each agent key gets its own on-chain per-transaction and daily USD cap (priced by Reflector SEP-40), a recipient allowlist and a cooldown. A leaked agent key can lose at most one capped payment, not the treasury.
+- **DAOs and fintechs with multi-vault custody.** One guardian key (ML-DSA-65, stored as a 36-byte commitment) freezes every vault in the fleet in one ledger through CAP-85 `ExternalRef`, and normal upgrades wait behind a 14-day timelock with an explicit on-chain event.
+- **API sellers that charge AI agents per token or per call.** A buyer locks a USD-capped deposit in `parsec-channel`, signs one Ed25519 voucher per token off-chain, and the seller settles the last voucher in a single transaction into a `W...` sub-account that splits revenue 70/20/10 (cold, tax reserve, agent hot).
+
+Use it when an agent can move money without a human in the loop, or when a key compromise (classical or quantum) must be contained in seconds.
+
+## 5-Step Judging Quick Start (2 minutes, 0 setup)
+
+1. Open https://parsec-treasury.onrender.com, Tab 1, press `Stream 40 Tokens`, then `Settle On-Chain`: your browser signs the vouchers, the API verifies each one, and `settle_voucher` + `reconcile_direct_muxed_deposit` land on Testnet with explorer links.
+2. Hit the HTTP 402 gate. Without a voucher it answers `402` with a `WWW-Authenticate: Stellar-MPP` challenge; a forged voucher gets `401`:
+   ```bash
+   curl -s -i -X POST https://parsec-treasury.onrender.com/api/mpp/inference
+   curl -s -X POST https://parsec-treasury.onrender.com/api/mpp/inference -H 'Authorization: Stellar-Voucher {"channelId":"1","cumulativeStroops":"10000","seq":999999,"sigHex":"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}'
+   ```
+3. Watch the on-chain cap block a spend (live Soroban simulation, nothing submitted): 2 XLM is allowed, 20 XLM fails with `#13 PerTxCapExceeded`.
+   ```bash
+   curl -s -X POST https://parsec-treasury.onrender.com/api/demo/simulate-spend -H 'content-type: application/json' -d '{"amountXlm":20}'
+   ```
+4. Tab 3: `Lock All 3 Vaults (1 Ledger)`, then `Restore Normal Fleet` (the API signs only these two actions with its server-held Testnet guardian key and auto-restores after 120 s). `Test Browser ML-DSA-65 Signing (Local Ephemeral Key)` shows the 3,309-byte signature and the sign latency in your browser. The same lockdown by API:
+   ```bash
+   curl -s -X POST https://parsec-treasury.onrender.com/api/qday/lockdown -H 'content-type: application/json' -d '{"useDemoGuardian":true}'
+   curl -s -X POST https://parsec-treasury.onrender.com/api/qday/restore -H 'content-type: application/json' -d '{"useDemoGuardian":true}'
+   ```
+5. Check the live heartbeat and its SHA-256: https://parsec-treasury.onrender.com/?view=stats, or
+   ```bash
+   curl -s https://parsec-treasury.onrender.com/api/stats
+   curl -s -X POST https://parsec-treasury.onrender.com/api/stats/check
+   ```
+   With a clone, `pnpm install && pnpm build && pnpm verify:judge` runs the full read-only scorecard.
+
+## What Is Live On-Chain vs What Is Simulated
+
+| Piece | Status |
+|---|---|
+| 5 Soroban contracts (`parsec-price-guard`, `parsec-treasury` x3 vaults, `parsec-fleet-manager`, `parsec-channel`, `parsec-lockdown-wasm` standby image) | Live on Stellar Testnet |
+| Reflector SEP-40 `XLM/USD` and `USDC/USD` through `parsec-price-guard` (median, staleness, divergence) | Live reads on Testnet |
+| CAP-87 ML-DSA-44/65/87 guardian verification (`env.crypto().ml_dsa_*_verify`) | Live on Testnet |
+| CAP-85 `ExternalRef` 1-ledger fleet lockdown and restore | Live on Testnet |
+| CAP-71 `delegate_auth` `agent_spend` with per-delegate USD limits | Live on Testnet (Proof #12) |
+| CAP-84 `W...` muxed deposits and the 70/20/10 waterfall | Live on Testnet |
+| MPP vouchers: client-side Ed25519 signing, server-side verification, on-chain `settle_voucher` | Live; settlement is a real Testnet transaction |
+| Text returned by the MPP token stream and `/api/mpp/inference` | Simulated: a deterministic text corpus, not a hosted language model ("Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)") |
+| Shared demo lockdown / restore | Signed by a server-held Testnet guardian key (`PARSEC_GUARDIAN_SEED_HEX`) that only signs `fleet_lock` / `fleet_rest`, so the public demo cannot be hijacked; auto-restored after 120 s |
+| `Test Browser ML-DSA-65 Signing` button | Runs only in your browser with a throwaway key; nothing is sent |
+| Red-team presets, spend simulator, Telegram `/check`, heartbeat | Live Soroban simulations; nothing is submitted (0 XLM) |
+| Transaction envelope | Classical Ed25519 Testnet fee payer (Stellar Stage 1); post-quantum checks run inside Soroban |
+| Audit status | Unaudited hackathon code, Testnet only |
+
 ## Problem and Solution
 
 AI agents and automated treasuries on public blockchains face four compounding gaps:
@@ -27,7 +79,7 @@ AI agents and automated treasuries on public blockchains face four compounding g
 **Parsec** closes all four gaps in one unified Protocol 30 system:
 - **CAP-87 (`ML-DSA-44/65/87`) Rent-Optimized Custody:** Stores 36-byte `PqKeyCommitment` (`param_set` + `sha256(public_key)`) instead of raw 1,952-byte keys, verifying FIPS 204 signatures via `env.crypto().ml_dsa_*_verify()` under context `b"parsec/v1"`.
 - **CAP-84 (`W...`) Omnibus Sub-Accounts:** One `parsec-treasury` contract serves unlimited `W...` sub-accounts and partitions every deposit into `ColdPq` (70%), time-locked `TaxReserve` (20%), and `AgentHot` (10%).
-- **CAP-71 (`delegate_auth`) + SEP-40 Price Guard + `MPP` Streaming:** Streams off-chain Ed25519 vouchers at 0 gas per token, while on-chain settlement and direct agent spends enforce medianized SEP-40 USD caps, allowlists, and velocity limits.
+- **CAP-71 (`delegate_auth`) + SEP-40 Price Guard + `MPP` Streaming:** Streams off-chain Ed25519 vouchers at 0 gas per token. The channel USD cap is enforced when the funder locks funds (`open_channel`, `top_up`); settlement only checks the voucher, so a recipient can always settle work already signed for. Agent spends enforce medianized SEP-40 USD caps, allowlists and velocity limits per agent and per CAP-71 delegate.
 - **CAP-85 (`ExternalRef`) Atomic Fleet Lockdown + Offline Recovery:** Requires ML-DSA authorization + timelock + explicit events for normal upgrades, enables a 1-block O(1) fleet freeze to `parsec-lockdown-wasm`, and ships a zero-CDN `recovery/parsec-recovery.html` offline signer.
 
 ```mermaid
@@ -35,7 +87,7 @@ flowchart LR
     Client["CLI / MCP / Browser"] -->|"HTTP 402 + Ed25519 Vouchers"| API["MPP Streaming API"]
     API -->|"settle_voucher"| Channel["parsec-channel"]
     Channel -->|"W... Muxed Transfer"| Treasury["parsec-treasury (70/20/10)"]
-    Channel -->|"USD Cap Check"| Guard["parsec-price-guard (SEP-40)"]
+    Channel -->|"USD cap at open / top_up"| Guard["parsec-price-guard (SEP-40)"]
     Treasury -->|"CAP-71 delegate_auth"| Agent["Bounded Agent"]
     Guardian["ML-DSA-65 Guardian"] -->|"CAP-87 + CAP-85"| Fleet["parsec-fleet-manager"]
     Fleet -->|"ExternalRef"| Treasury
@@ -49,40 +101,40 @@ Deployed and verified live on Stellar Testnet (`Test SDF Network ; September 201
 ### Deployed Contracts & WASM Hashes
 | Component | Contract ID / Sample Address | Optimized WASM Hash |
 |---|---|---|
-| `parsec-price-guard` (live Reflector SEP-40) | [`CDSCEJ35VZ67GG76VLXMTFOJ5RFKD6JVMCHRXSUULFD7KR46AH6ITNUN`](https://stellar.expert/explorer/testnet/contract/CDSCEJ35VZ67GG76VLXMTFOJ5RFKD6JVMCHRXSUULFD7KR46AH6ITNUN) | `e742b6060c2b85b1e8c7acc6eeaf622ceb0a3f88cfeb59b89cade1539ed12f3f` |
-| `parsec-fleet-manager` | [`CBFCXW5QHRWMHXOIYFTNN5544IRSCVPO7KVL6VEFNZ3INLGERMTXIWBJ`](https://stellar.expert/explorer/testnet/contract/CBFCXW5QHRWMHXOIYFTNN5544IRSCVPO7KVL6VEFNZ3INLGERMTXIWBJ) | `e65103f17a67826fa1a967348afd1ec176e80d336c354083b91b65e5a3e9f3e1` |
-| `parsec-channel` | [`CAQOTEWPWFM7A2WZDZ6BCJWHJHQKUGCXQNQI2ICMK5BJB7MEA72I3LF3`](https://stellar.expert/explorer/testnet/contract/CAQOTEWPWFM7A2WZDZ6BCJWHJHQKUGCXQNQI2ICMK5BJB7MEA72I3LF3) | `cb88bb020ab170334e801a1a81219b8fa476192cbba7d9b394fbfe92297f7ca5` |
-| `Vault Alpha` (`parsec-treasury`) | [`CDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPPQNJ`](https://stellar.expert/explorer/testnet/contract/CDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPPQNJ) | `5c4cd61b03c3c5aeb26afe72073591998fb91f8c8ae321dee5318b5877bc8189` |
-| `Vault Beta` (`parsec-treasury`) | [`CA6YHT47BPZI6D7D4HXOE2LD4TTTUH34QBBDO3Q4B4JHR5DUEOF22QXO`](https://stellar.expert/explorer/testnet/contract/CA6YHT47BPZI6D7D4HXOE2LD4TTTUH34QBBDO3Q4B4JHR5DUEOF22QXO) | `5c4cd61b03c3c5aeb26afe72073591998fb91f8c8ae321dee5318b5877bc8189` |
-| `Vault Gamma` (`parsec-treasury`) | [`CAKPSITC4HFKA2TOO2ANLRP6YOFT37I6YLNCBCL2Z5LQOD37ZLFLBBM6`](https://stellar.expert/explorer/testnet/contract/CAKPSITC4HFKA2TOO2ANLRP6YOFT37I6YLNCBCL2Z5LQOD37ZLFLBBM6) | `5c4cd61b03c3c5aeb26afe72073591998fb91f8c8ae321dee5318b5877bc8189` |
-| `parsec-lockdown-wasm` | Standby CAP-85 emergency image | `2f0432d1dc9eae1681dea49f768050be48143d44da05a7d1a23b17869de129fb` |
-| Sample `W...` sub-account (`#4021`) | `WDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPOAAAAAAAAAAPWV5WG` | - |
+| `parsec-price-guard` (live Reflector SEP-40) | [`CBGV4UVXFEL7RT2YPRSBHHPLYBMRJ7VFBJHGKXLB4VOW52DMD6NTIPXT`](https://stellar.expert/explorer/testnet/contract/CBGV4UVXFEL7RT2YPRSBHHPLYBMRJ7VFBJHGKXLB4VOW52DMD6NTIPXT) | `e742b6060c2b85b1e8c7acc6eeaf622ceb0a3f88cfeb59b89cade1539ed12f3f` |
+| `parsec-fleet-manager` | [`CA5MKVWIOYIS6MPVMMBNE4K5O3J7DBCUGRRWUFV2UHXMUPAQTDPISJR3`](https://stellar.expert/explorer/testnet/contract/CA5MKVWIOYIS6MPVMMBNE4K5O3J7DBCUGRRWUFV2UHXMUPAQTDPISJR3) | `e65103f17a67826fa1a967348afd1ec176e80d336c354083b91b65e5a3e9f3e1` |
+| `parsec-channel` | [`CDJP3QLKAXL2XVHICRSFRZBHDC77T3VLK4S3E7T4JI67HJFR3RZHLDGT`](https://stellar.expert/explorer/testnet/contract/CDJP3QLKAXL2XVHICRSFRZBHDC77T3VLK4S3E7T4JI67HJFR3RZHLDGT) | `fdb508d4e3d805fe683af1027ce5ce49360c5cd73dcd87434101fdd3da9a60a2` |
+| `Vault Alpha` (`parsec-treasury`) | [`CCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BDORO`](https://stellar.expert/explorer/testnet/contract/CCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BDORO) | `0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca` |
+| `Vault Beta` (`parsec-treasury`) | [`CCBAMNWPCCJASWHMNVHUEXL3EJTHPSKBIRZRTYLKPK5PZPBPTQCOR3NC`](https://stellar.expert/explorer/testnet/contract/CCBAMNWPCCJASWHMNVHUEXL3EJTHPSKBIRZRTYLKPK5PZPBPTQCOR3NC) | `0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca` |
+| `Vault Gamma` (`parsec-treasury`) | [`CC4XWP6F5G57J6PWTEUUZMCQ7GN55HU37I6BROZZ5ZB26CAMI27EGRF3`](https://stellar.expert/explorer/testnet/contract/CC4XWP6F5G57J6PWTEUUZMCQ7GN55HU37I6BROZZ5ZB26CAMI27EGRF3) | `0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca` |
+| `parsec-lockdown-wasm` | Standby CAP-85 emergency image | `611cb77af85a1b0cb3b433b7ca526b93993345ae77f64fccf195e822f65e4b8c` |
+| Sample `W...` sub-account (`#4021`) | `WCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BCAAAAAAAAAAPWWWJM` | - |
 
 ### Verified Testnet Proof Transactions
 | Proof Flow | Verified Transaction |
 |---|---|
-| `deposit_muxed` (`W... #4021`, 2 XLM -> 70/20/10 split) | [`047d6815...f6c4ccd`](https://stellar.expert/explorer/testnet/tx/047d6815ffff344f7fa5861b4842cdec2a5bf64136a6bd9bcc80659a5f6c4ccd) |
-| `pq_set_agent_policy` (ML-DSA-65 signed; $1.00/tx, $5.00/day, allowlist = sponsor) | [`da9c5be3...00eeecd`](https://stellar.expert/explorer/testnet/tx/da9c5be3728606a7e6db4f78891755d7b0179094a00fc9f6fec70cf9200eeecd) |
-| `agent_spend` (0.01 XLM, SEP-40 bounded, CAP-71 policy) | [`ba3971db...d3dcf87`](https://stellar.expert/explorer/testnet/tx/ba3971dbaf08ac09a19c4bd76ae65c615bf3c9316499363ea48ebe1d6d3dcf87) |
-| Proof #12: live CAP-71 `delegate_auth` `agent_spend` (Vault Alpha -> agent key, 0.01 XLM, `5,449,773` CPU insns) | [`632103b9...810db550`](https://stellar.expert/explorer/testnet/tx/632103b92582179b1f676837b9816952def5e851874ef6858d15366d810db550) |
-| `open_channel` (`#1`, XLM SAC, SEP-40 USD cap) | [`d38c0f1e...5c192e5`](https://stellar.expert/explorer/testnet/tx/d38c0f1e041f2cd044a9d83b07adf613d564a3e824065dd0bc808b9335c192e5) |
-| `settle_voucher` (10-token off-chain stream -> 1 on-chain tx) | [`326e1c1c...46aa298`](https://stellar.expert/explorer/testnet/tx/326e1c1c66590e7c89463ac63ea19afc19dc47706430c481da11f683446aa298) |
-| `reconcile_direct_muxed_deposit` (settled delta -> DefaultSplit 70/20/10) | [`0ce1e083...3433c8f`](https://stellar.expert/explorer/testnet/tx/0ce1e083b96126c3dbd0745cf451c53f7d87eaf7224a4262b4d74d4113433c8f) |
-| `pq_withdraw` (ML-DSA-65, 0.1 XLM from `ColdPq`, `@parsec/sdk` signer) | [`59240882...4a846b5`](https://stellar.expert/explorer/testnet/tx/592408822e0e6508d614ea7265387c1e24ed12369fe0469a6959b8e324a846b5) |
-| `pq_withdraw` (signed by the `parsec-recovery.html` code path, submitted with its exact `stellar contract invoke` command) | [`6fc84aae...ae34c7a7`](https://stellar.expert/explorer/testnet/tx/6fc84aaee9e6435ce638eedf7870a78658e3e512e4e2ae34c1df4d48ae34c7a7) |
-| `CustomAccount::__check_auth` (CAP-87 ML-DSA-65 enforcing auth on CAP-85 `Vault Alpha`, `4,013,461` CPU insns, `41 ms` sign) | [`fb22c9c8...46d85e24`](https://stellar.expert/explorer/testnet/tx/fb22c9c881762066bad6b88d75fd1eeb4a12ab658233acd73d69d09946d85e24) |
-| `activate_fleet_lockdown` (ML-DSA-65, 3 vaults frozen in 1 ledger) | [`66841b5a...7d3066725`](https://stellar.expert/explorer/testnet/tx/66841b5a19af46dc540c9ebbfb61d028584dd8385a6e2536934319a7d3066725) |
-| `restore_fleet_normal` (ML-DSA-65, 3 vaults restored) | [`6165e732...eb8a32`](https://stellar.expert/explorer/testnet/tx/6165e732036945e1649cc2065e0012f9c89b07a431d8aaca70a7872275eb8a32) |
+| `deposit_muxed` (`W... #4021`, 30 XLM -> 70/20/10 split) | [`e5e1e8bc...3bcce17a`](https://stellar.expert/explorer/testnet/tx/e5e1e8bc07f538ec3f339da54670e1bb9213bed199e75a3585d7a64e3bcce17a) |
+| `pq_set_agent_policy` (ML-DSA-65 signed; $1.00/tx, $5.00/day, allowlist = sponsor) | [`a606d0cb...63972b3`](https://stellar.expert/explorer/testnet/tx/a606d0cb5974519ae73ec42e6ffbf6c574793df3c8c0e228fd576e56c63972b3) |
+| `agent_spend` (0.01 XLM, SEP-40 bounded, CAP-71 policy) | [`4920b06f...364a642`](https://stellar.expert/explorer/testnet/tx/4920b06ffd99d5e175bb166a2b014ed938d967c01121c8bf8180e2412364a642) |
+| Proof #12: live CAP-71 `delegate_auth` `agent_spend` (Vault Alpha -> agent key, 0.01 XLM, `7,766,436` CPU insns) | [`6a648268...91bd3dd`](https://stellar.expert/explorer/testnet/tx/6a648268ffe1bb60556d1020283f16d8ec74417968c6717d87660828e91bd3dd) |
+| `open_channel` (`#1`, XLM SAC, SEP-40 USD cap) | [`590b647b...ea7a11e`](https://stellar.expert/explorer/testnet/tx/590b647bce0cc54a95b3a8bad5330298f6c4513c896d72ac39bdfc483ea7a11e) |
+| `settle_voucher` (10-token off-chain stream -> 1 on-chain tx) | [`cc8aba6f...73ce47f`](https://stellar.expert/explorer/testnet/tx/cc8aba6fa595fd2e303dd4d753cce6ae5d7587c8aaf587666ae545b4973ce47f) |
+| `reconcile_direct_muxed_deposit` (reconciler-authorized delta -> DefaultSplit 70/20/10) | [`49d54332...a15b711`](https://stellar.expert/explorer/testnet/tx/49d543326949ae29bb854c75624c58f9b76f66a839e77114537116e3fa15b711) |
+| `pq_withdraw` (ML-DSA-65, 0.1 XLM from `ColdPq`, `@parsec/sdk` signer) | [`0864254a...bf2bba7`](https://stellar.expert/explorer/testnet/tx/0864254abf7abe855169014af1fd82eae92c1e3f4c690bf71fd0bff9fbf2bba7) |
+| `pq_withdraw` (signed by the `parsec-recovery.html` code path, submitted with its exact `stellar contract invoke` command) | [`13f6efa5...a0d7974a`](https://stellar.expert/explorer/testnet/tx/13f6efa5bc7c7c821d0da043967da7cbb706a13a84bf718ae471dbd9a0d7974a) |
+| `CustomAccount::__check_auth` (CAP-87 ML-DSA-65 enforcing auth on CAP-85 `Vault Alpha`, `4,031,622` CPU insns, `38 ms` sign) | [`6f7f1e8e...fb0ceaf0`](https://stellar.expert/explorer/testnet/tx/6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0) |
+| `activate_fleet_lockdown` (ML-DSA-65, 3 vaults frozen in 1 ledger) | [`70819486...5703c22b`](https://stellar.expert/explorer/testnet/tx/7081948607c5e40933d8a431790fd28882b544d063480011ebe85df25703c22b) |
+| `restore_fleet_normal` (ML-DSA-65, 3 vaults restored) | [`12067be3...15e3909`](https://stellar.expert/explorer/testnet/tx/12067be3f8a370b8183a8a7d2f94eea63fc65115aaab70c42314b634515e3909) |
 
 ### Verified Live Measurements
-- **ML-DSA-65 enforcing CPU (`activate_fleet_lockdown` & `__check_auth`):** `3,958,739` instructions for `activate_fleet_lockdown` and `4,013,461` instructions for `CustomAccount::__check_auth` on `Vault Alpha` (about 4.0% of the 100M per-transaction budget, about 4.8x to 4.9x a ~820k Ed25519 baseline; `41 ms` client signing).
-- **Protocol 30 preview finding (`CAP-85 ExternalRef` + `CustomAccount`):** Recording-mode RPC simulation on a `CAP-85 ExternalRef` custom account currently triggers `HostError: Error(Context, InternalError)` (`host.0.storage.try_borrow_mut failed`) during auth recording. Constructing the `SorobanAuthorizationEntry` explicitly and signing in enforcing mode via `authorizeEntry` (`scripts/prove-custom-account-auth.mjs`) executes `ParsecTreasury::__check_auth` cleanly on-chain (`fb22c9c8...`).
+- **ML-DSA-65 enforcing CPU (`activate_fleet_lockdown` & `__check_auth`):** `3,958,780` instructions for `activate_fleet_lockdown` and `4,031,622` instructions for `CustomAccount::__check_auth` on `Vault Alpha` (about 4.0% of the 100M per-transaction budget, about 4.8x to 4.9x a ~820k Ed25519 baseline; `38 ms` client signing).
+- **Protocol 30 preview finding (`CAP-85 ExternalRef` + `CustomAccount`):** Recording-mode RPC simulation on a `CAP-85 ExternalRef` custom account currently triggers `HostError: Error(Context, InternalError)` (`host.0.storage.try_borrow_mut failed`) during auth recording. Constructing the `SorobanAuthorizationEntry` explicitly and signing in enforcing mode via `authorizeEntry` (`scripts/prove-custom-account-auth.mjs`) executes `ParsecTreasury::__check_auth` cleanly on-chain (`6f7f1e8e...`).
 - **During lockdown:** Vault Alpha `is_lockdown_image() == true`, and `agent_spend` fails with `ContractError #100 (LockdownError::FleetEmergencyLockdown)`.
-- **Red-team simulations against Vault Alpha and the price guard:** 10,000 XLM spend -> `#13 TreasuryError::PerTxCapExceeded`; unlisted recipient -> `#10 TreasuryError::RecipientNotAllowlisted`; unknown feed -> `#4 GuardError::InsufficientQuorum`.
+- **Red-team simulations against Vault Alpha and the price guard:** 10,000 XLM spend -> `#13 TreasuryError::PerTxCapExceeded`; unlisted recipient -> `#10 TreasuryError::RecipientNotAllowlisted`; unknown feed -> `#4 GuardError::InsufficientQuorum`; token-symbol spoof -> `#21 TreasuryError::InvalidAssetSymbol`.
 - **Custom spend simulator (`POST /api/demo/simulate-spend`):** live Soroban simulation of `Vault Alpha.agent_spend` for any amount. `2 XLM` is allowed and returns the on-chain `usd_e7`; `20 XLM` is blocked with `#13 TreasuryError::PerTxCapExceeded`. Nothing is submitted.
 - **Dual-asset price guard:** `/api/state` reads Reflector `XLM/USD` and `USDC/USD` through `parsec-price-guard`; `usdcPriceGuard.depegHealthy` is `true` while USDC stays within $0.02 of $1.00.
-- **Live Protocol 30 auth re-verification (`POST /api/demo/verify-p30-auth`):** confirms tx `fb22c9c8...` is `SUCCESS`, checks that Vault Alpha's guardian commitment is ML-DSA-65, reproduces the recording-mode `try_borrow_mut` failure, and runs the enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation (live: `4,013,461` CPU instructions, about 1 s, 0 XLM spent, nothing submitted). The Proof Ledger card has a `Verify Live Proof on Testnet` button for it.
-- **TTL guard (`pnpm extend:ttl`):** all 6 contract instances, all 5 WASM code entries, and the 10 live persistent data entries (Vault Alpha buckets, `SubAccountTotal #4021`, agent policy, delegate and cooldown entries, channel `#1` state, fleet vault registry) are kept at 535,000+ ledgers (about 31 days). Testnet rent for WASM code is high (about 0.02 to 0.04 XLM per ledger per WASM), and a transaction fee is a `uint32` (at most about 429 XLM), so `scripts/extend-ttl.mjs` pays it in fee-capped `ExtendFootprintTTL` slices and funds itself through Friendbot account merges. Extending the instances and code took 157 transactions and about 49,500 Testnet XLM; extending the 10 persistent data entries took 10 transactions (about 312 XLM) and left the `parsec-dev` sponsor with more than 5,000 XLM (9,921 XLM after the run). Candidate data keys that were never written (for example the empty Beta and Gamma buckets) are reported and skipped. See [`DIFFICULTIES.md`](DIFFICULTIES.md) for the rent math.
+- **Live Protocol 30 auth re-verification (`POST /api/demo/verify-p30-auth`):** confirms tx `6f7f1e8e...` is `SUCCESS`, checks that Vault Alpha's guardian commitment is ML-DSA-65, reproduces the recording-mode `try_borrow_mut` failure, and runs the enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation (live: `4,031,622` CPU instructions, about 1 s, 0 XLM spent, nothing submitted). The Proof Ledger card has a `Verify Live Proof on Testnet` button for it.
+- **TTL guard (`pnpm extend:ttl`):** all 6 contract instances, all 5 WASM code entries, and the 20 live persistent data entries (Vault Alpha buckets, `SubAccountTotal #4021`, agent policy, delegate and cooldown entries, token symbol bindings across all 3 vaults, channel `#1` state, `FleetVaultAt` entries) are kept at 535,000+ ledgers (about 31 days). Testnet rent for WASM code is high (about 0.02 to 0.04 XLM per ledger per WASM), and a transaction fee is a `uint32` (at most about 429 XLM), so `scripts/extend-ttl.mjs` pays it in fee-capped `ExtendFootprintTTL` slices and funds itself through Friendbot account merges. Candidate data keys that were never written (for example the empty Beta and Gamma buckets) are reported and skipped. See [`DIFFICULTIES.md`](DIFFICULTIES.md) for the rent math.
 
 ## Remote MCP over HTTP (`POST /mcp`)
 Any MCP client can use Parsec from the live URL with no clone and no build. `apps/api` serves a stateless Streamable HTTP MCP endpoint (JSON-RPC 2.0: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`; protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`). All 9 tools come from the same shared catalog as the stdio server and run against the API's own relay, so a `parsec_simulate_spend` call over HTTP records the same audit entry and webhook as `POST /api/demo/simulate-spend`.
@@ -136,7 +188,7 @@ A segmented `Plain | Technical` toggle in the header switches the hero, the 4 ta
 - **Guardian key storage:** N raw ML-DSA public keys (1,312 / 1,952 / 2,592 B) versus N 36 B commitments (97.3% / 98.2% / 98.6% saved).
 
 ## Live Stats, Guard Heartbeat & SHA-256 Snapshots
-`pnpm heartbeat` (`scripts/run-live-heartbeat.mjs --runs 15`) runs consecutive read-only checks against Testnet and appends them to [`deployments/live-runs.json`](deployments/live-runs.json). Each run reads the Soroban RPC protocol and ledger, Reflector `XLM` and `USDC` through `parsec-price-guard`, Vault Alpha `get_agent_policy` and bucket balances, `agent_spend` simulations for 2 XLM (allowed) and 20 XLM (`#13`), and `parsec-fleet-manager` `get_fleet_status`. It evaluates 7 checks and stores `sha256(canonicalJson(...))` of the network, ledger, prices, policy, simulations and fleet state. Nothing is signed or submitted (0 XLM). The committed log holds 15 runs, all 7/7 PASS, at ledgers 6,390,545 to 6,390,564 (XLM $0.1151, USDC $0.9997).
+`pnpm heartbeat` (`scripts/run-live-heartbeat.mjs --runs 15`) runs consecutive read-only checks against Testnet and appends them to [`deployments/live-runs.json`](deployments/live-runs.json). Each run reads the Soroban RPC protocol and ledger, Reflector `XLM` and `USDC` through `parsec-price-guard`, Vault Alpha `get_agent_policy` and bucket balances, `agent_spend` simulations for 2 XLM (allowed) and 20 XLM (`#13`), and `parsec-fleet-manager` `get_fleet_status`. It evaluates 7 checks plus an 8th guardian commitment check (Vault Alpha `get_guardian` and the fleet manager guardian must equal the pinned `guardianPkHashHex` in `deployments/testnet.json`, so any guardian change fails the run), and stores `sha256(canonicalJson(...))` of the network, ledger, prices, policy, simulations, fleet state and guardian commitments. Nothing is signed or submitted (0 XLM). The committed log holds 15 runs recorded against the Round-2 hardened fleet, all 8/8 PASS (including the pinned guardian commitment check), at ledgers 6,391,586 to 6,391,605 (XLM $0.1160, USDC $0.9998-$0.9999).
 
 | Route | Purpose |
 |---|---|
@@ -198,6 +250,9 @@ curl -s -X POST http://127.0.0.1:8787/api/telegram/webhook -H 'content-type: app
 ### Environment Configuration
 Copy `.env.example` to `.env` and populate `PARSEC_*` contract IDs (automatically populated by `pnpm deploy:testnet`). Optional settings: `PARSEC_WEBHOOK_SECRET` (webhook HMAC key), `PARSEC_TELEGRAM_BOT_TOKEN`, `PARSEC_TELEGRAM_WEBHOOK_SECRET` and `PARSEC_PUBLIC_ORIGIN` (Telegram bot and Mini App, see above). Leave them empty to use a per-process webhook key and a dry-run bot.
 
+- **Zero-secret local startup:** with `PARSEC_FEE_PAYER_SECRET` unset, the API generates an ephemeral Testnet keypair in memory, funds it through Friendbot on the first write, and logs only its public key. Read-only routes spend 0 XLM and need no funded account. `reconcile_direct_muxed_deposit` still needs the guardian-registered reconciler (the deployer), so with an ephemeral payer `POST /api/mpp/settle` settles on-chain and reports the reconcile step as not applied.
+- **`PARSEC_GUARDIAN_SEED_HEX`:** the shared fleet's ML-DSA-65 guardian seed. `pnpm deploy:testnet` generates a fresh random seed per deployment and writes it only to the gitignored `.env`. With it, `POST /api/qday/lockdown` and `/api/qday/restore` accept `{ "useDemoGuardian": true }`; without it they accept only a caller-signed `publicKeyHex`, `signatureHex` and `nonce`. The API never exposes `pq_rotate_guardian`, `pq_withdraw` or `propose_fleet_upgrade`.
+
 ### Build & Test
 ```bash
 # Rust contracts & unit/integration tests
@@ -235,7 +290,7 @@ pnpm extend:ttl
 pnpm demo:mcp
 ```
 
-Current results: `cargo test` 131 Rust tests (26 channel, 20 fleet manager, 8 lockdown, 17 price guard, 50 treasury, 10 types); `pnpm test` 332 TypeScript tests (114 `@parsec/sdk`, 30 `@parsec/cli`, 19 `@parsec/mcp`, 169 `@parsec/api`, including 25 in `apps/api/test/telegram.test.ts`); `pnpm test:e2e` 22/22 checks; `pnpm verify:judge` 18/18 checks (100% PASS).
+Current results: `cargo test` 138 Rust tests (29 channel, 20 fleet manager, 8 lockdown, 17 price guard, 54 treasury, 10 types); `pnpm test` 350 TypeScript tests (120 `@parsec/sdk`, 30 `@parsec/cli`, 19 `@parsec/mcp`, 181 `@parsec/api`, including 25 in `apps/api/test/telegram.test.ts`); `pnpm test:e2e` 22/22 checks and `pnpm verify:judge` 18/18 checks (100% PASS) against the live Round-2 Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` detects `apps/web/dist/index.html` and serves the Mission Control UI (with SPA fallback for non-`/api/*` routes), the JSON API, and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`):
@@ -252,6 +307,7 @@ docker build -t parsec .
 docker run -p 8787:8787 \
   -e PARSEC_FEE_PAYER_SECRET=<testnet-only sponsor secret> \
   -e PARSEC_MPP_ED25519_SEED_HEX=<seed matching the deployed channel commitment> \
+  -e PARSEC_GUARDIAN_SEED_HEX=<private Testnet guardian seed written to .env by pnpm deploy:testnet> \
   parsec
 ```
 
@@ -259,7 +315,7 @@ Contract IDs are read from `deployments/testnet.json`; secrets are only ever sup
 
 Behind a TLS-terminating proxy (Render, a load balancer) the API trusts one proxy hop and builds every absolute URL in `/.well-known/parsec.json`, `GET /mcp`, `/llms.txt` and `/skill.md` from the real `https://` origin (`X-Forwarded-Proto`, or any `*.onrender.com` host). The served docs replace the local `http://127.0.0.1:8787` examples with that origin; the files on disk keep the local ones.
 
-`GET /api/state` combines several Soroban RPC reads (about 2 s), so it sits behind a 15-second in-memory stale-while-revalidate cache. The live server starts one warm-up load at boot. The `X-Parsec-Cache` response header reports `MISS` (loaded now), `HIT` (served from memory) or `STALE` (served from memory while one background load refreshes it). Any relayed mutation (`/api/mpp/settle`, `/api/demo/deposit-muxed`, `/api/demo/qday-lockdown`, `/api/demo/qday-restore`) drops the cached value, and `GET /api/state?fresh=1` always reads the chain:
+`GET /api/state` combines several Soroban RPC reads (about 2 s), so it sits behind a 15-second in-memory stale-while-revalidate cache. The live server starts one warm-up load at boot. The `X-Parsec-Cache` response header reports `MISS` (loaded now), `HIT` (served from memory) or `STALE` (served from memory while one background load refreshes it). Any relayed mutation (`/api/mpp/settle`, `/api/demo/deposit-muxed`, `/api/qday/lockdown`, `/api/qday/restore` and their `/api/demo/qday-*` aliases) drops the cached value, and `GET /api/state?fresh=1` always reads the chain:
 
 ```bash
 curl -s -o /dev/null -D - http://127.0.0.1:8787/api/state | grep -i x-parsec-cache
@@ -271,8 +327,8 @@ curl -s -o /dev/null -D - "http://127.0.0.1:8787/api/state?fresh=1" | grep -i x-
 ### CLI (`@parsec/cli`)
 ```bash
 parsec keygen --alg ml-dsa-65
-parsec muxed CDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPPQNJ 4021
-parsec decode WDWE5M3VPXBADBT6GOGN6SYNHUGFODAOAXP5ITNVOYCZDHV2JVGPOAAAAAAAAAAPWV5WG
+parsec muxed CCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BDORO 4021
+parsec decode WCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BCAAAAAAAAAAPWWWJM
 parsec price --asset XLM
 parsec discover http://127.0.0.1:8787
 # HTTP 402 challenge -> SSE voucher stream -> on-chain settle_voucher + reconcile
@@ -299,5 +355,5 @@ The same 9 tools are also available remotely at `POST /mcp` (see "Remote MCP ove
 Contract IDs are read from `deployments/testnet.json` (resolved relative to the server file, so any working directory works) or from `PARSEC_PRICE_GUARD_ID`, `PARSEC_FLEET_MANAGER_ID`, and `PARSEC_CHANNEL_ID`. The server registers 9 tools from the shared catalog: `parsec_network_status`, `parsec_create_muxed_address`, `parsec_decode_muxed_address`, `parsec_check_price_guard`, `parsec_stream_mpp_call`, `parsec_simulate_agent_spend`, `parsec_simulate_spend`, `parsec_verify_p30_auth`, and `parsec_fleet_status`. Inputs are validated against the catalog bounds (for example `maxTokens` 1 to 120, `amountXlm` in `(0, 1000000]`), and failures come back as MCP error results with a one-line reason. Tab 2 of Mission Control has copy buttons for this block and the `parsec pay` command. `pnpm demo:mcp` (`scripts/mcp-agent-demo.mjs`) runs a real MCP client against the built server: it starts a temporary API on an ephemeral port (or uses `PARSEC_API_URL`) and calls `parsec_network_status`, `parsec_check_price_guard` (XLM and USDC), `parsec_simulate_agent_spend` (`over_usd_cap` -> `#13`), and `parsec_stream_mpp_call` (HTTP 402 -> SSE vouchers). It exits `0` only when all calls pass.
 
 ## What Parsec Enforces, and What It Doesn't
-- **Enforced on-chain:** `ML-DSA-44/65/87` guardian verification (`CAP-87`), `W...` muxed sub-account waterfall partitioning (`CAP-84`), `CAP-71` delegated agent policies, `SEP-40` median/staleness/divergence USD caps, monotonic MPP voucher settlement, and `CAP-85` timelocked upgrades vs 1-block emergency lockdown.
+- **Enforced on-chain:** `ML-DSA-44/65/87` guardian verification (`CAP-87`), `W...` muxed sub-account waterfall partitioning (`CAP-84`), `CAP-71` delegated agent policies with independent per-delegate USD limits, `SEP-40` median/staleness/divergence USD caps, monotonic MPP voucher settlement (USD cap checked when funds are locked; a guardian freeze opens a `wait_ledgers` window in which the recipient can still settle), reconciler-only `reconcile_direct_muxed_deposit`, and `CAP-85` 14-day timelocked upgrades vs 1-block emergency lockdown.
 - **Not enforced by contracts:** Stellar's outer transaction envelope still requires a classical Ed25519 `G...` fee-payer signature at Stage 1; post-quantum verification occurs inside Soroban `__check_auth` and contract entry points. The Testnet relay in `apps/api` uses a Testnet-only sponsor account (`PARSEC_FEE_PAYER_SECRET`) for walletless demonstrations. This codebase is an unaudited hackathon implementation.

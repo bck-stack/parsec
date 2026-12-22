@@ -149,6 +149,7 @@ export const TREASURY_ERRORS: Record<number, string> = {
   19: "ArithmeticOverflow",
   20: "TokenNotRegistered",
   21: "InvalidAssetSymbol",
+  22: "ReconcilerNotSet",
 };
 
 export const LOCKDOWN_ERRORS: Record<number, string> = {
@@ -183,7 +184,7 @@ export const CHANNEL_ERRORS: Record<number, string> = {
   9: "OracleCheckFailed",
   10: "UsdCapExceeded",
   11: "CloseNotStarted",
-  12: "WaitPeriodNotElapsed",
+  12: "CloseWindowNotElapsed",
   13: "InvalidNonce",
   14: "PqAuthFailed",
   15: "UnauthorizedFunder",

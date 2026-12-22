@@ -141,6 +141,7 @@ struct Fixture<'a> {
     token: TokenClient<'a>,
     token_admin: StellarAssetClient<'a>,
     guardian_seed: [u8; 32],
+    reconciler: Address,
 }
 
 fn setup_fixture<'a>() -> Fixture<'a> {
@@ -191,11 +192,17 @@ fn setup_fixture<'a>() -> Fixture<'a> {
     // Test-only shortcut equivalent to a guardian-signed `pq_register_token(token, "XLM")`. It
     // stays outside the PQ nonce sequence so the governance tests keep their nonces;
     // `pq_register_token` itself is covered by `test_pq_register_token_and_usdc_priced_as_xlm_rejected`.
+    // Same shortcut for a guardian-signed `pq_set_reconciler(reconciler)`; `pq_set_reconciler`
+    // itself is covered by `test_reconcile_requires_guardian_registered_reconciler`.
+    let reconciler = Address::generate(&env);
     env.as_contract(&treasury_id, || {
         env.storage().persistent().set(
             &DataKey::TokenSymbol(token_id.clone()),
             &symbol_short!("XLM"),
         );
+        env.storage()
+            .instance()
+            .set(&DataKey::Reconciler, &reconciler);
     });
 
     Fixture {
@@ -208,6 +215,7 @@ fn setup_fixture<'a>() -> Fixture<'a> {
         token,
         token_admin,
         guardian_seed,
+        reconciler,
     }
 }
 
@@ -1317,6 +1325,168 @@ fn test_cap71_unregistered_delegate_rejected_end_to_end() {
         )
         .is_err());
     assert_eq!(f.token.balance(&rcpt), 0);
+}
+
+#[test]
+fn test_cap71_each_delegate_has_independent_per_tx_and_daily_limits() {
+    let f = setup_fixture();
+    let (delegate_a, rcpt) = setup_delegated(&f, 2_000_000);
+    // Delegate B: $0.05 per tx, $0.12 per day, same recipient allowlist.
+    let delegate_b = f.env.register(AgentKeyAccount, ());
+    let mut p_b = agent_policy(&f.env, &delegate_b, &rcpt, 2_000_000);
+    p_b.per_tx_usd_cap_e7 = 500_000;
+    p_b.daily_usd_cap_e7 = 1_200_000;
+    let s2 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p_b, 2);
+    f.treasury.pq_set_agent_policy(&p_b, &2, &s2);
+
+    let spend_as = |delegate: &Address, amount: i128, auth_nonce: i64| {
+        f.env.set_auths(&[delegated_entry(
+            &f.env,
+            &f.treasury_id,
+            delegate,
+            &f.treasury_id,
+            "agent_spend",
+            spend_args(&f, &rcpt, amount),
+            auth_nonce,
+        )]);
+        f.treasury.try_agent_spend(
+            &f.treasury_id,
+            &f.token_id,
+            MuxedAddress::from(rcpt.clone()),
+            &amount,
+            &symbol_short!("XLM"),
+        )
+    };
+
+    // 0.4 XLM = $0.10 is inside the vault-level $10 cap but over B's own $0.05 per-tx cap.
+    assert!(spend_as(&delegate_b, 4_000_000, 20).is_err());
+    assert_eq!(f.token.balance(&rcpt), 0);
+    // 0.2 XLM = $0.05 twice fits B's $0.12 daily cap; a third would make $0.15.
+    assert_eq!(spend_as(&delegate_b, 2_000_000, 21), Ok(Ok(500_000)));
+    assert_eq!(spend_as(&delegate_b, 2_000_000, 22), Ok(Ok(500_000)));
+    assert!(spend_as(&delegate_b, 2_000_000, 23).is_err());
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate_b), 1_000_000);
+
+    // Delegate A keeps its own independent budget.
+    assert_eq!(spend_as(&delegate_a, 4_000_000, 24), Ok(Ok(1_000_000)));
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate_a), 1_000_000);
+    // The vault-level delegated policy still sees the total of both delegates.
+    assert_eq!(f.treasury.get_agent_daily_spend(&f.treasury_id), 2_000_000);
+    assert_eq!(f.token.balance(&rcpt), 8_000_000);
+}
+
+#[test]
+fn test_cap71_delegate_daily_cap_rejected_even_when_vault_policy_allows() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    // Tighten only the delegate: $0.08/day. Vault-level policy stays at $10/day.
+    let mut p = agent_policy(&f.env, &delegate, &rcpt, 2_000_000);
+    p.daily_usd_cap_e7 = 800_000;
+    let s2 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, 2);
+    f.treasury.pq_set_agent_policy(&p, &2, &s2);
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &rcpt, 4_000_000),
+        30,
+    )]);
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &f.treasury_id,
+            &f.token_id,
+            MuxedAddress::from(rcpt.clone()),
+            &4_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_err());
+    assert_eq!(f.token.balance(&rcpt), 0);
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 0);
+    assert_eq!(f.treasury.get_agent_daily_spend(&f.treasury_id), 0);
+}
+
+#[test]
+fn test_reconcile_requires_guardian_registered_reconciler() {
+    let f = setup_fixture();
+    let sender = Address::generate(&f.env);
+    f.token_admin.mint(&sender, &10_000_000);
+    f.token.transfer(
+        &sender,
+        MuxedAddress::new(f.treasury_id.clone(), 7777),
+        &10_000_000,
+    );
+    assert_eq!(f.treasury.get_reconciler(), Some(f.reconciler.clone()));
+
+    // A third party without the reconciler's signature cannot attribute the balance.
+    f.env.set_auths(&[]);
+    let tx_ref = BytesN::from_array(&f.env, &[0x31; 32]);
+    assert!(f
+        .treasury
+        .try_reconcile_direct_muxed_deposit(&7777, &f.token_id, &10_000_000, &tx_ref)
+        .is_err());
+    assert_eq!(f.treasury.get_subaccount_total(&7777, &f.token_id), 0);
+
+    // Guardian rotates the reconciler with ML-DSA-65 (`set_recon`).
+    f.env.mock_all_auths();
+    let new_reconciler = Address::generate(&f.env);
+    let msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"set_recon"),
+        0,
+        &hash_bytes(&f.env, &new_reconciler.clone().to_xdr(&f.env)),
+    );
+    f.treasury
+        .pq_set_reconciler(&new_reconciler, &0, &sign_65(&f.env, f.guardian_seed, &msg));
+    assert_eq!(f.treasury.get_reconciler(), Some(new_reconciler.clone()));
+    assert_eq!(f.treasury.get_nonce(), 1);
+
+    f.treasury
+        .reconcile_direct_muxed_deposit(&7777, &f.token_id, &10_000_000, &tx_ref);
+    let auths = f.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, new_reconciler);
+    assert_eq!(
+        f.treasury.get_subaccount_total(&7777, &f.token_id),
+        10_000_000
+    );
+
+    // A wrong guardian key cannot hand the role to an attacker.
+    let attacker = Address::generate(&f.env);
+    let bad_msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"set_recon"),
+        1,
+        &hash_bytes(&f.env, &attacker.clone().to_xdr(&f.env)),
+    );
+    assert_eq!(
+        f.treasury
+            .try_pq_set_reconciler(&attacker, &1, &sign_65(&f.env, [0x44; 32], &bad_msg)),
+        Err(Ok(TreasuryError::PqAuthFailed))
+    );
+    assert_eq!(f.treasury.get_reconciler(), Some(new_reconciler));
+}
+
+#[test]
+fn test_reconcile_without_registered_reconciler_rejected() {
+    let f = setup_fixture();
+    f.env.as_contract(&f.treasury_id, || {
+        f.env.storage().instance().remove(&DataKey::Reconciler);
+    });
+    assert_eq!(f.treasury.get_reconciler(), None);
+    assert_eq!(
+        f.treasury.try_reconcile_direct_muxed_deposit(
+            &1,
+            &f.token_id,
+            &1,
+            &BytesN::from_array(&f.env, &[0x01; 32])
+        ),
+        Err(Ok(TreasuryError::ReconcilerNotSet))
+    );
 }
 
 fn sign_register_token(

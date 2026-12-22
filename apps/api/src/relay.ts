@@ -3,6 +3,7 @@ import {
   Address,
   Contract,
   Keypair,
+  Networks,
   Operation,
   TransactionBuilder,
   hash as sha256,
@@ -26,6 +27,7 @@ import {
   signPqAction,
   type GuardPolicySnapshot,
   type GuardQuote,
+  type GuardianCommitmentObservation,
   type LiveGuardObservation,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
@@ -293,11 +295,65 @@ export class LiveStellarRelay implements ParsecRelay {
     throw new Error("PARSEC_FEE_PAYER_SECRET or deployments/testnet.json sponsorPublicKey is required");
   }
 
-  private getSponsorKeypair(): Keypair {
-    if (!this.cfg.feePayerSecret) {
-      throw new Error("PARSEC_FEE_PAYER_SECRET is required for Testnet relay mutations");
+  /** In-memory Testnet fee payer used when `PARSEC_FEE_PAYER_SECRET` is unset (never persisted). */
+  private ephemeralPayer: { kp: Keypair; funded: Promise<void> | null } | null = null;
+
+  /**
+   * Fee payer for relay writes. With `PARSEC_FEE_PAYER_SECRET` set it is that account. Otherwise,
+   * on Testnet only, a random keypair is generated in memory and funded once through Friendbot
+   * on the first write; only its public key is logged. Read-only routes never call this, so they
+   * keep spending 0 XLM and need no funded account.
+   */
+  private async getSponsorKeypair(): Promise<Keypair> {
+    if (this.cfg.feePayerSecret) return Keypair.fromSecret(this.cfg.feePayerSecret);
+    if (this.cfg.networkPassphrase !== Networks.TESTNET) {
+      throw new Error("PARSEC_FEE_PAYER_SECRET is required for relay writes outside Stellar Testnet");
     }
-    return Keypair.fromSecret(this.cfg.feePayerSecret);
+    if (!this.ephemeralPayer) {
+      const kp = Keypair.random();
+      this.ephemeralPayer = { kp, funded: null };
+      console.log(
+        `[parsec-api] PARSEC_FEE_PAYER_SECRET unset: using ephemeral Testnet fee payer ${kp.publicKey()} (funded via Friendbot on first write)`
+      );
+    }
+    const payer = this.ephemeralPayer;
+    payer.funded ??= this.fundWithFriendbot(payer.kp.publicKey()).catch((err) => {
+      payer.funded = null;
+      throw err;
+    });
+    await payer.funded;
+    return payer.kp;
+  }
+
+  private async fundWithFriendbot(publicKey: string): Promise<void> {
+    const base = (this.cfg.friendbotUrl || "https://friendbot.stellar.org").replace(/\/+$/, "");
+    const res = await fetch(`${base}/?addr=${encodeURIComponent(publicKey)}`);
+    // Friendbot answers 400 when the account already exists; the account is usable either way.
+    if (!res.ok && res.status !== 400) {
+      throw new Error(`Friendbot funding failed for ${publicKey}: HTTP ${res.status}`);
+    }
+    for (let i = 0; i < 10; i++) {
+      const found = await this.rpcClient.server.getAccount(publicKey).then(
+        () => true,
+        () => false
+      );
+      if (found) return;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    throw new Error(`Friendbot-funded account ${publicKey} is not visible on Soroban RPC yet`);
+  }
+
+  /**
+   * Pinned guardian commitment for the live guard check: deployments/testnet.json
+   * `guardianPkHashHex`, else the commitment of the configured server guardian seed.
+   */
+  private expectedGuardianPkHashHex(): string | null {
+    const pinned = this.cfg.deployment.guardianPkHashHex;
+    if (pinned && /^[0-9a-fA-F]{64}$/.test(pinned)) return pinned.toLowerCase();
+    if (this.cfg.guardianSeedHex) {
+      return generatePqKeypair("ml-dsa-65", hexToBytes(this.cfg.guardianSeedHex)).pkHashHex;
+    }
+    return null;
   }
 
   private submitContractTx(
@@ -319,7 +375,7 @@ export class LiveStellarRelay implements ParsecRelay {
     args: xdr.ScVal[],
     label: string
   ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
-    const sponsor = this.getSponsorKeypair();
+    const sponsor = await this.getSponsorKeypair();
     const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
     const contract = new Contract(contractId);
     const tx = new TransactionBuilder(account, {
@@ -616,7 +672,7 @@ export class LiveStellarRelay implements ParsecRelay {
     if (!vaultId) {
       throw new Error("No treasury vault deployed");
     }
-    const sponsor = this.getSponsorKeypair();
+    const sponsor = await this.getSponsorKeypair();
     const wAddr = encodeSubAccountAddress(vaultId, params.muxedId);
     const args = [
       Address.fromString(sponsor.publicKey()).toScVal(),
@@ -966,8 +1022,11 @@ export class LiveStellarRelay implements ParsecRelay {
     if (!sponsor) {
       throw new Error("sponsorPublicKey is required to build the read-only auth simulation");
     }
-    const seedHex = this.cfg.demoPqSeedHex || "07".repeat(32);
-    const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(seedHex));
+    // The enforcing-mode simulation needs a guardian signature; without the server-held seed the
+    // proof is still re-verified on-chain, only the live simulation is skipped.
+    const seedHex = this.cfg.guardianSeedHex;
+    const pqKp = seedHex ? generatePqKeypair("ml-dsa-65", hexToBytes(seedHex)) : null;
+    const expectedPkHashHex = this.expectedGuardianPkHashHex();
 
     const [txInfo, guardian, latest, account] = await Promise.all([
       this.lookupTxStatus(proof.txHash),
@@ -979,7 +1038,8 @@ export class LiveStellarRelay implements ParsecRelay {
     ]);
     const guardianPkHashHex = guardian?.pk_hash ? bytesToHex(new Uint8Array(guardian.pk_hash)) : null;
     const guardianParamSet = guardian?.param_set === undefined ? null : Number(guardian.param_set);
-    const guardianCommitmentMatches = guardianParamSet === 65 && guardianPkHashHex === pqKp.pkHashHex;
+    const guardianCommitmentMatches =
+      guardianParamSet === 65 && expectedPkHashHex !== null && guardianPkHashHex === expectedPkHashHex;
 
     // Same auth path as the recorded proof: Vault Alpha authorizes XLM SAC.approve(vault, sponsor, ...).
     const approveArgs = [
@@ -1020,6 +1080,30 @@ export class LiveStellarRelay implements ParsecRelay {
     }
 
     // 2. Enforcing mode: explicit SorobanAuthorizationEntry signed with ML-DSA-65.
+    if (!pqKp) {
+      return {
+        txHash: proof.txHash,
+        ledger: txInfo.ledger,
+        txStatus: txInfo.status,
+        txVerifiedVia: txInfo.via,
+        vaultId,
+        guardianParamSet,
+        guardianPkHashHex,
+        guardianCommitmentMatches,
+        enforcingCpuInstructions: proof.cpuInstructions ?? 0,
+        liveEnforcingCpuInstructions: 0,
+        liveEnforcingSimulation: "FAILED",
+        liveEnforcingError: "PARSEC_GUARDIAN_SEED_HEX is not configured on this API, so the live enforcing-mode simulation was skipped",
+        recordingModeBugConfirmed,
+        recordingModeError,
+        liveRpcVerified: false,
+        submitted: false,
+        xlmSpent: "0",
+        latestLedger: latest.sequence,
+        elapsedMs: Date.now() - started,
+      };
+    }
+    const signer = pqKp;
     const validUntil = latest.sequence + 100;
     const nonce = xdr.Int64.fromString(String(BigInt.asIntN(64, BigInt(Date.now()) * 1000n)));
     const invokeArgs = new xdr.InvokeContractArgs({
@@ -1045,8 +1129,8 @@ export class LiveStellarRelay implements ParsecRelay {
       unsignedEntry,
       async (preimage) => {
         const digest = new Uint8Array(sha256(Buffer.from(preimage.toXDR())));
-        const signed = signPqAction(pqKp.secretKey, "ml-dsa-65", digest);
-        return { signatureScVal: buildPqSignatureScVal(pqKp.publicKey, signed.signature) };
+        const signed = signPqAction(signer.secretKey, "ml-dsa-65", digest);
+        return { signatureScVal: buildPqSignatureScVal(signer.publicKey, signed.signature) };
       },
       validUntil,
       this.cfg.networkPassphrase
@@ -1148,7 +1232,7 @@ export class LiveStellarRelay implements ParsecRelay {
     // lockdown WASM) must still yield a complete observation instead of failing the whole check.
     // While the fleet is locked down, both simulations report LockdownError #100, which is the
     // expected lockdown telemetry.
-    const [network, latest, xlm, usdc, policy, buckets, fleet, allow, block] = await Promise.all([
+    const [network, latest, xlm, usdc, policy, buckets, fleet, allow, block, vaultGuardian] = await Promise.all([
       this.rpcClient.server.getNetwork(),
       this.rpcClient.server.getLatestLedger(),
       this.rpcClient.getGuardedPriceE7("XLM"),
@@ -1162,8 +1246,25 @@ export class LiveStellarRelay implements ParsecRelay {
       this.rpcClient.getFleetStatus(),
       this.simulateSpend({ amountXlm: 2 }),
       this.simulateSpend({ amountXlm: 20 }),
+      this.rpcClient
+        .readContractView<{ param_set?: number; pk_hash?: Uint8Array }>(vaultId, "get_guardian")
+        .catch(() => null),
     ]);
     const usdcQuote = this.quote(usdc);
+    const hex = (v: unknown) => (v instanceof Uint8Array || Buffer.isBuffer(v) ? bytesToHex(new Uint8Array(v)) : null);
+    const expectedPkHashHex = this.expectedGuardianPkHashHex();
+    const vaultAlphaPkHashHex = hex(vaultGuardian?.pk_hash);
+    const fleetManagerPkHashHex = hex((fleet as { guardian?: { pk_hash?: unknown } }).guardian?.pk_hash);
+    const guardian: GuardianCommitmentObservation = {
+      expectedPkHashHex,
+      vaultAlphaParamSet: vaultGuardian?.param_set === undefined ? null : Number(vaultGuardian.param_set),
+      vaultAlphaPkHashHex,
+      fleetManagerPkHashHex,
+      matches:
+        expectedPkHashHex !== null &&
+        vaultAlphaPkHashHex === expectedPkHashHex &&
+        fleetManagerPkHashHex === expectedPkHashHex,
+    };
     const policySnapshot: GuardPolicySnapshot | null = policy
       ? {
           agent: String(policy.agent ?? agent),
@@ -1205,6 +1306,7 @@ export class LiveStellarRelay implements ParsecRelay {
         activeWasmHash: String((fleet as { active_wasm_hash?: string }).active_wasm_hash ?? ""),
         pqNonce: String((fleet as { pq_nonce?: bigint | number }).pq_nonce ?? 0),
       },
+      guardian,
     };
   }
 

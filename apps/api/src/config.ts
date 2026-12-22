@@ -38,6 +38,11 @@ export interface DeploymentInfo {
   };
   sampleMuxedAddress: string;
   activeChannelId: string;
+  /**
+   * Pinned ML-DSA-65 guardian commitment (`pk_hash` hex) of the fleet manager and every vault,
+   * written by `deploy-testnet.mjs`. The live guard check flags any on-chain guardian change.
+   */
+  guardianPkHashHex?: string;
   proofs?: Record<string, ProofTx>;
   recentTxs: Array<{ label: string; txHash: string; explorerUrl: string; timestamp: string }>;
 }
@@ -57,10 +62,15 @@ export interface ApiConfig {
   /** Horizon URL used as a fallback to confirm historical transactions. */
   horizonUrl?: string;
   /**
-   * Public Testnet demo ML-DSA-65 guardian seed (the same `07` x 32 seed shown in the UI),
-   * used only for read-only enforcing-mode auth simulations. Never a production key.
+   * Server-held Testnet ML-DSA-65 guardian seed (`PARSEC_GUARDIAN_SEED_HEX`, 64 hex chars) of the
+   * shared demo fleet. It never reaches the browser. The API uses it for exactly two guardian
+   * actions (`activate_fleet_lockdown` and `restore_fleet_normal`, via `useDemoGuardian`) and
+   * for read-only enforcing-mode auth simulations. It never signs `pq_rotate_guardian`,
+   * `pq_withdraw` or `propose_fleet_upgrade`. Unset = those features report "not configured".
    */
-  demoPqSeedHex?: string;
+  guardianSeedHex?: string;
+  /** Friendbot used to fund the ephemeral fee payer when `PARSEC_FEE_PAYER_SECRET` is unset. */
+  friendbotUrl?: string;
   /** Optional HMAC-SHA256 webhook signing secret (>= 32 chars); otherwise a per-process key is generated. */
   webhookSecret?: string;
   /** deployments/live-runs.json: the committed live guard heartbeat log (pnpm heartbeat). */
@@ -81,6 +91,12 @@ function findRootFile(relPath: string): string {
   const c1 = path.resolve(process.cwd(), relPath);
   if (fs.existsSync(c1)) return c1;
   return path.resolve(process.cwd(), "../../", relPath);
+}
+
+/** Accepts exactly 32 bytes of hex (64 chars); anything else is treated as unset. */
+function parseSeedHex(value: string | undefined): string | undefined {
+  const v = value?.trim();
+  return v && /^[0-9a-fA-F]{64}$/.test(v) ? v.toLowerCase() : undefined;
 }
 
 export function loadApiConfig(): ApiConfig {
@@ -150,7 +166,8 @@ export function loadApiConfig(): ApiConfig {
     webDistDir: fs.existsSync(webIndex) ? path.dirname(webIndex) : undefined,
     docsDir: fs.existsSync(llmsTxt) ? path.dirname(llmsTxt) : undefined,
     horizonUrl: process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org",
-    demoPqSeedHex: process.env.PARSEC_DEMO_PQ_SEED_HEX || "07".repeat(32),
+    guardianSeedHex: parseSeedHex(process.env.PARSEC_GUARDIAN_SEED_HEX || process.env.PARSEC_DEMO_PQ_SEED_HEX),
+    friendbotUrl: process.env.PARSEC_FRIENDBOT_URL?.trim() || "https://friendbot.stellar.org",
     webhookSecret: process.env.PARSEC_WEBHOOK_SECRET || undefined,
     liveRunsPath: path.join(path.dirname(depPath), "live-runs.json"),
     telegramBotToken: process.env.PARSEC_TELEGRAM_BOT_TOKEN?.trim() || undefined,

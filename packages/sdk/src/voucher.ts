@@ -44,6 +44,92 @@ export function verifyVoucher(
   return pub.verify(Buffer.from(msg), Buffer.from(sig64));
 }
 
+/** A single client-signed voucher as carried by `Authorization: Stellar-Voucher <payload>`. */
+export interface VoucherAuthorization {
+  channelId: string;
+  cumulativeStroops: string;
+  seq: number;
+  sigHex: string;
+}
+
+/**
+ * Verifies one voucher exactly as `parsec-channel.settle_voucher` does: Ed25519 over
+ * `prepareVoucherMessage(network, contract, channelId, cumulative, seq)` with the channel's
+ * `commitment_ed25519_pk`. Returns false on any malformed input instead of throwing.
+ */
+export function verifyVoucherSignature(params: {
+  networkPassphrase: string;
+  contractId: string;
+  ed25519PubkeyHex: string;
+  channelId: bigint | number | string;
+  cumulativeStroops: bigint | string;
+  seq: bigint | number;
+  sigHex: string;
+}): boolean {
+  if (!/^[0-9a-fA-F]{64}$/.test(params.ed25519PubkeyHex) || !/^[0-9a-fA-F]{128}$/.test(params.sigHex)) {
+    return false;
+  }
+  try {
+    const msg = prepareVoucherMessage({
+      networkPassphrase: params.networkPassphrase,
+      contractId: params.contractId,
+      channelId: BigInt(params.channelId),
+      cumulativeAmount: BigInt(params.cumulativeStroops),
+      seq: BigInt(params.seq),
+    });
+    return verifyVoucher(
+      new Uint8Array(Buffer.from(params.ed25519PubkeyHex, "hex")),
+      msg,
+      new Uint8Array(Buffer.from(params.sigHex, "hex"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parses `Stellar-Voucher <payload>` where `<payload>` is JSON or base64(JSON) with
+ * `channelId`, `cumulativeStroops`, `seq` and `sigHex`. Returns null when the scheme or the
+ * payload shape is wrong. The signature itself is checked by `verifyVoucherSignature`.
+ */
+export function parseVoucherAuthorization(header: string | undefined | null): VoucherAuthorization | null {
+  if (!header) return null;
+  const match = /^\s*Stellar-Voucher\s+(.+)$/i.exec(header);
+  if (!match) return null;
+  const raw = match[1]!.trim();
+  let obj: unknown;
+  try {
+    obj = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== "object") return null;
+  const o = obj as Record<string, unknown>;
+  const channelId = typeof o.channelId === "number" ? String(o.channelId) : o.channelId;
+  const cumulative = typeof o.cumulativeStroops === "number" ? String(o.cumulativeStroops) : o.cumulativeStroops;
+  const seq = typeof o.seq === "string" && /^\d+$/.test(o.seq) ? Number(o.seq) : o.seq;
+  const sigHex = o.sigHex ?? o.signatureHex;
+  if (
+    typeof channelId !== "string" ||
+    !/^\d+$/.test(channelId) ||
+    typeof cumulative !== "string" ||
+    !/^\d+$/.test(cumulative) ||
+    typeof seq !== "number" ||
+    !Number.isSafeInteger(seq) ||
+    seq <= 0 ||
+    typeof sigHex !== "string" ||
+    !/^[0-9a-fA-F]{128}$/.test(sigHex)
+  ) {
+    return null;
+  }
+  return { channelId, cumulativeStroops: cumulative, seq, sigHex };
+}
+
+/** Builds the `Authorization` header value for one signed voucher (base64 JSON payload). */
+export function formatVoucherAuthorization(v: VoucherAuthorization): string {
+  return `Stellar-Voucher ${Buffer.from(JSON.stringify(v), "utf8").toString("base64")}`;
+}
+
 export interface StreamTokenTick {
   seq: number;
   tokensStreamed: number;

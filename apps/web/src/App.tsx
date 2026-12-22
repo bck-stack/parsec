@@ -9,8 +9,10 @@ import {
   generatePqKeypair,
   hexToBytes,
   isValidMuxedContract,
+  pqKeyCommitment,
   signPqAction,
   signVoucherBatch,
+  verifyPqAction,
 } from "@parsec/sdk";
 import { AgentQuickConnect } from "./components/AgentQuickConnect.js";
 import { CpuCostComparison } from "./components/CpuCostComparison.js";
@@ -31,7 +33,6 @@ import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp.js";
 import type { BucketSnapshot, ParsecState, RedteamResult, SettleResult, StatsPayload } from "./types.js";
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
-const DEMO_SEED_HEX = "07".repeat(32);
 const ED25519_BASELINE_FALLBACK = 820_000;
 const TELEGRAM_BOT_URL = "https://t.me/parsec_treasury_bot";
 const STREAM_TOKENS = 40;
@@ -391,14 +392,12 @@ export default function App() {
   const [policyBuilderOpen, setPolicyBuilderOpen] = useState(false);
   const [webhookInspectorOpen, setWebhookInspectorOpen] = useState(true);
 
-  // Tab 3: Q-Day fleet lockdown
-  const [pqSeedHex, setPqSeedHex] = useState(DEMO_SEED_HEX);
+  // Tab 3: Q-Day fleet lockdown. The shared demo fleet's guardian key stays on the API server
+  // (PARSEC_GUARDIAN_SEED_HEX); this bundle never contains it.
   const [qdayBusy, setQdayBusy] = useState(false);
   const [qdayMetrics, setQdayMetrics] = useState<{
     action: "lockdown" | "restore";
-    signingMs: number;
-    sigBytes: number;
-    pkBytes: number;
+    signedBy: string;
     txHash: string;
     explorerUrl: string;
     cpuInstructions: number;
@@ -406,7 +405,21 @@ export default function App() {
     fleetVaultsLocked: number;
   } | null>(null);
   const [qdayError, setQdayError] = useState<string | null>(null);
-  /** ISO time of the scheduled demo auto-restore (lockdown signed with the public demo seed). */
+  /** Result of the local ephemeral-key ML-DSA-65 signing test (nothing is sent). */
+  const [pqTest, setPqTest] = useState<{
+    signingMs: number;
+    verifyMs: number;
+    sigBytes: number;
+    pkBytes: number;
+    verified: boolean;
+    tamperRejected: boolean;
+    paramSet: number;
+    pkHashHex: string;
+    actionTag: string;
+  } | null>(null);
+  const [pqTestBusy, setPqTestBusy] = useState(false);
+  const [pqTestError, setPqTestError] = useState<string | null>(null);
+  /** ISO time of the scheduled demo auto-restore (lockdown signed with the server guardian key). */
   const [autoRestoreAt, setAutoRestoreAt] = useState<string | null>(null);
 
   // Tab 4: W... studio and offline recovery
@@ -692,6 +705,11 @@ export default function App() {
     }
   };
 
+  /**
+   * Shared demo lockdown / restore. The API signs `fleet_lock` / `fleet_rest` with its server-held
+   * Testnet guardian key (and nothing else), so a public visitor can never sign
+   * `pq_rotate_guardian`, `pq_withdraw` or `propose_fleet_upgrade` for the shared fleet.
+   */
   const executeQdayAction = async (restore: boolean) => {
     if (!state?.contracts.fleetManagerId || !state.fleet) {
       setQdayError("Fleet Manager contract is not loaded yet.");
@@ -700,27 +718,10 @@ export default function App() {
     setQdayBusy(true);
     setQdayError(null);
     try {
-      const kp = generatePqKeypair("ml-dsa-65", hexToBytes(pqSeedHex.trim()));
-      const nonce = BigInt(state.fleet.pqNonce || "0");
-      const payloadLiteral = restore ? "FLEET_RESTORE" : "FLEET_LOCKDOWN";
-      const payloadHash = new Uint8Array(sha256(new TextEncoder().encode(payloadLiteral)));
-      const msg = buildPqActionMessage({
-        networkPassphrase: TESTNET_PASSPHRASE,
-        contractId: state.contracts.fleetManagerId,
-        actionTag: restore ? "fleet_rest" : "fleet_lock",
-        nonce,
-        payloadHash,
-      });
-      const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
-
-      const res = await fetch(restore ? "/api/demo/qday-restore" : "/api/demo/qday-lockdown", {
+      const res = await fetch(restore ? "/api/qday/restore" : "/api/qday/lockdown", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          publicKeyHex: bytesToHex(kp.publicKey),
-          signatureHex: signed.signatureHex,
-          nonce: nonce.toString(),
-        }),
+        body: JSON.stringify({ useDemoGuardian: true }),
       });
       const body = await res.json();
       if (!res.ok) {
@@ -728,9 +729,7 @@ export default function App() {
       }
       setQdayMetrics({
         action: restore ? "restore" : "lockdown",
-        signingMs: signed.durationMs,
-        sigBytes: signed.signature.length,
-        pkBytes: kp.publicKey.length,
+        signedBy: body.signedBy === "server-guardian" ? "API server guardian (ML-DSA-65)" : "caller",
         txHash: body.txHash,
         explorerUrl: body.explorerUrl,
         cpuInstructions: body.cpuInstructions,
@@ -746,6 +745,51 @@ export default function App() {
     }
   };
 
+  /**
+   * Local proof that ML-DSA-65 signing runs in this browser: a fresh random keypair signs the
+   * exact Parsec `fleet_lock` message for the live fleet manager, verifies it, and checks that a
+   * one-bit tamper is rejected. The ephemeral key is not the fleet guardian; nothing is sent.
+   */
+  const runBrowserPqTest = () => {
+    setPqTestBusy(true);
+    setPqTestError(null);
+    try {
+      const seed = new Uint8Array(32);
+      crypto.getRandomValues(seed);
+      const kp = generatePqKeypair("ml-dsa-65", seed);
+      const actionTag = "fleet_lock";
+      const msg = buildPqActionMessage({
+        networkPassphrase: TESTNET_PASSPHRASE,
+        contractId: state?.contracts.fleetManagerId || "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        actionTag,
+        nonce: BigInt(state?.fleet?.pqNonce || "0"),
+        payloadHash: new Uint8Array(sha256(new TextEncoder().encode("FLEET_LOCKDOWN"))),
+      });
+      const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
+      const t0 = performance.now();
+      const verified = verifyPqAction(signed.signature, kp.publicKey, "ml-dsa-65", msg);
+      const verifyMs = Number((performance.now() - t0).toFixed(2));
+      const tampered = msg.slice();
+      tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0x01;
+      const tamperRejected = !verifyPqAction(signed.signature, kp.publicKey, "ml-dsa-65", tampered);
+      const commitment = pqKeyCommitment("ml-dsa-65", kp.publicKey);
+      setPqTest({
+        signingMs: signed.durationMs,
+        verifyMs,
+        sigBytes: signed.signature.length,
+        pkBytes: kp.publicKey.length,
+        verified,
+        tamperRejected,
+        paramSet: commitment.paramSet,
+        pkHashHex: commitment.pkHashHex,
+        actionTag,
+      });
+    } catch (err) {
+      setPqTestError(err instanceof Error ? err.message : "ML-DSA-65 signing test failed");
+    } finally {
+      setPqTestBusy(false);
+    }
+  };
   const executeMuxedDeposit = async () => {
     setDepositBusy(true);
     setDepositError(null);
@@ -1094,9 +1138,10 @@ export default function App() {
                 </div>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-400">
-                Your browser signs one Ed25519 voucher per token with the public Testnet demo channel key. The API
-                checks each signature against the channel&apos;s on-chain commitment key before it releases that token,
-                and never holds the key.
+                Client-signed monotonic Ed25519 voucher batch (verified per token before release). Your browser signs
+                one voucher per token with the public Testnet demo channel key; the API checks each signature against
+                the channel&apos;s on-chain commitment key before it releases that token, and never holds the key. The
+                tokens come from a deterministic text corpus, not a hosted language model.
               </p>
               <div className="flex flex-wrap gap-3">
                 <button
@@ -1342,15 +1387,12 @@ export default function App() {
                 <code className="mono-tabular text-[#F59E0B]">parsec_lockdown_wasm</code> in one ledger, O(1)
                 for all 3 vaults.
               </p>
-              <label className="block text-xs text-slate-400">
-                Testnet demo ML-DSA-65 seed (32-byte hex, signed in this browser)
-                <input
-                  type="text"
-                  value={pqSeedHex}
-                  onChange={(e) => setPqSeedHex(e.target.value)}
-                  className="mono-tabular mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-xs"
-                />
-              </label>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                The shared demo fleet&apos;s guardian key is held by the API server, not shipped to browsers, so
+                visitors cannot rotate the guardian, withdraw, or propose upgrades. The API signs only{" "}
+                <code className="mono-tabular text-slate-200">fleet_lock</code> and{" "}
+                <code className="mono-tabular text-slate-200">fleet_rest</code> and restores a lockdown after 120 seconds.
+              </p>
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
@@ -1358,7 +1400,7 @@ export default function App() {
                   onClick={() => void executeQdayAction(false)}
                   className="rounded-lg bg-[#EF4444] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EF4444]/90 disabled:opacity-40"
                 >
-                  {qdayBusy && !lockdownActive ? "Signing and broadcasting..." : "Sign ML-DSA-65 & Lock All 3 Vaults"}
+                  {qdayBusy && !lockdownActive ? "Signing and broadcasting..." : "Lock All 3 Vaults (1 Ledger)"}
                 </button>
                 <button
                   type="button"
@@ -1366,7 +1408,7 @@ export default function App() {
                   onClick={() => void executeQdayAction(true)}
                   className="rounded-lg border border-[#10B981]/60 bg-[#10B981]/15 px-4 py-2 text-xs font-semibold text-[#10B981] hover:bg-[#10B981]/25 disabled:opacity-40"
                 >
-                  {qdayBusy && lockdownActive ? "Restoring..." : "Restore Normal Fleet (ML-DSA-65)"}
+                  {qdayBusy && lockdownActive ? "Restoring..." : "Restore Normal Fleet"}
                 </button>
               </div>
               {lockdownActive && (
@@ -1374,25 +1416,17 @@ export default function App() {
                   <div className="font-semibold text-[#F59E0B]">Shared demo safeguard</div>
                   <p className="mt-1 text-slate-300">
                     {autoRestoreAt
-                      ? `This lockdown used the public demo seed, so the server signs restore_fleet_normal automatically at ${new Date(autoRestoreAt).toLocaleTimeString()}. Restore now with the button above to cancel the timer.`
-                      : "The fleet is frozen. Use Restore Normal Fleet above. A lockdown signed with the public demo seed is also restored by the server 120 seconds later, so the next visitor never finds a frozen demo."}
+                      ? `This lockdown used the server-held demo guardian key, so the server signs restore_fleet_normal automatically at ${new Date(autoRestoreAt).toLocaleTimeString()}. Restore now with the button above to cancel the timer.`
+                      : "The fleet is frozen. Use Restore Normal Fleet above. A lockdown signed with the server-held demo guardian key is also restored by the server 120 seconds later, so the next visitor never finds a frozen demo."}
                   </p>
                 </div>
               )}
               <ErrorNote message={qdayError} />
               {qdayMetrics && (
                 <div className="space-y-2 rounded-lg bg-[#090C12] p-3 text-xs">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <div className="text-slate-400">Browser sign latency</div>
-                      <div className="mono-tabular text-sm font-semibold text-[#F59E0B]">{qdayMetrics.signingMs} ms</div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">Signature / public key</div>
-                      <div className="mono-tabular text-sm font-semibold">
-                        {qdayMetrics.sigBytes} B / {qdayMetrics.pkBytes} B
-                      </div>
-                    </div>
+                  <div className="flex justify-between gap-3">
+                    <span className="text-slate-400">Signed by</span>
+                    <span className="mono-tabular text-slate-200">{qdayMetrics.signedBy}</span>
                   </div>
                   <TxLink
                     label={qdayMetrics.action === "restore" ? "restore_fleet_normal" : "activate_fleet_lockdown"}
@@ -1401,6 +1435,53 @@ export default function App() {
                   />
                 </div>
               )}
+              <div className="space-y-2 border-t border-slate-800 pt-3">
+                <button
+                  type="button"
+                  disabled={pqTestBusy}
+                  onClick={runBrowserPqTest}
+                  className="rounded-lg border border-[#F59E0B]/60 bg-[#F59E0B]/10 px-4 py-2 text-xs font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/20 disabled:opacity-40"
+                >
+                  {pqTestBusy ? "Signing..." : "Test Browser ML-DSA-65 Signing (Local Ephemeral Key)"}
+                </button>
+                <p className="text-[11px] text-slate-400">
+                  Generates a fresh ML-DSA-65 keypair in this browser, signs the Parsec fleet_lock payload, verifies it
+                  locally and checks that a one-bit tamper is rejected. Nothing is sent and the key is not the fleet guardian.
+                </p>
+                <ErrorNote message={pqTestError} />
+                {pqTest && (
+                  <div className="grid grid-cols-2 gap-3 rounded-lg bg-[#090C12] p-3 text-xs">
+                    <div>
+                      <div className="text-slate-400">Browser sign latency</div>
+                      <div className="mono-tabular text-sm font-semibold text-[#F59E0B]">{pqTest.signingMs} ms</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">Signature / public key</div>
+                      <div className="mono-tabular text-sm font-semibold">
+                        {formatInt(pqTest.sigBytes)} B / {formatInt(pqTest.pkBytes)} B
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">Local verify ({pqTest.verifyMs} ms)</div>
+                      <div className={`mono-tabular text-sm font-semibold ${pqTest.verified ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                        {pqTest.verified ? "VALID" : "INVALID"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">Tampered message</div>
+                      <div className={`mono-tabular text-sm font-semibold ${pqTest.tamperRejected ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+                        {pqTest.tamperRejected ? "REJECTED" : "ACCEPTED"}
+                      </div>
+                    </div>
+                    <div className="col-span-2">
+                      <div className="text-slate-400">
+                        On-chain commitment format (param_set {pqTest.paramSet}, pk_hash = SHA-256(pk), action {pqTest.actionTag})
+                      </div>
+                      <div className="mono-tabular break-all text-slate-200">{pqTest.pkHashHex}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </Panel>
 
             <div className="min-w-0 space-y-6">

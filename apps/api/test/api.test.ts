@@ -194,19 +194,21 @@ describe("@parsec/api endpoints", () => {
     const app = createApp({ config: TEST_CONFIG, relay: makeMockRelay() });
     const res = await request(app).post("/api/mpp/inference").send({ prompt: "test" });
     expect(res.status).toBe(402);
-    expect(res.headers["www-authenticate"]).toContain('Payment method="stellar"');
+    expect(res.headers["www-authenticate"]).toMatch(/^Stellar-MPP /);
+    expect(res.headers["www-authenticate"]).toContain('method="stellar"');
     expect(res.body.channelId).toBe("1");
     expect(res.body.rateStroopsPerToken).toBe("10000");
   });
 
-  it("accepts Authorization header on POST /api/mpp/inference", async () => {
+  it("rejects an unverified Authorization header on POST /api/mpp/inference", async () => {
     const app = createApp({ config: TEST_CONFIG, relay: makeMockRelay() });
     const res = await request(app)
       .post("/api/mpp/inference")
       .set("Authorization", 'Payment method="stellar", voucher="abc"')
       .send({ prompt: "test" });
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
+    expect(res.status).toBe(402);
+    expect(res.body.ok).toBeUndefined();
+    expect(res.body.reason).toBe("format");
   });
 
   it("streams SSE tokens with monotonic voucher math on GET /api/mpp/stream", async () => {

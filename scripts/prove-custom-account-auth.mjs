@@ -66,8 +66,12 @@ async function main() {
     getStellarCliSecret("parsec-dev");
 
   const sponsor = Keypair.fromSecret(secret);
-  const demoSeedHex = process.env.PARSEC_DEMO_PQ_SEED_HEX || "07".repeat(32);
-  const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(demoSeedHex));
+  // The fleet guardian seed is private: deploy-testnet.mjs writes it to the gitignored .env.
+  const guardianSeedHex = process.env.PARSEC_GUARDIAN_SEED_HEX || localEnv.PARSEC_GUARDIAN_SEED_HEX;
+  if (!guardianSeedHex || !/^[0-9a-fA-F]{64}$/.test(guardianSeedHex)) {
+    throw new Error("Set PARSEC_GUARDIAN_SEED_HEX (64 hex chars, written to .env by pnpm deploy:testnet)");
+  }
+  const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(guardianSeedHex));
 
   const vaultAlphaId = deploy.contracts.treasuryVaults[0];
   const xlmSacId = deploy.contracts.xlmSacId;

@@ -16,16 +16,15 @@ jobs:
         with:
           targets: wasm32v1-none
           components: rustfmt, clippy
-      - name: Install Stellar CLI
-        run: cargo install --locked stellar-cli --version 30.1.0
+      - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Build Soroban WASMs
-        run: stellar contract build
+        run: cargo build --workspace --target wasm32v1-none --release
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Rust Tests
-        run: cargo test
+        run: cargo test --workspace
 
   typescript:
     name: TypeScript SDK, CLI, MCP, API & Web

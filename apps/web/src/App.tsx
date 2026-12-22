@@ -549,7 +549,7 @@ export default function App() {
       const kp = generatePqKeypair("ml-dsa-65", hexToBytes(pqSeedHex.trim()));
       const nonce = BigInt(state.fleet.pqNonce || "0");
       const payloadLiteral = restore ? "FLEET_RESTORE" : "FLEET_LOCKDOWN";
-      const payloadHash = new Uint8Array(sha256(Buffer.from(payloadLiteral, "utf8")));
+      const payloadHash = new Uint8Array(sha256(new TextEncoder().encode(payloadLiteral)));
       const msg = buildPqActionMessage({
         networkPassphrase: TESTNET_PASSPHRASE,
         contractId: state.contracts.fleetManagerId,

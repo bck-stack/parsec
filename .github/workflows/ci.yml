@@ -1,0 +1,47 @@
+name: Parsec CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust:
+    name: Rust Contracts (Fmt, Clippy, Test, WASM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+          components: rustfmt, clippy
+      - name: Install Stellar CLI
+        run: cargo install --locked stellar-cli --version 30.1.0
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Build Soroban WASMs
+        run: stellar contract build
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Rust Tests
+        run: cargo test
+
+  typescript:
+    name: TypeScript SDK, CLI, MCP, API & Web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: E2E (API on an ephemeral port against live Stellar Testnet, read-only)
+        run: pnpm test:e2e

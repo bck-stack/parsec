@@ -1,0 +1,1694 @@
+{
+  "schema": "parsec-live-runs/v1",
+  "description": "Consecutive read-only live guard checks of the Parsec Stellar Testnet deployment (pnpm heartbeat). Nothing was signed or submitted; 0 XLM spent.",
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "contracts": {
+    "vaultAlpha": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+    "priceGuard": "CCHHUN76PJ72DYKGFWD4G2F3OSNLBOFPLOB7ASIXWNXFYDAVCS3274DU",
+    "fleetManager": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK"
+  },
+  "fingerprint": {
+    "algorithm": "SHA-256",
+    "canonicalization": "canonical JSON: keys sorted, no whitespace, undefined omitted, bigint as decimal string; SHA-256 over UTF-8",
+    "fields": [
+      "network",
+      "protocolVersion",
+      "latestLedger",
+      "prices",
+      "vaultAlpha",
+      "simulations",
+      "fleet"
+    ]
+  },
+  "generatedAt": "2026-12-22T18:29:42.280Z",
+  "runCount": 15,
+  "verifiedCount": 15,
+  "runs": [
+    {
+      "run": 1,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:27:57.073Z",
+      "finishedAt": "2026-12-22T18:27:58.152Z",
+      "elapsedMs": 1079,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388083,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388083"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "0f34ba4d38aa5a3972d837cd5787aed0e6e307879feb656733f007e8b0da3ca9"
+    },
+    {
+      "run": 2,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:04.162Z",
+      "finishedAt": "2026-12-22T18:28:04.855Z",
+      "elapsedMs": 693,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388085,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388085"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "2fa9ecba83fd853e995f35b7920b7304f829123674f9e6c7532bf6c449a06781"
+    },
+    {
+      "run": 3,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:10.870Z",
+      "finishedAt": "2026-12-22T18:28:11.503Z",
+      "elapsedMs": 633,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388086,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388086"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "fd95801d3bb7a534e4348402a22dd1076895322d6f2e3e1554f4de48c697e367"
+    },
+    {
+      "run": 4,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:17.508Z",
+      "finishedAt": "2026-12-22T18:28:18.150Z",
+      "elapsedMs": 642,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388087,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388087"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "b787e93eb2d2a843d207fb2204b5d8ec3cefd7ba2acc92a4fde001d6f32b78cb"
+    },
+    {
+      "run": 5,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:24.161Z",
+      "finishedAt": "2026-12-22T18:28:25.112Z",
+      "elapsedMs": 951,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388089,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388089"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "efc619ee22c0c0ddb308b32a36db7f08a9ecc41ba6c09b50f1fe6dd1db662991"
+    },
+    {
+      "run": 6,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:31.114Z",
+      "finishedAt": "2026-12-22T18:28:31.811Z",
+      "elapsedMs": 697,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388090,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388090"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "68452d5b14b2596081283ae9a6981aa0e3310a21fd4f64d1b628eb1c7e24bd98"
+    },
+    {
+      "run": 7,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:37.816Z",
+      "finishedAt": "2026-12-22T18:28:38.632Z",
+      "elapsedMs": 816,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388091,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388091"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "c174024ab2da4e8c7732c8955cab97bc2ccae3752dec793e800fcc68138ae788"
+    },
+    {
+      "run": 8,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:44.648Z",
+      "finishedAt": "2026-12-22T18:28:45.456Z",
+      "elapsedMs": 808,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388093,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388093"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "df59bf20f2f6f41242ece768137d714b7cedbfef338e692662a543bbe506139d"
+    },
+    {
+      "run": 9,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:51.458Z",
+      "finishedAt": "2026-12-22T18:28:52.877Z",
+      "elapsedMs": 1419,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388094,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388094"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "fd6278a1019190d806a6cab5175080cf6c16f9fe00cf7d7cfc29589d009c5e5e"
+    },
+    {
+      "run": 10,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:28:58.887Z",
+      "finishedAt": "2026-12-22T18:28:59.568Z",
+      "elapsedMs": 681,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388096,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388096"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "74e52096815e85d56cdd25a7faa8e01a2cd4b2ee042be8ae2a51642a26497fbd"
+    },
+    {
+      "run": 11,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:29:05.578Z",
+      "finishedAt": "2026-12-22T18:29:06.263Z",
+      "elapsedMs": 685,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388097,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388097"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "ec7316c704a8aa6d79c4ab6e0c1798580a1f7d8518c99093f8f075e53e800d05"
+    },
+    {
+      "run": 12,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:29:12.275Z",
+      "finishedAt": "2026-12-22T18:29:12.958Z",
+      "elapsedMs": 683,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388098,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388098"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "ffedbddf2abfea91329667e97824478307d20b58bfd09080f27a7b838177448d"
+    },
+    {
+      "run": 13,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:29:18.959Z",
+      "finishedAt": "2026-12-22T18:29:19.825Z",
+      "elapsedMs": 866,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388100,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388100"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "b5bc1627581791927fdb8693e8611b7eda6caca553da1be95f5df5348f65b8e9"
+    },
+    {
+      "run": 14,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:29:25.826Z",
+      "finishedAt": "2026-12-22T18:29:29.559Z",
+      "elapsedMs": 3733,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388102,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388102"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "65a538b81813e9410702c9547f758905c6d286f5bfc1c6ac658425100380ae39"
+    },
+    {
+      "run": 15,
+      "source": "heartbeat-script",
+      "startedAt": "2026-12-22T18:29:35.569Z",
+      "finishedAt": "2026-12-22T18:29:42.280Z",
+      "elapsedMs": 6711,
+      "network": "testnet",
+      "protocolVersion": 30,
+      "latestLedger": 6388104,
+      "prices": {
+        "XLM": {
+          "priceUsd": 0.1104503,
+          "priceE7": "1104503",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0
+        },
+        "USDC": {
+          "priceUsd": 0.9997995,
+          "priceE7": "9997995",
+          "timestampMedian": "1797963900",
+          "sourcesUsed": 1,
+          "spreadBps": 0,
+          "depegHealthy": true
+        }
+      },
+      "vaultAlpha": {
+        "contractId": "CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N",
+        "policy": {
+          "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
+          "perTxUsdCapE7": "10000000",
+          "dailyUsdCapE7": "50000000",
+          "minIntervalSecs": "0",
+          "expiresAt": "1829469294",
+          "allowlistCount": 1,
+          "revoked": false
+        },
+        "buckets": {
+          "cold_pq": "187280000",
+          "tax_reserve": "54080000",
+          "agent_hot": "26940000",
+          "total_tracked": "268300000"
+        }
+      },
+      "simulations": {
+        "allow2Xlm": {
+          "amountXlm": 2,
+          "allowed": true,
+          "usdE7": "2209006",
+          "errorCode": "NONE",
+          "errorName": "NONE"
+        },
+        "block20Xlm": {
+          "amountXlm": 20,
+          "allowed": false,
+          "usdE7": null,
+          "errorCode": "ContractError #13",
+          "errorName": "TreasuryError::PerTxCapExceeded"
+        }
+      },
+      "fleet": {
+        "fleetManagerId": "CARRJAM6EWN5HZTVABFVV2ZSYVTZTVCUI4MVUODX6WMHY3GSL5THA7BK",
+        "mode": "NORMAL",
+        "lockdownActive": false,
+        "activeWasmHash": "8c7756f3da5556d46c6908ce6c17ef352de48f88d14b5d39a803c36cbaecc6f4",
+        "pqNonce": "4"
+      },
+      "checks": [
+        {
+          "name": "Soroban RPC on Protocol 30",
+          "pass": true,
+          "detail": "protocolVersion 30, ledger 6388104"
+        },
+        {
+          "name": "Reflector XLM/USD live via parsec-price-guard",
+          "pass": true,
+          "detail": "XLM $0.1105 (1 source, 0 bps)"
+        },
+        {
+          "name": "Reflector USDC/USD inside $0.98 to $1.02",
+          "pass": true,
+          "detail": "USDC $0.9998"
+        },
+        {
+          "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
+          "pass": true,
+          "detail": "per-tx cap $1.00, daily $5.00, 1 allowlisted"
+        },
+        {
+          "name": "agent_spend 2 XLM allowed (simulation)",
+          "pass": true,
+          "detail": "ALLOWED usd_e7 2209006"
+        },
+        {
+          "name": "agent_spend 20 XLM blocked #13 (simulation)",
+          "pass": true,
+          "detail": "TreasuryError::PerTxCapExceeded (ContractError #13)"
+        },
+        {
+          "name": "Fleet NORMAL (get_fleet_status)",
+          "pass": true,
+          "detail": "mode NORMAL, nonce 4"
+        }
+      ],
+      "passed": 7,
+      "total": 7,
+      "verified": true,
+      "submitted": false,
+      "xlmSpent": "0",
+      "fingerprint": "f7985a014ae9991f69544511e46cdcd502f583707b6dc9d0418d03ab4c4efe0e"
+    }
+  ]
+}

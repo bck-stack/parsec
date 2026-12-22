@@ -1,0 +1,559 @@
+import fs from "node:fs";
+import path from "node:path";
+import { hash as sha256 } from "@stellar/stellar-sdk";
+import {
+  PARSEC_CLI_COMMANDS,
+  ParsecRpcClient,
+  type PqAlgorithm,
+  buildPqActionMessage,
+  bytesToHex,
+  decodeSubAccountAddress,
+  encodeSubAccountAddress,
+  generatePqKeypair,
+  hexToBytes,
+  signPqAction,
+} from "@parsec/sdk";
+
+const VAULT_NAMES = ["Vault Alpha", "Vault Beta", "Vault Gamma"] as const;
+
+/** Parses `--max-usd`: a finite number greater than 0 (default 0.50). */
+export function parseMaxUsd(raw: string | boolean | undefined): number {
+  if (raw === undefined) return 0.5;
+  const value = typeof raw === "string" ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`--max-usd must be a number greater than 0, got "${String(raw)}"`);
+  }
+  return value;
+}
+
+/** Parses `--max-tokens`: an integer from 1 to 120, or undefined when absent. */
+export function parseMaxTokens(raw: string | boolean | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const value = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(value) || value < 1 || value > 120) {
+    throw new Error(`--max-tokens must be an integer from 1 to 120, got "${String(raw)}"`);
+  }
+  return value;
+}
+
+/** Normalizes an API origin (`http(s)://host[:port]`) and rejects other schemes. */
+export function normalizeOrigin(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Invalid origin URL: ${raw}`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`Origin must use http or https, got ${url.protocol}`);
+  }
+  return url.origin;
+}
+
+/** Help text generated from the shared command catalog. */
+export function cliHelpText(): string {
+  const width = Math.max(...PARSEC_CLI_COMMANDS.map((c) => c.usage.length));
+  return [
+    "Parsec CLI (Stellar Protocol 30)",
+    "Commands:",
+    ...PARSEC_CLI_COMMANDS.map((c) => `  ${c.usage.padEnd(width)}  ${c.description}`),
+  ].join("\n");
+}
+
+export interface ParsedArgs {
+  command: string;
+  subcommand?: string;
+  positional: string[];
+  flags: Record<string, string | boolean>;
+}
+
+export function parseCliArgs(argv: string[]): ParsedArgs {
+  const positional: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg) continue;
+    if (arg.startsWith("--")) {
+      const key = arg.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        flags[key] = next;
+        i += 1;
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  return {
+    command: positional[0] ?? "help",
+    subcommand: positional[1],
+    positional: positional.slice(1),
+    flags,
+  };
+}
+
+export interface CliDeployments {
+  networkPassphrase: string;
+  rpcUrl: string;
+  contracts: {
+    priceGuardId?: string;
+    fleetManagerId?: string;
+    channelId?: string;
+    treasuryVaults?: string[];
+  };
+}
+
+export function loadDeployments(): CliDeployments {
+  const envRpc = process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org";
+  const envPass =
+    process.env.STELLAR_NETWORK_PASSPHRASE || "Test SDF Network ; September 2015";
+  const candidates = [
+    path.resolve(process.cwd(), "deployments/testnet.json"),
+    path.resolve(process.cwd(), "../../deployments/testnet.json"),
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<CliDeployments>;
+      return {
+        networkPassphrase: raw.networkPassphrase ?? envPass,
+        rpcUrl: raw.rpcUrl ?? envRpc,
+        contracts: {
+          priceGuardId: process.env.PARSEC_PRICE_GUARD_ID || raw.contracts?.priceGuardId,
+          fleetManagerId:
+            process.env.PARSEC_FLEET_MANAGER_ID || raw.contracts?.fleetManagerId,
+          channelId: process.env.PARSEC_CHANNEL_ID || raw.contracts?.channelId,
+          treasuryVaults: raw.contracts?.treasuryVaults ?? [],
+        },
+      };
+    }
+  }
+  return {
+    networkPassphrase: envPass,
+    rpcUrl: envRpc,
+    contracts: {
+      priceGuardId: process.env.PARSEC_PRICE_GUARD_ID,
+      fleetManagerId: process.env.PARSEC_FLEET_MANAGER_ID,
+      channelId: process.env.PARSEC_CHANNEL_ID,
+      treasuryVaults: [],
+    },
+  };
+}
+
+export interface MppChallenge {
+  estimatedUsd?: number | null;
+  channelId?: string | number;
+  rateStroopsPerToken?: string | number;
+  streamPath?: string;
+  settlePath?: string;
+}
+
+export interface MppStreamResult {
+  tokens: string[];
+  text: string;
+  seq: number;
+  cumulativeStroops: string;
+  voucherSigHex: string;
+  usdCost: string | null;
+  xlmPriceUsd: number | null;
+}
+
+export interface MppPayOptions {
+  /** Open the SSE stream after the challenge is accepted (default: true). */
+  stream?: boolean;
+  /** POST the final voucher to `/api/mpp/settle` (default: false). */
+  settle?: boolean;
+  prompt?: string;
+  maxTokens?: number;
+}
+
+export interface MppPayResult {
+  status: number;
+  challenge?: unknown;
+  paid?: unknown;
+  stream?: MppStreamResult;
+  streamError?: string;
+  settlement?: { txHash: string; explorerUrl: string; [key: string]: unknown };
+}
+
+/** Parses a complete `text/event-stream` body into `{ event, data }` records. */
+export function parseSseEvents(body: string): Array<{ event: string; data: string }> {
+  const out: Array<{ event: string; data: string }> = [];
+  for (const block of body.split(/\r?\n\r?\n/)) {
+    if (!block.trim()) continue;
+    let event = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (dataLines.length > 0) out.push({ event, data: dataLines.join("\n") });
+  }
+  return out;
+}
+
+export async function runMppPay(
+  url: string,
+  maxUsd: number,
+  fetchImpl: typeof fetch = fetch,
+  options: MppPayOptions = {}
+): Promise<MppPayResult> {
+  const prompt = options.prompt ?? "Explain Parsec on Stellar Protocol 30";
+  const res1 = await fetchImpl(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ maxUsd, prompt }),
+  });
+
+  if (res1.status !== 402) {
+    const body = await res1.json().catch(() => ({}));
+    return { status: res1.status, paid: body };
+  }
+
+  const challenge = (await res1.json()) as MppChallenge;
+  if (typeof challenge.estimatedUsd !== "number" || !Number.isFinite(challenge.estimatedUsd)) {
+    throw new Error("MPP challenge has no live USD estimate; refusing to pay without a price");
+  }
+  const estimatedUsd = challenge.estimatedUsd;
+  if (estimatedUsd > maxUsd) {
+    throw new Error(
+      `MPP challenge cost $${estimatedUsd.toFixed(4)} exceeds --max-usd $${maxUsd.toFixed(4)}`
+    );
+  }
+
+  if (options.stream === false) {
+    return { status: 402, challenge };
+  }
+
+  const origin = new URL(url).origin;
+  const streamUrl = new URL(challenge.streamPath ?? "/api/mpp/stream", origin);
+  streamUrl.searchParams.set("prompt", prompt);
+  streamUrl.searchParams.set("maxTokens", String(options.maxTokens ?? 12));
+
+  const streamRes = await fetchImpl(streamUrl.toString(), {
+    method: "GET",
+    headers: { accept: "text/event-stream" },
+  });
+  if (streamRes.status !== 200 || typeof (streamRes as Response).text !== "function") {
+    return {
+      status: 402,
+      challenge,
+      streamError: `Stream endpoint returned HTTP ${streamRes.status}`,
+    };
+  }
+
+  const events = parseSseEvents(await streamRes.text());
+  const tokens: string[] = [];
+  interface DoneEvent {
+    finalSeq?: number;
+    cumulativeStroops?: string;
+    voucherSigHex?: string;
+    usdCost?: string | null;
+    xlmPriceUsd?: number | null;
+  }
+  let done = null as DoneEvent | null;
+  for (const ev of events) {
+    const payload = JSON.parse(ev.data) as Record<string, unknown>;
+    if (ev.event === "done") {
+      done = payload as DoneEvent;
+    } else if (ev.event === "message" && typeof payload.token === "string") {
+      tokens.push(payload.token);
+    }
+  }
+  if (!done || !done.finalSeq || !done.cumulativeStroops || !done.voucherSigHex) {
+    return { status: 402, challenge, streamError: "Stream ended without a final voucher" };
+  }
+
+  const stream: MppStreamResult = {
+    tokens,
+    text: tokens.join("").trim(),
+    seq: done.finalSeq,
+    cumulativeStroops: done.cumulativeStroops,
+    voucherSigHex: done.voucherSigHex,
+    usdCost: done.usdCost ?? null,
+    xlmPriceUsd: done.xlmPriceUsd ?? null,
+  };
+
+  if (stream.usdCost !== null && Number(stream.usdCost) > maxUsd) {
+    throw new Error(
+      `Metered stream cost $${stream.usdCost} exceeds --max-usd $${maxUsd.toFixed(4)}; voucher not settled`
+    );
+  }
+
+  if (!options.settle) {
+    return { status: 402, challenge, stream };
+  }
+
+  const settleUrl = new URL(challenge.settlePath ?? "/api/mpp/settle", origin);
+  const settleRes = await fetchImpl(settleUrl.toString(), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      channelId: String(challenge.channelId ?? "1"),
+      cumulativeStroops: stream.cumulativeStroops,
+      seq: stream.seq,
+      signatureHex: stream.voucherSigHex,
+    }),
+  });
+  const settleBody = (await settleRes.json().catch(() => ({}))) as {
+    txHash?: string;
+    explorerUrl?: string;
+    error?: string;
+  };
+  if (settleRes.status !== 200 || !settleBody.txHash) {
+    throw new Error(`Settlement failed: ${settleBody.error ?? `HTTP ${settleRes.status}`}`);
+  }
+
+  return {
+    status: 200,
+    challenge,
+    stream,
+    settlement: settleBody as MppPayResult["settlement"],
+  };
+}
+
+export async function runCliCommand(
+  argv: string[],
+  io: {
+    log: (line: string) => void;
+    fetchImpl?: typeof fetch;
+  } = { log: console.log }
+): Promise<number> {
+  const parsed = parseCliArgs(argv);
+  const deployments = loadDeployments();
+
+  switch (parsed.command) {
+    case "keygen": {
+      const alg = (parsed.flags.alg as PqAlgorithm) || "ml-dsa-65";
+      if (!["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"].includes(alg)) {
+        throw new Error(`Unsupported algorithm: ${alg}`);
+      }
+      const seedHex =
+        typeof parsed.flags.seed === "string" ? hexToBytes(parsed.flags.seed) : undefined;
+      const kp = generatePqKeypair(alg, seedHex);
+      io.log(
+        JSON.stringify(
+          {
+            alg: kp.alg,
+            publicKeyBytes: kp.publicKey.length,
+            pkHashHex: kp.pkHashHex,
+            publicKeyHex: bytesToHex(kp.publicKey).slice(0, 64) + "...",
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
+    case "muxed": {
+      const contractId = parsed.positional[0];
+      const muxedId = parsed.positional[1];
+      if (!contractId || muxedId === undefined) {
+        throw new Error("Usage: parsec muxed <C...> <id>");
+      }
+      const wAddr = encodeSubAccountAddress(contractId, muxedId);
+      io.log(JSON.stringify({ contractId, muxedId, wAddress: wAddr }, null, 2));
+      return 0;
+    }
+
+    case "decode": {
+      const wAddress = parsed.positional[0];
+      if (!wAddress) {
+        throw new Error("Usage: parsec decode <W...>");
+      }
+      const knownVaults = (deployments.contracts.treasuryVaults ?? []).map((id, i) => ({
+        name: VAULT_NAMES[i] ?? `Vault ${i + 1}`,
+        contractId: id,
+      }));
+      io.log(JSON.stringify(decodeSubAccountAddress(wAddress, knownVaults), null, 2));
+      return 0;
+    }
+
+    case "discover": {
+      const raw = parsed.positional[0];
+      if (!raw) {
+        throw new Error("Usage: parsec discover <origin>");
+      }
+      const origin = normalizeOrigin(raw);
+      const res = await (io.fetchImpl ?? fetch)(`${origin}/.well-known/parsec.json`, {
+        headers: { accept: "application/json" },
+      });
+      if (res.status !== 200) {
+        throw new Error(`Discovery failed: ${origin}/.well-known/parsec.json returned HTTP ${res.status}`);
+      }
+      const doc = (await res.json()) as {
+        name?: string;
+        network?: string;
+        protocolVersion?: number;
+        contracts?: Record<string, unknown>;
+        mcp?: { tools?: Array<{ name: string }> };
+        endpoints?: Array<{ method: string; path: string }>;
+      };
+      if (doc.protocolVersion !== 30) {
+        throw new Error(`Unexpected discovery document: protocolVersion ${String(doc.protocolVersion)}`);
+      }
+      io.log(
+        JSON.stringify(
+          {
+            origin,
+            name: doc.name ?? null,
+            network: doc.network ?? null,
+            protocolVersion: doc.protocolVersion,
+            contracts: doc.contracts ?? {},
+            mcpTools: (doc.mcp?.tools ?? []).map((t) => t.name),
+            endpoints: (doc.endpoints ?? []).map((e) => `${e.method} ${e.path}`),
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
+    case "price": {
+      const asset = ((typeof parsed.flags.asset === "string" && parsed.flags.asset) || "XLM").toUpperCase();
+      if (!/^[A-Z0-9]{1,12}$/.test(asset)) {
+        throw new Error(`--asset must be 1 to 12 letters or digits (e.g. XLM, USDC), got "${asset}"`);
+      }
+      if (!deployments.contracts.priceGuardId) {
+        throw new Error("PARSEC_PRICE_GUARD_ID is not configured");
+      }
+      const client = new ParsecRpcClient({
+        rpcUrl: deployments.rpcUrl,
+        networkPassphrase: deployments.networkPassphrase,
+        priceGuardId: deployments.contracts.priceGuardId,
+      });
+      const guarded = await client.getGuardedPriceE7(asset);
+      io.log(
+        JSON.stringify(
+          {
+            asset,
+            priceUsd: Number(guarded.price_e7) / 1e7,
+            priceE7: guarded.price_e7.toString(),
+            sourcesUsed: guarded.sources_used,
+            spreadBps: guarded.spread_bps,
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
+    case "pay": {
+      const url = parsed.positional[0];
+      if (!url) {
+        throw new Error("Usage: parsec pay <url> --max-usd <amount>");
+      }
+      const maxUsd = parseMaxUsd(parsed.flags["max-usd"]);
+      const res = await runMppPay(url, maxUsd, io.fetchImpl ?? fetch, {
+        stream: parsed.flags["no-stream"] !== true,
+        settle: parsed.flags.settle === true,
+        prompt: typeof parsed.flags.prompt === "string" ? parsed.flags.prompt : undefined,
+        maxTokens: parseMaxTokens(parsed.flags["max-tokens"]),
+      });
+      io.log(JSON.stringify(res, null, 2));
+      return 0;
+    }
+
+    case "fleet": {
+      const sub = parsed.subcommand;
+      if (!deployments.contracts.fleetManagerId) {
+        throw new Error("PARSEC_FLEET_MANAGER_ID is not configured");
+      }
+      const client = new ParsecRpcClient({
+        rpcUrl: deployments.rpcUrl,
+        networkPassphrase: deployments.networkPassphrase,
+        fleetManagerId: deployments.contracts.fleetManagerId,
+      });
+      if (sub === "status") {
+        const status = await client.getFleetStatus();
+        const vaults = await client.listFleetVaults();
+        io.log(JSON.stringify({ status, vaults }, null, 2));
+        return 0;
+      }
+      if (sub === "lockdown") {
+        const seedHex = parsed.flags.seed;
+        if (typeof seedHex !== "string") {
+          throw new Error("Usage: parsec fleet lockdown --seed <64-hex-chars>");
+        }
+        const kp = generatePqKeypair("ml-dsa-65", hexToBytes(seedHex));
+        const status = await client.getFleetStatus();
+        const nonce = BigInt((status as { pq_nonce?: bigint | number }).pq_nonce ?? 0);
+        const payloadHash = new Uint8Array(
+          sha256(Buffer.from("FLEET_LOCKDOWN", "utf8"))
+        );
+        const msg = buildPqActionMessage({
+          networkPassphrase: deployments.networkPassphrase,
+          contractId: deployments.contracts.fleetManagerId,
+          actionTag: "fleet_lock",
+          nonce,
+          payloadHash,
+        });
+        const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
+        io.log(
+          JSON.stringify(
+            {
+              action: "activate_fleet_lockdown",
+              fleetManagerId: deployments.contracts.fleetManagerId,
+              nonce: nonce.toString(),
+              signatureBytes: signed.signature.length,
+              signingDurationMs: signed.durationMs,
+              signatureHexPrefix: signed.signatureHex.slice(0, 48) + "...",
+            },
+            null,
+            2
+          )
+        );
+        return 0;
+      }
+      throw new Error("Usage: parsec fleet <status|lockdown>");
+    }
+
+    case "demo": {
+      if (
+        !deployments.contracts.priceGuardId ||
+        !deployments.contracts.fleetManagerId
+      ) {
+        throw new Error("Deployments not found. Run `pnpm deploy:testnet` first.");
+      }
+      const client = new ParsecRpcClient({
+        rpcUrl: deployments.rpcUrl,
+        networkPassphrase: deployments.networkPassphrase,
+        priceGuardId: deployments.contracts.priceGuardId,
+        fleetManagerId: deployments.contracts.fleetManagerId,
+      });
+      const [price, fleet, vaults] = await Promise.all([
+        client.getGuardedPriceE7("XLM"),
+        client.getFleetStatus(),
+        client.listFleetVaults(),
+      ]);
+      io.log(
+        JSON.stringify(
+          {
+            network: "Stellar Testnet (Protocol 30)",
+            xlmUsd: Number(price.price_e7) / 1e7,
+            fleetLockdownActive: (fleet as { lockdown_active?: boolean }).lockdown_active,
+            vaultCount: vaults.length,
+            explorerLinks: {
+              priceGuard: `https://stellar.expert/explorer/testnet/contract/${deployments.contracts.priceGuardId}`,
+              fleetManager: `https://stellar.expert/explorer/testnet/contract/${deployments.contracts.fleetManagerId}`,
+            },
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
+    default: {
+      io.log(cliHelpText());
+      return 0;
+    }
+  }
+}

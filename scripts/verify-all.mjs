@@ -1,0 +1,355 @@
+// One-command judge verifier: checks the live Testnet deployment, the recorded proofs, the
+// offline recovery bundle, the committed live guard heartbeat log, and the discovery, stats
+// and stats-view routes of a temporary API instance.
+// Read-only: nothing is submitted and 0 XLM is spent. Exits 0 only when every check passes.
+//
+// Usage: node scripts/verify-all.mjs   (or: pnpm verify:judge)
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const API_DIST = path.join(ROOT, "apps/api/dist");
+const SDK_DIST = path.join(ROOT, "packages/sdk/dist/index.js");
+const RECOVERY_HTML = path.join(ROOT, "recovery/parsec-recovery.html");
+const LIVE_RUNS = path.join(ROOT, "deployments/live-runs.json");
+const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
+const MIN_RECORDED_RUNS = 15;
+const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
+
+const P30_AUTH_TX = "ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154";
+const RECOVERY_CLI_TX = "a13f3d8451cfbcfbc1f89f718a0d30978ddbb972ab1f2f8061d914f3589b797d";
+/** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 535,000+ ledgers. */
+const MIN_TTL_LEDGERS = 120_960;
+const USDC_DEPEG_TOLERANCE = 0.02;
+const CDN_HOST_RE = /(unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|ajax\.googleapis\.com|fonts\.googleapis\.com|esm\.sh|skypack\.dev)/i;
+
+const results = [];
+
+async function check(name, fn) {
+  const started = Date.now();
+  try {
+    const detail = await fn();
+    results.push({ name, ok: true, detail: String(detail ?? ""), ms: Date.now() - started });
+  } catch (err) {
+    results.push({ name, ok: false, detail: err instanceof Error ? err.message : String(err), ms: Date.now() - started });
+  }
+}
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function short(val, head = 8, tail = 6) {
+  return val.length <= head + tail + 3 ? val : `${val.slice(0, head)}...${val.slice(-tail)}`;
+}
+
+async function txStatus(server, hash) {
+  try {
+    const tx = await server.getTransaction(hash);
+    if (tx.status === "SUCCESS" || tx.status === "FAILED") return { status: tx.status, ledger: tx.ledger, via: "rpc" };
+  } catch {
+    // fall back to Horizon below
+  }
+  const res = await fetch(`${HORIZON_URL}/transactions/${hash}`, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) return { status: `HTTP ${res.status}`, ledger: null, via: "horizon" };
+  const body = await res.json();
+  return { status: body.successful ? "SUCCESS" : "FAILED", ledger: body.ledger, via: "horizon" };
+}
+
+async function startTemporaryApi() {
+  for (const file of ["app.js", "config.js", "relay.js"]) {
+    if (!fs.existsSync(path.join(API_DIST, file))) {
+      throw new Error(`apps/api/dist/${file} not found. Run pnpm build first.`);
+    }
+  }
+  process.chdir(ROOT);
+  const { createApp } = await import(pathToFileURL(path.join(API_DIST, "app.js")).href);
+  const { loadApiConfig } = await import(pathToFileURL(path.join(API_DIST, "config.js")).href);
+  const { LiveStellarRelay } = await import(pathToFileURL(path.join(API_DIST, "relay.js")).href);
+  const config = loadApiConfig();
+  const app = createApp({ config, relay: new LiveStellarRelay(config), telegramSender: null });
+  const server = await new Promise((resolve, reject) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    s.once("error", reject);
+  });
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    close: () =>
+      new Promise((r) => {
+        server.close(() => r());
+        server.closeAllConnections?.();
+      }),
+  };
+}
+
+async function main() {
+  assert(fs.existsSync(SDK_DIST), "packages/sdk/dist not found. Run pnpm build first.");
+  const { StellarSdk, ParsecRpcClient, buildPqWithdrawPayloadHash, bytesToHex, statsPayloadHash, verifyLiveGuardRun } = await import(
+    pathToFileURL(SDK_DIST).href
+  );
+  const { Contract, rpc, xdr } = StellarSdk;
+  const deploy = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8"));
+  const server = new rpc.Server(deploy.rpcUrl);
+  const c = deploy.contracts;
+  const instances = [
+    ["priceGuard", c.priceGuardId],
+    ["fleetManager", c.fleetManagerId],
+    ["channel", c.channelId],
+    ["vaultAlpha", c.treasuryVaults[0]],
+    ["vaultBeta", c.treasuryVaults[1]],
+    ["vaultGamma", c.treasuryVaults[2]],
+  ];
+
+  await check("1. Soroban Testnet RPC on Protocol 30", async () => {
+    const [network, latest] = await Promise.all([server.getNetwork(), server.getLatestLedger()]);
+    assert(network.protocolVersion === 30, `protocolVersion is ${network.protocolVersion}`);
+    assert(network.passphrase === deploy.networkPassphrase, "network passphrase mismatch");
+    return `protocolVersion 30, ledger ${latest.sequence}`;
+  });
+
+  let ttlRows = [];
+  await check("2. 6 deployed contract instances exist", async () => {
+    const keys = instances.map(([, id]) => new Contract(id).getFootprint());
+    const res = await server.getLedgerEntries(...keys);
+    const found = new Map(res.entries.map((e) => [Buffer.from(e.key.toXDR()).toString("base64"), e]));
+    const missing = instances.filter((_, i) => !found.has(Buffer.from(keys[i].toXDR()).toString("base64")));
+    assert(missing.length === 0, `missing: ${missing.map(([n]) => n).join(", ")}`);
+    ttlRows = instances.map(([name], i) => ({
+      name,
+      remaining: found.get(Buffer.from(keys[i].toXDR()).toString("base64")).liveUntilLedgerSeq - res.latestLedger,
+    }));
+    return instances.map(([n]) => n).join(", ");
+  });
+
+  await check("2b. Instance + WASM TTL >= 7 days", async () => {
+    const codeKeys = Object.entries(deploy.wasmHashes).map(([name, hash]) => [
+      `${name} wasm`,
+      xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") })),
+    ]);
+    const res = await server.getLedgerEntries(...codeKeys.map(([, k]) => k));
+    const byKey = new Map(res.entries.map((e) => [Buffer.from(e.key.toXDR()).toString("base64"), e.liveUntilLedgerSeq]));
+    const rows = [
+      ...ttlRows,
+      ...codeKeys.map(([name, k]) => ({ name, remaining: (byKey.get(Buffer.from(k.toXDR()).toString("base64")) ?? 0) - res.latestLedger })),
+    ];
+    assert(rows.length === 11, `expected 11 entries, got ${rows.length}`);
+    const low = rows.filter((r) => r.remaining < MIN_TTL_LEDGERS);
+    assert(low.length === 0, `below horizon: ${low.map((r) => `${r.name} (${r.remaining})`).join(", ")}; run pnpm extend:ttl`);
+    const min = Math.min(...rows.map((r) => r.remaining));
+    return `11/11 entries, min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
+  });
+
+  await check("2c. Persistent contract data TTL >= 7 days", async () => {
+    const { buildPersistentDataCandidates, readLiveUntil } = await import(pathToFileURL(path.join(ROOT, "scripts/lib/ttl-targets.mjs")).href);
+    const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
+    const { latest, ttl } = await readLiveUntil(server, candidates);
+    const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
+    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha AgentHot XLM", "channel #1 state", "fleetManager FleetVaults registry"]) {
+      assert(live.some((r) => r.name === critical), `critical entry ${critical} not found on-chain`);
+    }
+    const low = live.filter((r) => r.remaining < MIN_TTL_LEDGERS);
+    assert(low.length === 0, `below horizon: ${low.map((r) => `${r.name} (${r.remaining})`).join(", ")}; run pnpm extend:ttl`);
+    const min = Math.min(...live.map((r) => r.remaining));
+    return `${live.length} live data entries (vault buckets, policy, channel #1, fleet registry), min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
+  });
+
+  await check("3. Reflector XLM + USDC via parsec-price-guard", async () => {
+    const client = new ParsecRpcClient({ rpcUrl: deploy.rpcUrl, networkPassphrase: deploy.networkPassphrase, priceGuardId: c.priceGuardId });
+    const [xlm, usdc] = await Promise.all([client.getGuardedPriceE7("XLM"), client.getGuardedPriceE7("USDC")]);
+    const xlmUsd = Number(xlm.price_e7) / 1e7;
+    const usdcUsd = Number(usdc.price_e7) / 1e7;
+    assert(xlmUsd > 0, "XLM price is not positive");
+    assert(Math.abs(usdcUsd - 1) <= USDC_DEPEG_TOLERANCE, `USDC depeg: $${usdcUsd}`);
+    return `XLM $${xlmUsd.toFixed(4)}, USDC $${usdcUsd.toFixed(4)} (depeg-healthy, band $0.98 to $1.02)`;
+  });
+
+  await check("4. Proof txs __check_auth + recovery pq_withdraw", async () => {
+    const [auth, recovery] = await Promise.all([txStatus(server, P30_AUTH_TX), txStatus(server, RECOVERY_CLI_TX)]);
+    assert(auth.status === "SUCCESS", `ae9318c4... is ${auth.status}`);
+    assert(recovery.status === "SUCCESS", `a13f3d84... is ${recovery.status}`);
+    assert(deploy.proofs?.customAccountCheckAuth?.txHash === P30_AUTH_TX, "deployments/testnet.json __check_auth proof differs");
+    assert(deploy.proofs?.pqWithdrawRecoveryCli?.txHash === RECOVERY_CLI_TX, "deployments/testnet.json recovery proof differs");
+    return `${short(P30_AUTH_TX)} SUCCESS @${auth.ledger} (${auth.via}), ${short(RECOVERY_CLI_TX)} SUCCESS @${recovery.ledger} (${recovery.via})`;
+  });
+
+  await check("5. Offline recovery HTML: 0 external scripts, payload parity", async () => {
+    assert(fs.existsSync(RECOVERY_HTML), "recovery/parsec-recovery.html not found; run pnpm build");
+    const html = fs.readFileSync(RECOVERY_HTML, "utf8");
+    const srcScripts = html.match(/<script[^>]*\bsrc\s*=/gi) ?? [];
+    assert(srcScripts.length === 0, `${srcScripts.length} <script src=> tags`);
+    const externalLinks = html.match(/<link[^>]+href\s*=\s*["']https?:/gi) ?? [];
+    assert(externalLinks.length === 0, `${externalLinks.length} external <link> tags`);
+    assert(!CDN_HOST_RE.test(html), `CDN URL found: ${html.match(CDN_HOST_RE)?.[0]}`);
+    assert(html.includes("parsec/v1"), "ML-DSA context parsec/v1 not embedded");
+    const { loadRecoveryPayloadModule } = await import(pathToFileURL(path.join(ROOT, "scripts/lib/load-recovery-payload.mjs")).href);
+    const recoveryMod = await loadRecoveryPayloadModule();
+    const proof = deploy.proofs.pqWithdrawRecoveryCli;
+    const offlineHex = recoveryMod.bytesToHex(recoveryMod.buildPqWithdrawPayloadHash(proof.withdrawParams));
+    const sdkHex = bytesToHex(buildPqWithdrawPayloadHash(proof.withdrawParams));
+    assert(offlineHex === proof.payloadHashHex, `offline signer hash ${offlineHex} != recorded ${proof.payloadHashHex}`);
+    assert(sdkHex === offlineHex, "SDK and offline signer payload hashes differ");
+    return `${Buffer.byteLength(html).toLocaleString("en-US")} bytes, 0 <script src>, 0 CDN, payload_hash ${short(offlineHex)} matches tx ${short(RECOVERY_CLI_TX)}`;
+  });
+
+  await check("5b. deployments/live-runs.json: >= 15 valid SHA-256 heartbeat runs", async () => {
+    assert(fs.existsSync(LIVE_RUNS), "deployments/live-runs.json not found; run pnpm heartbeat");
+    const file = JSON.parse(fs.readFileSync(LIVE_RUNS, "utf8"));
+    const runs = Array.isArray(file.runs) ? file.runs : [];
+    assert(file.schema === "parsec-live-runs/v1", `schema ${file.schema}`);
+    assert(runs.length >= MIN_RECORDED_RUNS, `${runs.length} runs, expected >= ${MIN_RECORDED_RUNS}`);
+    assert(file.runCount === runs.length, `runCount ${file.runCount} != ${runs.length}`);
+    const bad = runs.filter((r) => !verifyLiveGuardRun(r).valid || !r.verified || r.protocolVersion !== 30 || r.submitted !== false || r.xlmSpent !== "0");
+    assert(bad.length === 0, `${bad.length} run(s) fail SHA-256 re-verification (first: #${bad[0]?.run})`);
+    const ledgers = runs.map((r) => r.latestLedger);
+    const blocks = runs.filter((r) => r.simulations.block20Xlm.errorCode === "ContractError #13").length;
+    return `${runs.length}/${runs.length} fingerprints re-derived, all 7/7 PASS, ledgers ${Math.min(...ledgers)} to ${Math.max(...ledgers)}, ${blocks} x #13 blocks`;
+  });
+
+  let api = null;
+  await check("6a. Temporary API starts (ephemeral port)", async () => {
+    api = await startTemporaryApi();
+    const res = await fetch(`${api.url}/api/health`);
+    assert(res.status === 200, `/api/health returned ${res.status}`);
+    return api.url;
+  });
+
+  if (api) {
+    const base = api.url;
+    await check("6b. GET /llms.txt", async () => {
+      const res = await fetch(`${base}/llms.txt`);
+      const text = await res.text();
+      assert(res.status === 200, `HTTP ${res.status}`);
+      assert(res.headers.get("content-type")?.startsWith("text/plain"), `content-type ${res.headers.get("content-type")}`);
+      for (const id of [c.priceGuardId, c.fleetManagerId, c.channelId, ...c.treasuryVaults]) {
+        assert(text.includes(id), `missing contract ${id}`);
+      }
+      assert(!/[\u2013\u2014]/.test(text), "contains an em or en dash");
+      return `${text.length.toLocaleString("en-US")} chars, all 6 contract IDs`;
+    });
+
+    await check("6c. GET /skill.md", async () => {
+      const res = await fetch(`${base}/skill.md`);
+      const text = await res.text();
+      assert(res.status === 200, `HTTP ${res.status}`);
+      assert(res.headers.get("content-type")?.startsWith("text/markdown"), `content-type ${res.headers.get("content-type")}`);
+      assert(text.includes("@parsec/mcp") && text.includes("/api/demo/simulate-spend"), "playbook sections missing");
+      return `${text.length.toLocaleString("en-US")} chars`;
+    });
+
+    await check("6d. GET /.well-known/parsec.json", async () => {
+      const res = await fetch(`${base}/.well-known/parsec.json`);
+      const doc = await res.json();
+      assert(res.status === 200, `HTTP ${res.status}`);
+      assert(doc.protocolVersion === 30, `protocolVersion ${doc.protocolVersion}`);
+      assert(doc.contracts.priceGuard === c.priceGuardId && doc.contracts.channel === c.channelId, "contract IDs differ");
+      assert(doc.contracts.vaults.length === 3, "expected 3 vaults");
+      assert(doc.mcp.tools.length >= 9, `only ${doc.mcp.tools.length} MCP tools`);
+      return `${doc.mcp.tools.length} MCP tools, ${doc.endpoints.length} endpoints, rate ${doc.mpp.rateStroopsPerToken} stroops/token`;
+    });
+
+    await check("6e. GET /api/audit-log.csv", async () => {
+      const res = await fetch(`${base}/api/audit-log.csv`);
+      const text = await res.text();
+      assert(res.status === 200, `HTTP ${res.status}`);
+      assert(res.headers.get("content-type")?.startsWith("text/csv"), `content-type ${res.headers.get("content-type")}`);
+      const lines = text.trim().split(/\r\n/);
+      assert(lines[0] === "source,timestamp,kind,label,function,contract,txHash,ledger,cpuInstructions,detail,explorerUrl", "unexpected header");
+      const proofRows = lines.filter((l) => l.startsWith("deployment-proof,"));
+      assert(proofRows.length === 11, `expected 11 proof rows, got ${proofRows.length}`);
+      const eventRows = lines.filter((l) => l.startsWith("rpc-event,")).length;
+      return `${lines.length - 1} rows (11 proofs, ${eventRows} recent RPC events)`;
+    });
+
+    await check("6f. POST /api/demo/verify-p30-auth", async () => {
+      const res = await fetch(`${base}/api/demo/verify-p30-auth`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      const body = await res.json();
+      assert(res.status === 200, `HTTP ${res.status}: ${body.error}`);
+      assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
+      assert(body.submitted === false && body.xlmSpent === "0", "verification must not submit");
+      return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug ${body.recordingModeBugConfirmed ? "reproduced" : "not reproduced"}`;
+    });
+
+    await check("6g. POST /mcp remote MCP (initialize, tools/list, tools/call)", async () => {
+      const call = async (id, method, params) => {
+        const res = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }),
+        });
+        assert(res.status === 200, `${method} returned HTTP ${res.status}`);
+        return res.json();
+      };
+      const init = await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "verify-all", version: "1" } });
+      assert(init.result?.capabilities?.tools, "initialize has no tools capability");
+      const list = await call(2, "tools/list");
+      assert(list.result.tools.length === 9, `tools/list returned ${list.result.tools.length} tools`);
+      const decoded = await call(3, "tools/call", { name: "parsec_decode_muxed_address", arguments: { wAddress: deploy.sampleMuxedAddress } });
+      assert(decoded.result?.structuredContent?.vaultName === "Vault Alpha", "decode did not resolve Vault Alpha");
+      const bad = await call(4, "tools/call", { name: "parsec_simulate_spend", arguments: { amountXlm: 0 } });
+      assert(bad.error?.code === -32602, "invalid arguments did not return -32602");
+      return `protocol ${init.result.protocolVersion}, 9 tools, decode #${decoded.result.structuredContent.muxedId} -> Vault Alpha, bad args -> -32602`;
+    });
+
+    await check("6h. Signed webhook: emit, list, verify, tamper", async () => {
+      const json = { "content-type": "application/json" };
+      const emitted = await (await fetch(`${base}/api/webhooks/test`, { method: "POST", headers: json, body: "{}" })).json();
+      const ev = emitted.event;
+      assert(/^sha256=[0-9a-f]{64}$/.test(ev?.signatureHeader ?? ""), "missing sha256 signature header");
+      const list = await (await fetch(`${base}/api/webhooks/events`)).json();
+      assert(list.events.some((e) => e.id === ev.id), "event not listed");
+      const verify = async (payloadJson) =>
+        (await fetch(`${base}/api/webhooks/verify`, { method: "POST", headers: json, body: JSON.stringify({ payloadJson, signatureHeader: ev.signatureHeader }) })).json();
+      assert((await verify(ev.payloadJson)).valid === true, "valid signature rejected");
+      assert((await verify(ev.payloadJson.replace('"amountXlm":20', '"amountXlm":21'))).valid === false, "tampered payload accepted");
+      return `${ev.eventType} ${short(ev.signatureHeader, 15, 6)} VALID, tampered INVALID, key ${list.verification.keyFingerprint.slice(0, 15)}...`;
+    });
+
+    await check("6i. GET /api/stats (SHA-256 sealed) + POST /api/stats/check", async () => {
+      const stats = await (await fetch(`${base}/api/stats`)).json();
+      assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}`);
+      assert(stats.contracts.deployed === 6 && stats.proofs.count === 11, `${stats.contracts.deployed} contracts, ${stats.proofs.count} proofs`);
+      assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
+      assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded run fails API re-verification");
+      assert(stats.liveErrors.length === 0, `live errors: ${stats.liveErrors.join("; ")}`);
+      assert(statsPayloadHash(stats) === stats.sha256, "stats sha256 does not re-derive");
+      const res = await fetch(`${base}/api/stats/check`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      const body = await res.json();
+      assert(res.status === 201, `check HTTP ${res.status}: ${body.error}`);
+      assert(body.run.verified === true && verifyLiveGuardRun(body.run).valid, `live check ${body.run.passed}/${body.run.total}`);
+      return `ledger ${stats.latestLedger}, ${stats.heartbeat.recordedRuns} recorded runs, TTL ${stats.ttl.status}, sha256 re-derived; live check ${body.run.passed}/${body.run.total} PASS`;
+    });
+
+    await check("6j. GET /?view=stats (Live Stats view)", async () => {
+      const res = await fetch(`${base}/?view=stats`);
+      const html = await res.text();
+      assert(res.status === 200 && html.includes('id="root"'), `HTTP ${res.status}`);
+      const js = fs
+        .readdirSync(WEB_ASSETS)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(WEB_ASSETS, f), "utf8"))
+        .join("\n");
+      for (const needle of ["Verify SHA-256 Integrity", "SHA-256 VERIFIED", "Run Live Guard Check Now", "/api/stats"]) {
+        assert(js.includes(needle), `web bundle is missing "${needle}"`);
+      }
+      return "SPA route 200, bundle has the stats view and SHA-256 verifier";
+    });
+
+    await api.close();
+  }
+
+  const nameWidth = Math.max(...results.map((r) => r.name.length));
+  const line = "-".repeat(nameWidth + 70);
+  console.log(`\nParsec judge verifier (Stellar Testnet, read-only, 0 XLM spent)\n${line}`);
+  for (const r of results) {
+    console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name.padEnd(nameWidth)}  ${String(r.ms).padStart(5)} ms  ${r.detail}`);
+  }
+  const passed = results.filter((r) => r.ok).length;
+  console.log(`${line}\n${passed}/${results.length} checks passed${passed === results.length ? " (100% PASS)" : ""}`);
+  process.exit(passed === results.length ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.stack : err);
+  process.exit(1);
+});

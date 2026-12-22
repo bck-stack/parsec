@@ -1,0 +1,167 @@
+# Parsec Agent Playbook
+
+This playbook shows an autonomous agent or treasury client how to use Parsec on Stellar Testnet (protocol 30). Every step uses a real endpoint, MCP tool, or CLI command from this repository. Contract IDs come from `deployments/testnet.json` and are also served by `GET /.well-known/parsec.json`.
+
+Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account.
+
+## 0. Discover the deployment in one call
+
+```bash
+curl -s http://127.0.0.1:8787/.well-known/parsec.json
+```
+
+The response holds `protocolVersion` (30), the live contract IDs (`priceGuard`, `fleetManager`, `channel`, `vaults[]`), WASM hashes, MPP pricing (`rateStroopsPerToken` = `10000`), the MCP tool catalog with input schemas, the CLI command list, and every endpoint URL. The CLI equivalent is `parsec discover http://127.0.0.1:8787`.
+
+## 1. Connect over MCP
+
+Both transports expose the same 9 tools from the shared catalog in `@parsec/sdk`.
+
+### 1a. Live remote HTTP MCP (no clone, no build)
+
+`POST <origin>/mcp` is a stateless Streamable HTTP MCP endpoint (JSON-RPC 2.0: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). Test it with one line:
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Call a tool:
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/mcp -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parsec_decode_muxed_address","arguments":{"wAddress":"WAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSAAAAAAAAAAPWVKFG"}}}'
+```
+
+Generic HTTP MCP client configuration:
+
+```json
+{ "mcpServers": { "parsec": { "type": "http", "url": "http://127.0.0.1:8787/mcp" } } }
+```
+
+Errors follow JSON-RPC 2.0: `-32700` malformed JSON, `-32600` invalid request, `-32601` unknown method, `-32602` unknown tool or arguments outside the catalog bounds. A tool that fails while running returns `isError: true` with a one-line reason. `GET /mcp` returns the capabilities and tool catalog.
+
+### 1b. Local stdio MCP (`@parsec/mcp`)
+
+Build once with `pnpm install && pnpm build`, then register the stdio server in your MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "parsec": {
+      "command": "node",
+      "args": ["<parsec-checkout>/packages/mcp/dist/index.js"],
+      "env": { "PARSEC_API_URL": "http://127.0.0.1:8787" }
+    }
+  }
+}
+```
+
+Call `parsec_network_status` first. Continue only when it reports `protocolVersion: 30` and `fleetLockdownActive: false`. During a fleet lockdown every agent entry point fails with `LockdownError::FleetEmergencyLockdown (#100)`.
+
+| Tool | Inputs | Purpose |
+|---|---|---|
+| `parsec_network_status` | none | Ledger, contract IDs, fleet lockdown state |
+| `parsec_check_price_guard` | `assetSymbol` (default `XLM`) | Live SEP-40 median price; `USDC` adds `depegHealthy` |
+| `parsec_create_muxed_address` | `contractId`, `muxedId` | Encode a CAP-84 `W...` sub-account |
+| `parsec_decode_muxed_address` | `wAddress` | Decode `W...` into base `C...`, `u64` ID, and target vault |
+| `parsec_simulate_spend` | `amountXlm`, `recipient?` | Simulate `agent_spend` against `AgentPolicy` and the USD cap |
+| `parsec_simulate_agent_spend` | `attack?` | Run a red-team preset |
+| `parsec_stream_mpp_call` | `prompt`, `maxUsd`, `maxTokens?` | Pay an HTTP 402 MPP stream under a USD cap |
+| `parsec_verify_p30_auth` | none | Re-verify the `CustomAccount::__check_auth` proof live |
+| `parsec_fleet_status` | none | Fleet status and vault list |
+
+## 2. Check prices before any spend
+
+```bash
+parsec price --asset XLM
+parsec price --asset USDC
+```
+
+Treat USDC as healthy only inside `$0.98` to `$1.02` (`depegHealthy: true` in `GET /api/state` under `usdcPriceGuard`). If the price guard cannot reach quorum it returns `GuardError::InsufficientQuorum (#4)`, and no USD-capped action can proceed.
+
+## 3. Simulate a spend before submitting it
+
+The live Vault Alpha policy is guardian-signed: `$1.00` per transaction, `$5.00` per day, and the sponsor account is the only allowlisted recipient. Simulate first:
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/demo/simulate-spend \
+  -H 'content-type: application/json' -d '{"amountXlm": 2}'
+```
+
+- `allowed: true` returns the exact on-chain `usdE7` that `agent_spend` would charge against the cap.
+- `allowed: false` returns the decoded contract error, for example `TreasuryError::PerTxCapExceeded (#13)` for `20 XLM`, or `TreasuryError::RecipientNotAllowlisted (#10)` for an unlisted recipient.
+- `amountXlm` must be a number in `(0, 1000000]`; anything else returns HTTP 400.
+
+Submit a real spend only after the simulation returns `allowed: true`.
+
+## 4. Pay an HTTP 402 MPP stream (`@parsec/cli`)
+
+```bash
+parsec pay http://127.0.0.1:8787/api/mpp/inference --max-usd 0.50 --max-tokens 12 --settle
+```
+
+1. `POST /api/mpp/inference` answers `402 Payment Required` with a `WWW-Authenticate: Payment method="stellar"` header and an `estimatedUsd` priced from the live Reflector XLM/USD median.
+2. The CLI refuses to pay when `estimatedUsd` is missing or above `--max-usd`.
+3. `GET /api/mpp/stream` sends one SSE token per voucher. Each voucher is an Ed25519 signature over the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token.
+4. With `--settle`, the final voucher goes to `POST /api/mpp/settle`, which runs `settle_voucher` on `parsec-channel` and then `reconcile_direct_muxed_deposit`, so the delta lands in the 70/20/10 buckets of `W... #4021` on Vault Alpha.
+
+Without `--settle` the stream runs and nothing is submitted on-chain.
+
+## 5. Verify a CAP-84 `W...` deposit address before funding it
+
+```bash
+parsec muxed CAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSM2N 4021
+parsec decode WAFKODK5FZF7OT4XCTRNP5SIZVPOXR2M22EZZ3D4Q26K2EJCVMGCSAAAAAAAAAAPWVKFG
+```
+
+Check that the decoded base contract is one of the three vaults (Vault Alpha, Vault Beta, Vault Gamma) listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
+
+A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `ColdPq`, 20% `TaxReserve`, 10% `AgentHot`, with the rounding remainder in `AgentHot`. For `10 XLM` that is `7.0000000`, `2.0000000` and `1.0000000` XLM.
+
+## 6. Re-verify the Protocol 30 custom-account proof
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
+```
+
+The endpoint confirms transaction `ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the public Testnet demo key, and simulates the same `XLM SAC.approve` call twice: once in recording mode (expected to fail with `host.0.storage.try_borrow_mut`) and once in enforcing mode with an explicit ML-DSA-65 `SorobanAuthorizationEntry` (expected to pass). `liveRpcVerified: true` means all three checks passed. Nothing is submitted and 0 XLM is spent.
+
+## 7. Export the audit trail
+
+```bash
+curl -s http://127.0.0.1:8787/api/audit-log
+curl -s -o parsec-audit-log.csv http://127.0.0.1:8787/api/audit-log.csv
+```
+
+The log combines the 11 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
+
+## 8. Subscribe to signed policy and kill-switch alerts
+
+Every blocked spend simulation, blocked red-team attack, and fleet lockdown or restore emits a webhook event signed with HMAC-SHA256. The header `X-Parsec-Signature-256` carries `sha256=<hex>` over the exact bytes of `payloadJson`.
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/webhooks/test
+curl -s http://127.0.0.1:8787/api/webhooks/events
+curl -s -X POST http://127.0.0.1:8787/api/webhooks/verify -H 'content-type: application/json' \
+  -d '{"payloadJson":"<payloadJson from the event>","signatureHeader":"sha256=<hex>"}'
+```
+
+| `eventType` | Trigger |
+|---|---|
+| `policy.cap_exceeded` | `#13` per-tx or `#14` daily USD cap |
+| `policy.recipient_not_allowlisted` | `#10` recipient outside `AgentPolicy.allowlist` |
+| `oracle.guard_tripped` | `GuardError` from the price guard (for example `#4`) |
+| `fleet.lockdown_blocked` | `#100` while the fleet runs the lockdown image |
+| `fleet.lockdown_activated` / `fleet.restored` | ML-DSA-65 guardian lockdown or restore transaction |
+
+Verify against `payloadJson` byte for byte; never re-serialize it first. The signing key comes from `PARSEC_WEBHOOK_SECRET` (at least 32 characters) or is generated per API process; only its fingerprint is published.
+
+## Error codes an agent should handle
+
+| Code | Meaning | Action |
+|---|---|---|
+| `TreasuryError::RecipientNotAllowlisted (#10)` | Recipient is not in `AgentPolicy.allowlist` | Do not retry; ask the guardian |
+| `TreasuryError::PerTxCapExceeded (#13)` | Spend is above the per-transaction USD cap | Split or reduce the amount |
+| `GuardError::InsufficientQuorum (#4)` | No fresh oracle price | Wait and re-check prices |
+| `LockdownError::FleetEmergencyLockdown (#100)` | Fleet runs the lockdown image | Stop; only ML-DSA guardian recovery works |
+| HTTP 402 | Payment required | Pay with vouchers under your USD cap |
+| HTTP 429 | API rate limit | Back off and retry later |

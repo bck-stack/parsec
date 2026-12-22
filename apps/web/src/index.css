@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #090C12;
+    color: #F4F1EA;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  .mono-tabular {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes topology-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.topology-flow {
+  stroke-dasharray: 6 6;
+  animation: topology-dash 1.2s linear infinite;
+}
+
+@keyframes waterfall-flash {
+  0% {
+    filter: brightness(1.9);
+  }
+  100% {
+    filter: brightness(1);
+  }
+}
+
+.waterfall-flash {
+  animation: waterfall-flash 1.6s ease-out 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topology-flow,
+  .waterfall-flash {
+    animation: none;
+  }
+}

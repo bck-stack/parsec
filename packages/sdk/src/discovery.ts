@@ -1,0 +1,235 @@
+/**
+ * Machine-readable catalog of the Parsec agent surface (MCP tools, CLI commands, HTTP
+ * endpoints, MPP pricing). Shared by `@parsec/mcp` (tool registration) and `apps/api`
+ * (`/.well-known/parsec.json`) so the advertised schema never drifts from the real one.
+ */
+
+export interface McpToolInputSpec {
+  name: string;
+  type: "string" | "number" | "integer" | "enum";
+  required: boolean;
+  description: string;
+  enumValues?: readonly string[];
+  /** Inclusive lower bound for numeric inputs. */
+  minimum?: number;
+  /** Exclusive lower bound for numeric inputs. */
+  exclusiveMinimum?: number;
+  /** Inclusive upper bound for numeric inputs. */
+  maximum?: number;
+  /** Value used when an optional input is omitted. */
+  defaultValue?: string | number;
+}
+
+export interface McpToolSpec {
+  name: string;
+  description: string;
+  inputs: readonly McpToolInputSpec[];
+  /** True when the tool can move funds or submit a transaction. */
+  mutating: boolean;
+}
+
+export const REDTEAM_ATTACKS = [
+  "over_usd_cap",
+  "unlisted_recipient",
+  "stale_oracle",
+  "divergent_oracle",
+  "locked_vault_agent",
+] as const;
+export type RedteamAttackName = (typeof REDTEAM_ATTACKS)[number];
+
+export const PARSEC_MCP_TOOLS: readonly McpToolSpec[] = [
+  {
+    name: "parsec_network_status",
+    description: "Live Stellar Protocol 30 ledger, deployed Parsec contract IDs, and fleet lockdown state.",
+    inputs: [],
+    mutating: false,
+  },
+  {
+    name: "parsec_create_muxed_address",
+    description: "Generates a CAP-84 W... muxed contract sub-account address for a vault and 64-bit ID.",
+    inputs: [
+      { name: "contractId", type: "string", required: true, description: "Soroban C... treasury contract ID" },
+      { name: "muxedId", type: "string", required: true, description: "Unsigned 64-bit sub-account ID as a decimal string" },
+    ],
+    mutating: false,
+  },
+  {
+    name: "parsec_decode_muxed_address",
+    description: "Decodes a CAP-84 W... address into its base C... contract, u64 ID, and target Parsec vault.",
+    inputs: [{ name: "wAddress", type: "string", required: true, description: "CAP-84 W... muxed contract address" }],
+    mutating: false,
+  },
+  {
+    name: "parsec_check_price_guard",
+    description: "Queries live SEP-40 multi-oracle median USD price and spread from parsec-price-guard.",
+    inputs: [
+      {
+        name: "assetSymbol",
+        type: "string",
+        required: false,
+        description: "Asset symbol (e.g. XLM, USDC, BTC); default XLM",
+        defaultValue: "XLM",
+      },
+    ],
+    mutating: false,
+  },
+  {
+    name: "parsec_stream_mpp_call",
+    description: "Executes a paid HTTP 402 MPP streaming call with per-token off-chain vouchers under a USD cap.",
+    inputs: [
+      { name: "prompt", type: "string", required: true, description: "Prompt for the metered MPP inference stream" },
+      {
+        name: "maxUsd",
+        type: "number",
+        required: true,
+        description: "Maximum USD cap for the streaming session",
+        exclusiveMinimum: 0,
+      },
+      {
+        name: "maxTokens",
+        type: "integer",
+        required: false,
+        description: "Maximum tokens to stream (1 to 120)",
+        minimum: 1,
+        maximum: 120,
+      },
+    ],
+    mutating: false,
+  },
+  {
+    name: "parsec_simulate_agent_spend",
+    description: "Runs a red-team preset (rogue amount, unlisted recipient, stale oracle) against the on-chain treasury guard.",
+    inputs: [
+      {
+        name: "attack",
+        type: "enum",
+        required: false,
+        description: "Red-team preset; default over_usd_cap",
+        enumValues: REDTEAM_ATTACKS,
+        defaultValue: "over_usd_cap",
+      },
+    ],
+    mutating: false,
+  },
+  {
+    name: "parsec_simulate_spend",
+    description: "Simulates Vault Alpha agent_spend for a custom XLM amount against AgentPolicy and the SEP-40 USD cap. Nothing is submitted.",
+    inputs: [
+      {
+        name: "amountXlm",
+        type: "number",
+        required: true,
+        description: "XLM amount, greater than 0 and at most 1,000,000",
+        exclusiveMinimum: 0,
+        maximum: 1_000_000,
+      },
+      { name: "recipient", type: "string", required: false, description: "Optional G... or C... recipient; default is the allowlisted sponsor" },
+    ],
+    mutating: false,
+  },
+  {
+    name: "parsec_verify_p30_auth",
+    description: "Re-verifies the recorded CustomAccount __check_auth proof live: tx status, guardian commitment, and an enforcing-mode ML-DSA-65 simulation (0 XLM).",
+    inputs: [],
+    mutating: false,
+  },
+  {
+    name: "parsec_fleet_status",
+    description: "Inspects CAP-85 ExternalRef fleet vaults, active WASM hash, and lockdown state.",
+    inputs: [],
+    mutating: false,
+  },
+];
+
+export interface CliCommandSpec {
+  usage: string;
+  description: string;
+}
+
+export const PARSEC_CLI_COMMANDS: readonly CliCommandSpec[] = [
+  { usage: "parsec keygen --alg ml-dsa-44|ml-dsa-65|ml-dsa-87 [--seed <64-hex>]", description: "Generate an ML-DSA guardian keypair and its sha256 commitment" },
+  { usage: "parsec muxed <C...> <u64-id>", description: "Encode a CAP-84 W... sub-account address" },
+  { usage: "parsec decode <W...>", description: "Decode a W... address into its base C... contract and u64 ID" },
+  { usage: "parsec price --asset XLM|USDC", description: "Read the live SEP-40 median price through parsec-price-guard" },
+  { usage: "parsec pay <url> --max-usd 0.50 [--max-tokens 12] [--settle] [--no-stream]", description: "Pay an HTTP 402 MPP stream with per-token vouchers, optionally settle on-chain" },
+  { usage: "parsec discover <origin>", description: "Fetch /.well-known/parsec.json from a Parsec API" },
+  { usage: "parsec fleet status", description: "Inspect the CAP-85 fleet and its vaults" },
+  { usage: "parsec fleet lockdown --seed <64-hex>", description: "Sign (not submit) an ML-DSA-65 fleet lockdown message" },
+  { usage: "parsec demo", description: "Print a live network summary" },
+];
+
+export interface ApiEndpointSpec {
+  method: "GET" | "POST" | "HEAD";
+  path: string;
+  contentType: string;
+  description: string;
+}
+
+export const PARSEC_API_ENDPOINTS: readonly ApiEndpointSpec[] = [
+  { method: "GET", path: "/api/health", contentType: "application/json", description: "Liveness probe" },
+  { method: "GET", path: "/api/state", contentType: "application/json", description: "Live ledger, contracts, Reflector XLM and USDC prices, fleet and vault buckets" },
+  { method: "POST", path: "/api/mpp/inference", contentType: "application/json", description: "HTTP 402 MPP challenge with live USD pricing" },
+  { method: "GET", path: "/api/mpp/stream", contentType: "text/event-stream", description: "SSE token stream, one signed Ed25519 voucher per token" },
+  { method: "POST", path: "/api/mpp/settle", contentType: "application/json", description: "Settle the latest voucher on-chain and reconcile 70/20/10" },
+  { method: "POST", path: "/api/demo/simulate-spend", contentType: "application/json", description: "Simulate Vault Alpha agent_spend for { amountXlm, recipient? }" },
+  { method: "POST", path: "/api/demo/redteam", contentType: "application/json", description: "Simulate a red-team preset { attack }" },
+  { method: "POST", path: "/api/demo/verify-p30-auth", contentType: "application/json", description: "Live re-verification of the CustomAccount __check_auth proof" },
+  { method: "GET", path: "/api/audit-log", contentType: "application/json", description: "Proof records, session events, and recent Soroban contract events" },
+  { method: "GET", path: "/api/audit-log.csv", contentType: "text/csv", description: "The audit log as a downloadable CSV" },
+  { method: "GET", path: "/api/recovery-html", contentType: "text/html", description: "Zero-CDN offline recovery signer" },
+  { method: "POST", path: "/mcp", contentType: "application/json", description: "Streamable HTTP MCP endpoint (JSON-RPC 2.0: initialize, ping, tools/list, tools/call)" },
+  { method: "GET", path: "/mcp", contentType: "application/json", description: "Remote MCP server capabilities and tool catalog" },
+  { method: "GET", path: "/api/webhooks/events", contentType: "application/json", description: "Recent HMAC-SHA256 signed policy and kill-switch alerts (newest first, max 50)" },
+  { method: "POST", path: "/api/webhooks/verify", contentType: "application/json", description: "Verify { payloadJson, signatureHeader } against the webhook signing key" },
+  { method: "POST", path: "/api/webhooks/test", contentType: "application/json", description: "Emit a signed synthetic policy.cap_exceeded alert" },
+  { method: "GET", path: "/api/stats", contentType: "application/json", description: "Live cumulative telemetry (ledger, prices, heartbeat runs, blocks, TTL) with a SHA-256 of the canonical payload" },
+  { method: "POST", path: "/api/stats/check", contentType: "application/json", description: "Run one read-only live guard check now and append it to the session heartbeat history" },
+  { method: "GET", path: "/api/snapshot", contentType: "application/json", description: "Freeze the current stats payload and return its SHA-256 and shareable link" },
+  { method: "GET", path: "/api/snapshot/:sha256", contentType: "application/json", description: "Fetch a frozen stats snapshot by its SHA-256" },
+  { method: "POST", path: "/api/telegram/webhook", contentType: "application/json", description: "Optional Telegram bot webhook: /start, /help, /fleet, /check <amount>, /stats, /proofs (read-only)" },
+  { method: "GET", path: "/api/telegram/status", contentType: "application/json", description: "Telegram bot configuration flags and command list (no secrets)" },
+  { method: "GET", path: "/llms.txt", contentType: "text/plain", description: "Plain-text overview for automated clients" },
+  { method: "GET", path: "/skill.md", contentType: "text/markdown", description: "Step-by-step agent playbook" },
+  { method: "GET", path: "/.well-known/parsec.json", contentType: "application/json", description: "This discovery document" },
+];
+
+/** MPP metering rate: 10,000 stroops (0.001 XLM) per streamed token. */
+export const MPP_RATE_STROOPS_PER_TOKEN = 10_000n;
+
+/** MCP protocol revisions accepted by the remote `POST /mcp` endpoint, newest first. */
+export const MCP_HTTP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+
+/** Header that carries the `sha256=<hex>` HMAC of a Parsec webhook payload. */
+export const WEBHOOK_SIGNATURE_HEADER = "X-Parsec-Signature-256";
+
+export interface JsonSchemaObject {
+  type: "object";
+  properties: Record<string, Record<string, unknown>>;
+  required: string[];
+  additionalProperties: boolean;
+}
+
+/** JSON Schema (draft 2020-12 subset) for one catalog tool, as returned by MCP `tools/list`. */
+export function mcpToolJsonSchema(spec: McpToolSpec): JsonSchemaObject {
+  const properties: Record<string, Record<string, unknown>> = {};
+  const required: string[] = [];
+  for (const input of spec.inputs) {
+    const prop: Record<string, unknown> = { description: input.description };
+    if (input.type === "enum") {
+      prop.type = "string";
+      prop.enum = [...(input.enumValues ?? [])];
+    } else if (input.type === "string") {
+      prop.type = "string";
+      prop.minLength = 1;
+    } else {
+      prop.type = input.type;
+      if (input.minimum !== undefined) prop.minimum = input.minimum;
+      if (input.exclusiveMinimum !== undefined) prop.exclusiveMinimum = input.exclusiveMinimum;
+      if (input.maximum !== undefined) prop.maximum = input.maximum;
+    }
+    if (input.defaultValue !== undefined) prop.default = input.defaultValue;
+    properties[input.name] = prop;
+    if (input.required) required.push(input.name);
+  }
+  return { type: "object", properties, required, additionalProperties: false };
+}

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "contracts/parsec-types",
+    "contracts/parsec-price-guard",
+    "contracts/parsec-treasury",
+    "contracts/parsec-lockdown-wasm",
+    "contracts/parsec-channel",
+    "contracts/parsec-fleet-manager",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+soroban-sdk = "30.1.0"
+parsec-types = { path = "contracts/parsec-types" }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true

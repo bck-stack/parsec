@@ -1,0 +1,318 @@
+import { useState } from "react";
+import type { UiMode } from "../copy.js";
+import type { P30AuthVerification, ParsecState, ProofTx } from "../types.js";
+import { copyText, formatInt, shortHash } from "../format.js";
+
+const P30_PROOF_TX = "ae9318c4777b715eef7b6a3a4c06f5948df8d057230d25c48991d2cf8af62154";
+const P30_ENFORCING_CPU = 3_971_434;
+
+function CheckRow({ ok, label, value, title }: { ok: boolean; label: string; value: string; title?: string }) {
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+      <span className="flex items-center gap-2 text-slate-300">
+        <span
+          className={`mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+            ok ? "bg-[#10B981]/15 text-[#10B981]" : "bg-[#EF4444]/15 text-[#EF4444]"
+          }`}
+        >
+          {ok ? "PASS" : "FAIL"}
+        </span>
+        {label}
+      </span>
+      <span className="mono-tabular min-w-0 break-all text-right text-slate-400" title={title}>
+        {value}
+      </span>
+    </li>
+  );
+}
+
+/** Plain-mode labels for the live re-verify rows; Technical mode keeps the raw host and RPC values. */
+function verifyRows(result: P30AuthVerification, plain: boolean) {
+  const enforcingOk = result.liveEnforcingSimulation === "SUCCESS";
+  if (!plain) {
+    return [
+      {
+        ok: result.txStatus === "SUCCESS",
+        label: "Recorded tx status",
+        value: `${result.txStatus} at ledger ${result.ledger ?? "-"} (${result.txVerifiedVia})`,
+      },
+      {
+        ok: result.guardianCommitmentMatches,
+        label: "Vault Alpha guardian commitment",
+        value: `ML-DSA-${result.guardianParamSet ?? "?"} ${shortHash(result.guardianPkHashHex, 8, 6)}`,
+      },
+      {
+        ok: enforcingOk,
+        label: "Enforcing-mode ML-DSA-65 simulation",
+        value: enforcingOk
+          ? `${formatInt(result.liveEnforcingCpuInstructions)} CPU (recorded ${formatInt(result.enforcingCpuInstructions)})`
+          : (result.liveEnforcingError ?? "FAILED"),
+      },
+      {
+        ok: result.recordingModeBugConfirmed,
+        label: "Recording-mode finding reproduces",
+        value: result.recordingModeError ?? "recording mode succeeded",
+      },
+    ];
+  }
+  return [
+    {
+      ok: result.txStatus === "SUCCESS",
+      label: "Proof transaction on Testnet",
+      value: `${result.txStatus === "SUCCESS" ? "Succeeded" : result.txStatus} at ledger ${result.ledger ?? "-"}`,
+    },
+    {
+      ok: result.guardianCommitmentMatches,
+      label: "Vault Alpha guardian key matches",
+      value: `Post-quantum key ${shortHash(result.guardianPkHashHex, 8, 6)}`,
+    },
+    {
+      ok: enforcingOk,
+      label: "Strict-mode preview of the approval",
+      value: enforcingOk ? `Works, ${formatInt(result.liveEnforcingCpuInstructions)} units of compute` : "Failed",
+      title: enforcingOk ? undefined : (result.liveEnforcingError ?? undefined),
+    },
+    {
+      ok: result.recordingModeBugConfirmed,
+      label: "Quick-preview bug still reproduces",
+      value: result.recordingModeBugConfirmed ? "Yes, the quick preview still crashes" : "No, the quick preview now works",
+      title: result.recordingModeError ?? undefined,
+    },
+  ];
+}
+
+/** Protocol 30 preview finding (recording vs enforcing `__check_auth`) with a live re-verify button. */
+export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx | undefined; mode?: UiMode }) {
+  const plain = mode === "plain";
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<P30AuthVerification | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const txHash = proof?.txHash ?? P30_PROOF_TX;
+  const explorerUrl = proof?.explorerUrl ?? `https://stellar.expert/explorer/testnet/tx/${txHash}`;
+  const cpu = proof?.cpuInstructions ?? P30_ENFORCING_CPU;
+
+  const verify = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/demo/verify-p30-auth", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.error || `Verification returned HTTP ${res.status}`);
+      }
+      setResult(body as P30AuthVerification);
+    } catch (err) {
+      setResult(null);
+      setError(err instanceof Error ? err.message : "Verification failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div data-testid="p30-proof-card" className="mt-4 space-y-3 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/[0.06] p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="text-xs font-semibold text-[#F59E0B]" data-testid="p30-proof-title">
+            {plain
+              ? "Testnet finding: a network preview bug, and how Parsec works around it"
+              : "Protocol 30 Preview Finding: CAP-85 ExternalRef + CustomAccount"}
+          </div>
+          {plain ? (
+            <p className="max-w-4xl text-xs text-slate-300" data-testid="p30-proof-body">
+              When the Stellar test network previews a payment that Vault Alpha itself must approve, its quick preview
+              mode crashes with an internal network error. Parsec avoids the crash: it builds the approval by hand, signs
+              it with the vault's post-quantum guardian key, and previews it in strict mode. The vault's own approval
+              check then runs on-chain and costs <span className="mono-tabular text-slate-100">{formatInt(cpu)}</span>{" "}
+              units of compute.
+            </p>
+          ) : (
+            <p className="max-w-4xl text-xs text-slate-300" data-testid="p30-proof-body">
+              Recording-mode simulation of a call that Vault Alpha (a CAP-85 ExternalRef custom account) must authorize
+              fails inside the host with{" "}
+              <code className="mono-tabular text-[#EF4444]">HostError: Error(Context, InternalError)</code> (
+              <code className="mono-tabular text-[#EF4444]">host.0.storage.try_borrow_mut failed</code>). Workaround: build
+              the <code className="mono-tabular text-slate-200">SorobanAuthorizationEntry</code> explicitly, sign its
+              preimage with ML-DSA-65, and simulate in enforcing mode. <code className="mono-tabular">ParsecTreasury::__check_auth</code>{" "}
+              then runs on-chain for <span className="mono-tabular text-slate-100">{formatInt(cpu)}</span> CPU instructions.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3 text-xs">
+            <span className="text-slate-400">
+              {plain ? "Proof: Vault Alpha approved an XLM allowance" : "XLM SAC.approve authorized by Vault Alpha"}
+            </span>
+            <a
+              href={explorerUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mono-tabular text-[#F59E0B] underline decoration-[#F59E0B]/40"
+            >
+              {shortHash(txHash, 8, 8)}
+            </a>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void verify()}
+          className="whitespace-nowrap rounded-lg bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#090C12] hover:bg-[#F59E0B]/90 disabled:opacity-50"
+        >
+          {busy ? "Verifying on Testnet..." : "Verify Live Proof on Testnet"}
+        </button>
+      </div>
+      {error && (
+        <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#EF4444]">{error}</div>
+      )}
+      {result && (
+        <div data-testid="p30-verify-result" className="space-y-2 rounded-lg bg-[#090C12] p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className={`font-semibold ${result.liveRpcVerified ? "text-[#10B981]" : "text-[#EF4444]"}`}>
+              {result.liveRpcVerified ? "VERIFIED LIVE ON TESTNET" : "NOT VERIFIED"}
+            </span>
+            <span className="mono-tabular text-slate-400">
+              {result.elapsedMs} ms · ledger {result.latestLedger ?? "-"} · {result.xlmSpent} XLM spent · not submitted
+            </span>
+          </div>
+          <ul className="space-y-1.5">
+            {verifyRows(result, plain).map((row) => (
+              <CheckRow key={row.label} ok={row.ok} label={row.label} value={row.value} title={row.title} />
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const PROOF_ORDER: Array<[string, string]> = [
+  ["depositMuxed", "deposit_muxed"],
+  ["setAgentPolicy", "pq_set_agent_policy"],
+  ["agentSpend", "agent_spend"],
+  ["openChannel", "open_channel"],
+  ["settleVoucher", "settle_voucher"],
+  ["reconcile", "reconcile"],
+  ["pqWithdraw", "pq_withdraw"],
+  ["pqWithdrawRecoveryCli", "pq_withdraw (recovery CLI)"],
+  ["customAccountCheckAuth", "__check_auth (CAP-87)"],
+  ["activateFleetLockdown", "activate_fleet_lockdown"],
+  ["restoreFleetNormal", "restore_fleet_normal"],
+];
+
+interface ProofLedgerProps {
+  state: ParsecState | null;
+  mode?: UiMode;
+}
+
+export function ProofLedger({ state, mode = "technical" }: ProofLedgerProps) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const [open, setOpen] = useState(true);
+  const proofs = state?.proofs ?? {};
+  const rows = PROOF_ORDER.filter(([key]) => proofs[key]).map(([key, fn]) => ({
+    key,
+    fn,
+    proof: proofs[key]!,
+  }));
+  const proofHashes = new Set(rows.map((r) => r.proof.txHash));
+  const session = (state?.recentTxs ?? []).filter((t) => !proofHashes.has(t.txHash)).slice(0, 8);
+
+  const onCopy = async (hash: string) => {
+    if (await copyText(hash)) {
+      setCopied(hash);
+      setTimeout(() => setCopied((c) => (c === hash ? null : c)), 1500);
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-slate-800 bg-[#0D111A]">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between px-5 py-3.5 text-left"
+        aria-expanded={open}
+      >
+        <span className="text-sm font-semibold tracking-wide text-[#F4F1EA]">
+          Proof Ledger{" "}
+          <span className="font-normal text-slate-400">
+            · live Stellar Testnet transactions
+            {state?.deployedAt ? ` · deployed ${new Date(state.deployedAt).toUTCString()}` : ""}
+          </span>
+        </span>
+        <span className="text-xs text-slate-400">{open ? "Hide" : "Show"}</span>
+      </button>
+      {open && (
+        <div className="border-t border-slate-800 px-5 pb-4">
+          <P30AuthProofCard proof={proofs.customAccountCheckAuth} mode={mode} />
+          {rows.length === 0 ? (
+            <p className="py-3 text-xs text-slate-400">
+              No proofs recorded. Run <code className="mono-tabular">pnpm deploy:testnet</code>.
+            </p>
+          ) : (
+            <ul className="divide-y divide-slate-800/70">
+              {rows.map(({ key, fn, proof }) => (
+                <li key={key} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-xs">
+                  <code className="mono-tabular w-full shrink-0 text-[#F59E0B] sm:w-56">{fn}</code>
+                  <span className="min-w-0 flex-1 text-slate-300">
+                    {proof.label}
+                    {proof.cpuInstructions ? (
+                      <span className="mono-tabular ml-2 inline-flex whitespace-nowrap rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        {formatInt(proof.cpuInstructions)} CPU insns
+                      </span>
+                    ) : null}
+                  </span>
+                  <a
+                    href={proof.explorerUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mono-tabular text-slate-200 underline decoration-slate-600 hover:text-[#F59E0B]"
+                  >
+                    {shortHash(proof.txHash, 10, 8)}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void onCopy(proof.txHash)}
+                    className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                  >
+                    {copied === proof.txHash ? "Copied" : "Copy"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {session.length > 0 && (
+            <div className="mt-3 border-t border-slate-800 pt-3">
+              <div className="mb-1.5 text-[11px] uppercase tracking-wider text-slate-400">
+                This session
+              </div>
+              <ul className="space-y-1.5">
+                {session.map((t) => (
+                  <li key={t.txHash} className="flex flex-wrap items-center gap-x-4 text-xs">
+                    <span className="min-w-0 flex-1 text-slate-300">{t.label}</span>
+                    <a
+                      href={t.explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mono-tabular text-slate-200 underline decoration-slate-600 hover:text-[#F59E0B]"
+                    >
+                      {shortHash(t.txHash, 10, 8)}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void onCopy(t.txHash)}
+                      className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                    >
+                      {copied === t.txHash ? "Copied" : "Copy"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

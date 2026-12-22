@@ -1,0 +1,123 @@
+import { Address, Contract, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import type { DeploymentInfo } from "./config.js";
+
+/**
+ * Ledger keys that keep the live deployment usable. Mirrors `scripts/lib/ttl-targets.mjs`
+ * (used by `pnpm extend:ttl` and `pnpm verify:judge`); a unit test checks both produce
+ * byte-identical keys.
+ */
+export interface TtlTarget {
+  name: string;
+  kind: "instance" | "code" | "data";
+  key: xdr.LedgerKey;
+  required: boolean;
+}
+
+/** Judge-facing TTL floor (about 7 days), the same as `scripts/verify-all.mjs`. */
+export const TTL_FLOOR_LEDGERS = 120_960;
+
+function dataKey(name: string, ...args: xdr.ScVal[]): xdr.ScVal {
+  return xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(name), ...args]);
+}
+
+function persistentKey(contractId: string, key: xdr.ScVal): xdr.LedgerKey {
+  return xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: Address.fromString(contractId).toScAddress(),
+      key,
+      durability: xdr.ContractDataDurability.fromName("persistent"),
+    })
+  );
+}
+
+export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
+  const c = deploy.contracts;
+  const out: TtlTarget[] = [];
+  const instances: Array<[string, string | undefined]> = [
+    ["priceGuard", c.priceGuardId],
+    ["fleetManager", c.fleetManagerId],
+    ["channel", c.channelId],
+    ["vaultAlpha", c.treasuryVaults[0]],
+    ["vaultBeta", c.treasuryVaults[1]],
+    ["vaultGamma", c.treasuryVaults[2]],
+  ];
+  for (const [name, id] of instances) {
+    if (id) out.push({ name, kind: "instance", key: new Contract(id).getFootprint(), required: true });
+  }
+  for (const [name, hash] of Object.entries(deploy.wasmHashes)) {
+    if (!/^[0-9a-f]{64}$/.test(hash)) continue;
+    out.push({
+      name: `${name} wasm`,
+      kind: "code",
+      key: xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") })),
+      required: true,
+    });
+  }
+
+  const vaultNames = ["vaultAlpha", "vaultBeta", "vaultGamma"];
+  const xlm = Address.fromString(c.xlmSacId).toScVal();
+  const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
+  const sampleId = nativeToScVal(4021n, { type: "u64" });
+  const add = (name: string, contractId: string, key: xdr.ScVal) =>
+    out.push({ name, kind: "data", key: persistentKey(contractId, key), required: false });
+  c.treasuryVaults.forEach((vaultId, i) => {
+    const v = vaultNames[i] ?? `vault${i + 1}`;
+    add(`${v} ColdPq XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(0), xlm));
+    add(`${v} TaxReserve XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(1), xlm));
+    add(`${v} AgentHot XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(2), xlm));
+    add(`${v} TotalTracked XLM`, vaultId, dataKey("TotalTracked", xlm));
+    add(`${v} SubAccountTotal #4021`, vaultId, dataKey("SubAccountTotal", sampleId, xlm));
+    add(`${v} SubAccount #4021`, vaultId, dataKey("SubAccount", sampleId));
+    if (agent) {
+      add(`${v} AgentPolicy`, vaultId, dataKey("AgentPolicyKey", agent));
+      add(`${v} DelegateSigner`, vaultId, dataKey("DelegateSigner", agent));
+      add(`${v} AgentLastTx`, vaultId, dataKey("AgentLastTx", agent));
+    }
+  });
+  if (c.channelId) {
+    const channelId = BigInt(deploy.activeChannelId || "1");
+    add(`channel #${channelId} state`, c.channelId, dataKey("Channel", nativeToScVal(channelId, { type: "u64" })));
+  }
+  if (c.fleetManagerId) add("fleetManager FleetVaults registry", c.fleetManagerId, dataKey("FleetVaults"));
+  return out;
+}
+
+export interface TtlStatus {
+  status: string;
+  latestLedger: number;
+  /** Instance + WASM entries (all required) plus the persistent data entries that exist on-chain. */
+  total: number;
+  healthy: number;
+  requiredEntries: number;
+  requiredLive: number;
+  dataCandidates: number;
+  dataLive: number;
+  floorLedgers: number;
+  minRemainingLedgers: number | null;
+  minRemainingDays: number | null;
+  low: string[];
+}
+
+/** Summarizes live-until ledgers; `liveUntil[i]` is null when target `i` does not exist. */
+export function summarizeTtl(targets: TtlTarget[], liveUntil: Array<number | null>, latestLedger: number): TtlStatus {
+  const rows = targets.map((t, i) => ({ t, until: liveUntil[i] ?? null }));
+  const required = rows.filter((r) => r.t.required);
+  const counted = rows.filter((r) => r.t.required || r.until !== null);
+  const remaining = counted.map((r) => ({ name: r.t.name, left: r.until === null ? -1 : r.until - latestLedger }));
+  const healthy = remaining.filter((r) => r.left >= TTL_FLOOR_LEDGERS).length;
+  const min = remaining.length ? Math.min(...remaining.map((r) => r.left)) : null;
+  return {
+    status: `${healthy}/${counted.length}`,
+    latestLedger,
+    total: counted.length,
+    healthy,
+    requiredEntries: required.length,
+    requiredLive: required.filter((r) => r.until !== null).length,
+    dataCandidates: rows.length - required.length,
+    dataLive: rows.filter((r) => !r.t.required && r.until !== null).length,
+    floorLedgers: TTL_FLOOR_LEDGERS,
+    minRemainingLedgers: min,
+    minRemainingDays: min === null ? null : Math.floor((min * 5) / 86_400 * 10) / 10,
+    low: remaining.filter((r) => r.left < TTL_FLOOR_LEDGERS).map((r) => r.name),
+  };
+}

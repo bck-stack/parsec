@@ -1,0 +1,18 @@
+[package]
+name = "parsec-channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+parsec-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+ml-dsa = { workspace = true }
+ed25519-dalek = "2.1.1"
+parsec-price-guard = { path = "../parsec-price-guard" }

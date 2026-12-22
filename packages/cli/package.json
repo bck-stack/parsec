@@ -1,0 +1,25 @@
+{
+  "name": "@parsec/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "parsec": "./dist/index.js",
+    "stellar-parsec": "./dist/index.js"
+  },
+  "main": "./dist/cli.js",
+  "types": "./dist/cli.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@parsec/sdk": "workspace:*",
+    "@stellar/stellar-sdk": "17.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

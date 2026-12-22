@@ -1,0 +1,25 @@
+{
+  "name": "@parsec/mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "parsec-mcp": "./dist/index.js"
+  },
+  "main": "./dist/tools.js",
+  "types": "./dist/tools.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@parsec/sdk": "workspace:*",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

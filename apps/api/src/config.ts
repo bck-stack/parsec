@@ -1,0 +1,153 @@
+import fs from "node:fs";
+import path from "node:path";
+import dotenv from "dotenv";
+
+dotenv.config({ path: path.resolve(process.cwd(), ".env") });
+dotenv.config({ path: path.resolve(process.cwd(), "../../.env") });
+
+export interface ProofTx {
+  label: string;
+  txHash: string;
+  explorerUrl: string;
+  timestamp?: string;
+  cpuInstructions?: number;
+}
+
+export interface DeploymentInfo {
+  network: string;
+  rpcUrl: string;
+  networkPassphrase: string;
+  deployedAt?: string;
+  mldsaLockdownCpuInstructions?: number;
+  sponsorPublicKey?: string;
+  contracts: {
+    priceGuardId: string;
+    fleetManagerId: string;
+    channelId: string;
+    treasuryVaults: string[];
+    xlmSacId: string;
+    usdcSacId: string;
+    reflectorOracleId: string;
+  };
+  wasmHashes: {
+    priceGuard: string;
+    treasury: string;
+    lockdown: string;
+    channel: string;
+    fleetManager: string;
+  };
+  sampleMuxedAddress: string;
+  activeChannelId: string;
+  proofs?: Record<string, ProofTx>;
+  recentTxs: Array<{ label: string; txHash: string; explorerUrl: string; timestamp: string }>;
+}
+
+export interface ApiConfig {
+  port: number;
+  rpcUrl: string;
+  networkPassphrase: string;
+  feePayerSecret: string;
+  mppEd25519SeedHex: string;
+  deployment: DeploymentInfo;
+  recoveryHtmlPath: string;
+  /** Directory containing the built Mission Control UI (`apps/web/dist`), if present. */
+  webDistDir?: string;
+  /** Repository root holding `llms.txt` and `skill.md` (served by the discovery routes). */
+  docsDir?: string;
+  /** Horizon URL used as a fallback to confirm historical transactions. */
+  horizonUrl?: string;
+  /**
+   * Public Testnet demo ML-DSA-65 guardian seed (the same `07` x 32 seed shown in the UI),
+   * used only for read-only enforcing-mode auth simulations. Never a production key.
+   */
+  demoPqSeedHex?: string;
+  /** Optional HMAC-SHA256 webhook signing secret (>= 32 chars); otherwise a per-process key is generated. */
+  webhookSecret?: string;
+  /** deployments/live-runs.json: the committed live guard heartbeat log (pnpm heartbeat). */
+  liveRunsPath?: string;
+  /** Optional Telegram bot token; replies are sent through the Bot API only when it is set. */
+  telegramBotToken?: string;
+  /** Optional value Telegram must send in `X-Telegram-Bot-Api-Secret-Token` (the setWebhook `secret_token`). */
+  telegramWebhookSecret?: string;
+}
+
+function findRootFile(relPath: string): string {
+  const c1 = path.resolve(process.cwd(), relPath);
+  if (fs.existsSync(c1)) return c1;
+  return path.resolve(process.cwd(), "../../", relPath);
+}
+
+export function loadApiConfig(): ApiConfig {
+  const depPath = findRootFile("deployments/testnet.json");
+  let deployment: DeploymentInfo = {
+    network: "testnet",
+    rpcUrl: process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org",
+    networkPassphrase:
+      process.env.STELLAR_NETWORK_PASSPHRASE || "Test SDF Network ; September 2015",
+    contracts: {
+      priceGuardId: process.env.PARSEC_PRICE_GUARD_ID || "",
+      fleetManagerId: process.env.PARSEC_FLEET_MANAGER_ID || "",
+      channelId: process.env.PARSEC_CHANNEL_ID || "",
+      treasuryVaults: process.env.PARSEC_TREASURY_ID
+        ? [process.env.PARSEC_TREASURY_ID]
+        : [],
+      xlmSacId:
+        process.env.STELLAR_XLM_SAC_ID ||
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      usdcSacId:
+        process.env.STELLAR_USDC_SAC_ID ||
+        "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      reflectorOracleId:
+        process.env.REFLECTOR_CEX_ORACLE_ID ||
+        "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+    },
+    wasmHashes: {
+      priceGuard: "",
+      treasury: process.env.PARSEC_TREASURY_V2_WASM_HASH || "",
+      lockdown: process.env.PARSEC_LOCKDOWN_WASM_HASH || "",
+      channel: "",
+      fleetManager: "",
+    },
+    sampleMuxedAddress: "",
+    activeChannelId: process.env.PARSEC_ACTIVE_CHANNEL_ID || "1",
+    recentTxs: [],
+  };
+
+  if (fs.existsSync(depPath)) {
+    const raw = JSON.parse(fs.readFileSync(depPath, "utf8")) as Partial<DeploymentInfo>;
+    deployment = {
+      ...deployment,
+      ...raw,
+      contracts: {
+        ...deployment.contracts,
+        ...(raw.contracts ?? {}),
+      },
+      wasmHashes: {
+        ...deployment.wasmHashes,
+        ...(raw.wasmHashes ?? {}),
+      },
+      recentTxs: raw.recentTxs ?? deployment.recentTxs,
+    };
+  }
+
+  const webIndex = findRootFile("apps/web/dist/index.html");
+  const llmsTxt = findRootFile("llms.txt");
+
+  return {
+    port: Number(process.env.PORT || process.env.PARSEC_API_PORT || 8787),
+    rpcUrl: deployment.rpcUrl,
+    networkPassphrase: deployment.networkPassphrase,
+    feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET || "",
+    mppEd25519SeedHex: process.env.PARSEC_MPP_ED25519_SEED_HEX || "",
+    deployment,
+    recoveryHtmlPath: findRootFile("recovery/parsec-recovery.html"),
+    webDistDir: fs.existsSync(webIndex) ? path.dirname(webIndex) : undefined,
+    docsDir: fs.existsSync(llmsTxt) ? path.dirname(llmsTxt) : undefined,
+    horizonUrl: process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org",
+    demoPqSeedHex: process.env.PARSEC_DEMO_PQ_SEED_HEX || "07".repeat(32),
+    webhookSecret: process.env.PARSEC_WEBHOOK_SECRET || undefined,
+    liveRunsPath: path.join(path.dirname(depPath), "live-runs.json"),
+    telegramBotToken: process.env.PARSEC_TELEGRAM_BOT_TOKEN?.trim() || undefined,
+    telegramWebhookSecret: process.env.PARSEC_TELEGRAM_WEBHOOK_SECRET?.trim() || undefined,
+  };
+}

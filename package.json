@@ -1,0 +1,25 @@
+{
+  "name": "parsec-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:contracts": "stellar contract build",
+    "test:contracts": "cargo test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "test:e2e": "node scripts/e2e-test.mjs",
+    "build": "pnpm --filter @parsec/sdk build && pnpm --filter @parsec/cli build && pnpm --filter @parsec/mcp build && pnpm --filter @parsec/api build && pnpm --filter @parsec/web build && node scripts/build-recovery.mjs",
+    "deploy:testnet": "node scripts/deploy-testnet.mjs",
+    "demo": "node scripts/run-demo.mjs",
+    "demo:mcp": "node scripts/mcp-agent-demo.mjs",
+    "extend:ttl": "node scripts/extend-ttl.mjs",
+    "heartbeat": "node scripts/run-live-heartbeat.mjs --runs 15",
+    "verify:judge": "node scripts/verify-all.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

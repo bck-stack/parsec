@@ -1,0 +1,799 @@
+#![no_std]
+
+use parsec_types::{
+    build_pq_action_message, hash_bytes, verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket,
+    PqKeyCommitment, PqSignaturePayload, PriceGuardClient, SplitRule,
+};
+use soroban_sdk::{
+    auth::{Context, CustomAccountInterface},
+    contract, contracterror, contractevent, contractimpl, contracttype,
+    crypto::Hash,
+    token,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, MuxedAddress, Symbol, Vec,
+};
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DataKey {
+    Guardian,
+    PqNonce,
+    PriceGuard,
+    FleetManager,
+    LockedDown,
+    TaxUnlockTimestamp,
+    DefaultSplit,
+    SubAccount(u64),
+    SubAccountTotal(u64, Address),
+    BucketBalance(Bucket, Address),
+    TotalTracked(Address),
+    AgentPolicyKey(Address),
+    AgentDailySpend(Address, u64),
+    AgentLastTx(Address),
+    DelegateSigner(Address),
+    ReconciledTx(BytesN<32>),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubAccountConfig {
+    pub label: Symbol,
+    pub split: SplitRule,
+    pub active: bool,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TreasuryState {
+    pub guardian: PqKeyCommitment,
+    pub pq_nonce: u64,
+    pub price_guard: Address,
+    pub fleet_manager: Option<Address>,
+    pub locked_down: bool,
+    pub tax_unlock_timestamp: u64,
+    pub default_split: SplitRule,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BucketBalances {
+    pub cold_pq: i128,
+    pub tax_reserve: i128,
+    pub agent_hot: i128,
+    pub total_tracked: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DepositSplitEvent {
+    #[topic]
+    pub muxed_id: u64,
+    #[topic]
+    pub token: Address,
+    pub amount: i128,
+    pub cold: i128,
+    pub reserve: i128,
+    pub hot: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentSpendEvent {
+    #[topic]
+    pub agent: Address,
+    #[topic]
+    pub token: Address,
+    pub to_addr: Address,
+    pub to_muxed_id: Option<u64>,
+    pub amount: i128,
+    pub usd_e7: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LockdownChangedEvent {
+    pub locked_down: bool,
+    pub nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianRotatedEvent {
+    pub new_pk_hash: BytesN<32>,
+    pub nonce: u64,
+}
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum TreasuryError {
+    InvalidSplitRule = 1,
+    InvalidAmount = 2,
+    InvalidDestination = 3,
+    InvalidNonce = 4,
+    PqAuthFailed = 5,
+    VaultLockedDown = 6,
+    DelegateNotAuthorized = 7,
+    AgentNotFound = 8,
+    AgentRevokedOrExpired = 9,
+    RecipientNotAllowlisted = 10,
+    VelocityLimitExceeded = 11,
+    OracleCheckFailed = 12,
+    PerTxCapExceeded = 13,
+    DailyCapExceeded = 14,
+    InsufficientBucketBalance = 15,
+    TaxReserveLocked = 16,
+    AlreadyReconciled = 17,
+    InsufficientUntrackedBalance = 18,
+    ArithmeticOverflow = 19,
+}
+
+#[contract]
+pub struct ParsecTreasury;
+
+fn verify_and_advance_pq_nonce(
+    env: &Env,
+    action_tag: &[u8],
+    nonce: u64,
+    payload_hash: &BytesN<32>,
+    pq_sig: &PqSignaturePayload,
+) -> Result<(), TreasuryError> {
+    let current_nonce: u64 = env.storage().instance().get(&DataKey::PqNonce).unwrap_or(0);
+    if nonce != current_nonce {
+        return Err(TreasuryError::InvalidNonce);
+    }
+
+    let guardian: PqKeyCommitment = env.storage().instance().get(&DataKey::Guardian).unwrap();
+    let tag_bytes = Bytes::from_slice(env, action_tag);
+    let msg = build_pq_action_message(
+        env,
+        &env.current_contract_address(),
+        &tag_bytes,
+        nonce,
+        payload_hash,
+    );
+    verify_pq_commitment_and_sig(env, &guardian, &msg, pq_sig)
+        .map_err(|_| TreasuryError::PqAuthFailed)?;
+
+    let next_nonce = current_nonce
+        .checked_add(1)
+        .ok_or(TreasuryError::ArithmeticOverflow)?;
+    env.storage().instance().set(&DataKey::PqNonce, &next_nonce);
+    Ok(())
+}
+
+/// Credits `amount` to the three treasury buckets and to `SubAccountTotal(muxed_id, token)`.
+///
+/// When `use_default_split_only` is true, any custom `SubAccount(muxed_id)` split rule is
+/// ignored and the conservative vault-wide `DefaultSplit` is applied. Permissionless entry
+/// points (e.g. `reconcile_direct_muxed_deposit`) MUST pass `true` so an unauthenticated
+/// caller can never route untracked funds through a high-`hot_bps` sub-account rule to
+/// inflate the agent-accessible `AgentHot` bucket.
+fn apply_waterfall_credit(
+    env: &Env,
+    muxed_id: u64,
+    token: &Address,
+    amount: i128,
+    use_default_split_only: bool,
+) -> Result<(i128, i128, i128), TreasuryError> {
+    let default_split: SplitRule = env
+        .storage()
+        .instance()
+        .get(&DataKey::DefaultSplit)
+        .unwrap();
+    let split = if use_default_split_only {
+        default_split
+    } else {
+        match env
+            .storage()
+            .persistent()
+            .get::<DataKey, SubAccountConfig>(&DataKey::SubAccount(muxed_id))
+        {
+            Some(cfg) if cfg.active => cfg.split,
+            _ => default_split,
+        }
+    };
+
+    let (cold, reserve, hot) = split
+        .partition(amount)
+        .ok_or(TreasuryError::ArithmeticOverflow)?;
+
+    let cold_key = DataKey::BucketBalance(Bucket::ColdPq, token.clone());
+    let reserve_key = DataKey::BucketBalance(Bucket::TaxReserve, token.clone());
+    let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
+    let total_key = DataKey::TotalTracked(token.clone());
+    let sub_key = DataKey::SubAccountTotal(muxed_id, token.clone());
+
+    let prev_cold: i128 = env.storage().persistent().get(&cold_key).unwrap_or(0);
+    let prev_reserve: i128 = env.storage().persistent().get(&reserve_key).unwrap_or(0);
+    let prev_hot: i128 = env.storage().persistent().get(&hot_key).unwrap_or(0);
+    let prev_total: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
+    let prev_sub: i128 = env.storage().persistent().get(&sub_key).unwrap_or(0);
+
+    env.storage().persistent().set(
+        &cold_key,
+        &prev_cold
+            .checked_add(cold)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+    env.storage().persistent().set(
+        &reserve_key,
+        &prev_reserve
+            .checked_add(reserve)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+    env.storage().persistent().set(
+        &hot_key,
+        &prev_hot
+            .checked_add(hot)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+    env.storage().persistent().set(
+        &total_key,
+        &prev_total
+            .checked_add(amount)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+    env.storage().persistent().set(
+        &sub_key,
+        &prev_sub
+            .checked_add(amount)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+
+    DepositSplitEvent {
+        muxed_id,
+        token: token.clone(),
+        amount,
+        cold,
+        reserve,
+        hot,
+    }
+    .publish(env);
+
+    Ok((cold, reserve, hot))
+}
+
+#[contractimpl]
+impl ParsecTreasury {
+    pub fn __constructor(
+        env: Env,
+        guardian: PqKeyCommitment,
+        price_guard: Address,
+        default_split: SplitRule,
+        tax_unlock_timestamp: u64,
+        fleet_manager: Option<Address>,
+    ) -> Result<(), TreasuryError> {
+        if !default_split.is_valid() {
+            return Err(TreasuryError::InvalidSplitRule);
+        }
+        env.storage().instance().set(&DataKey::Guardian, &guardian);
+        env.storage().instance().set(&DataKey::PqNonce, &0u64);
+        env.storage()
+            .instance()
+            .set(&DataKey::PriceGuard, &price_guard);
+        env.storage()
+            .instance()
+            .set(&DataKey::FleetManager, &fleet_manager);
+        env.storage().instance().set(&DataKey::LockedDown, &false);
+        env.storage()
+            .instance()
+            .set(&DataKey::TaxUnlockTimestamp, &tax_unlock_timestamp);
+        env.storage()
+            .instance()
+            .set(&DataKey::DefaultSplit, &default_split);
+        Ok(())
+    }
+
+    pub fn register_subaccount(
+        env: Env,
+        muxed_id: u64,
+        label: Symbol,
+        split: SplitRule,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        if !split.is_valid() {
+            return Err(TreasuryError::InvalidSplitRule);
+        }
+        let mut raw = Bytes::from_array(&env, &muxed_id.to_be_bytes());
+        raw.append(&label.clone().to_xdr(&env));
+        raw.append(&Bytes::from_array(&env, &split.cold_bps.to_be_bytes()));
+        raw.append(&Bytes::from_array(&env, &split.reserve_bps.to_be_bytes()));
+        raw.append(&Bytes::from_array(&env, &split.hot_bps.to_be_bytes()));
+        let payload_hash = hash_bytes(&env, &raw);
+        verify_and_advance_pq_nonce(&env, b"reg_sub", nonce, &payload_hash, &pq_sig)?;
+
+        env.storage().persistent().set(
+            &DataKey::SubAccount(muxed_id),
+            &SubAccountConfig {
+                label,
+                split,
+                active: true,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn deposit_muxed(
+        env: Env,
+        from: Address,
+        to: MuxedAddress,
+        token: Address,
+        amount: i128,
+    ) -> Result<(), TreasuryError> {
+        from.require_auth();
+        if amount <= 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        if to.address() != env.current_contract_address() {
+            return Err(TreasuryError::InvalidDestination);
+        }
+
+        let muxed_id = to.id().unwrap_or(0);
+        token::Client::new(&env, &token).transfer(&from, &to, &amount);
+        // `from.require_auth()` explicitly chose this sub-account, so custom split rules apply.
+        apply_waterfall_credit(&env, muxed_id, &token, amount, false)?;
+        Ok(())
+    }
+
+    pub fn reconcile_direct_muxed_deposit(
+        env: Env,
+        muxed_id: u64,
+        token: Address,
+        amount: i128,
+        tx_ref: BytesN<32>,
+    ) -> Result<(), TreasuryError> {
+        if amount <= 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        let rec_key = DataKey::ReconciledTx(tx_ref);
+        if env.storage().persistent().has(&rec_key) {
+            return Err(TreasuryError::AlreadyReconciled);
+        }
+
+        let actual_balance =
+            token::Client::new(&env, &token).balance(&env.current_contract_address());
+        let tracked: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalTracked(token.clone()))
+            .unwrap_or(0);
+        let untracked = actual_balance
+            .checked_sub(tracked)
+            .ok_or(TreasuryError::ArithmeticOverflow)?;
+        if untracked < amount {
+            return Err(TreasuryError::InsufficientUntrackedBalance);
+        }
+
+        env.storage().persistent().set(&rec_key, &true);
+        // Permissionless sweep: always apply the conservative DefaultSplit (defense in depth).
+        apply_waterfall_credit(&env, muxed_id, &token, amount, true)?;
+        Ok(())
+    }
+
+    pub fn pq_set_agent_policy(
+        env: Env,
+        policy: AgentPolicy,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        if policy.daily_usd_cap_e7 < 0 || policy.per_tx_usd_cap_e7 < 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        let payload_hash = hash_bytes(&env, &policy.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"set_agent", nonce, &payload_hash, &pq_sig)?;
+
+        let agent = policy.agent.clone();
+        let delegate_active = !policy.revoked;
+        env.storage()
+            .persistent()
+            .set(&DataKey::AgentPolicyKey(agent.clone()), &policy);
+        env.storage()
+            .persistent()
+            .set(&DataKey::DelegateSigner(agent), &delegate_active);
+        Ok(())
+    }
+
+    pub fn pq_revoke_agent(
+        env: Env,
+        agent: Address,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &agent.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"rev_agent", nonce, &payload_hash, &pq_sig)?;
+
+        if let Some(mut policy) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, AgentPolicy>(&DataKey::AgentPolicyKey(agent.clone()))
+        {
+            policy.revoked = true;
+            env.storage()
+                .persistent()
+                .set(&DataKey::AgentPolicyKey(agent.clone()), &policy);
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::DelegateSigner(agent), &false);
+        Ok(())
+    }
+
+    pub fn agent_spend(
+        env: Env,
+        agent: Address,
+        token: Address,
+        to: MuxedAddress,
+        amount: i128,
+        asset_symbol: Symbol,
+    ) -> Result<i128, TreasuryError> {
+        agent.require_auth();
+
+        let locked: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::LockedDown)
+            .unwrap_or(false);
+        if locked {
+            return Err(TreasuryError::VaultLockedDown);
+        }
+        if amount <= 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+
+        let policy: AgentPolicy = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AgentPolicyKey(agent.clone()))
+            .ok_or(TreasuryError::AgentNotFound)?;
+
+        let now = env.ledger().timestamp();
+        if policy.revoked || now > policy.expires_at {
+            return Err(TreasuryError::AgentRevokedOrExpired);
+        }
+
+        let to_addr = to.address();
+        if policy.allowlist.is_empty() || !policy.allowlist.contains(&to_addr) {
+            return Err(TreasuryError::RecipientNotAllowlisted);
+        }
+
+        if let Some(last_tx) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, u64>(&DataKey::AgentLastTx(agent.clone()))
+        {
+            if now.saturating_sub(last_tx) < policy.min_interval_secs {
+                return Err(TreasuryError::VelocityLimitExceeded);
+            }
+        }
+
+        let price_guard: Address = env.storage().instance().get(&DataKey::PriceGuard).unwrap();
+        let usd_e7 = PriceGuardClient::new(&env, &price_guard)
+            .try_convert_to_usd_e7(&Asset::Other(asset_symbol), &amount)
+            .map_err(|_| TreasuryError::OracleCheckFailed)?
+            .map_err(|_| TreasuryError::OracleCheckFailed)?;
+
+        if usd_e7 > policy.per_tx_usd_cap_e7 {
+            return Err(TreasuryError::PerTxCapExceeded);
+        }
+
+        let day_index = now / SECONDS_PER_DAY;
+        let spend_key = DataKey::AgentDailySpend(agent.clone(), day_index);
+        let spent_today: i128 = env.storage().persistent().get(&spend_key).unwrap_or(0);
+        let next_daily = spent_today
+            .checked_add(usd_e7)
+            .ok_or(TreasuryError::ArithmeticOverflow)?;
+        if next_daily > policy.daily_usd_cap_e7 {
+            return Err(TreasuryError::DailyCapExceeded);
+        }
+
+        let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
+        let hot_balance: i128 = env.storage().persistent().get(&hot_key).unwrap_or(0);
+        if hot_balance < amount {
+            return Err(TreasuryError::InsufficientBucketBalance);
+        }
+
+        let total_key = DataKey::TotalTracked(token.clone());
+        let tracked: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
+
+        env.storage().persistent().set(
+            &hot_key,
+            &hot_balance
+                .checked_sub(amount)
+                .ok_or(TreasuryError::ArithmeticOverflow)?,
+        );
+        env.storage().persistent().set(
+            &total_key,
+            &tracked
+                .checked_sub(amount)
+                .ok_or(TreasuryError::ArithmeticOverflow)?,
+        );
+        env.storage().persistent().set(&spend_key, &next_daily);
+        env.storage()
+            .persistent()
+            .set(&DataKey::AgentLastTx(agent.clone()), &now);
+
+        token::Client::new(&env, &token).transfer(&env.current_contract_address(), &to, &amount);
+
+        AgentSpendEvent {
+            agent,
+            token,
+            to_addr,
+            to_muxed_id: to.id(),
+            amount,
+            usd_e7,
+        }
+        .publish(&env);
+
+        Ok(usd_e7)
+    }
+
+    pub fn pq_withdraw(
+        env: Env,
+        to: MuxedAddress,
+        token: Address,
+        bucket: Bucket,
+        amount: i128,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        if amount <= 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        if bucket == Bucket::TaxReserve {
+            let unlock_ts: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TaxUnlockTimestamp)
+                .unwrap_or(0);
+            if env.ledger().timestamp() < unlock_ts {
+                return Err(TreasuryError::TaxReserveLocked);
+            }
+        }
+
+        let mut raw = to.clone().to_xdr(&env);
+        raw.append(&token.clone().to_xdr(&env));
+        raw.append(&bucket.to_xdr(&env));
+        raw.append(&Bytes::from_array(&env, &amount.to_be_bytes()));
+        let payload_hash = hash_bytes(&env, &raw);
+        verify_and_advance_pq_nonce(&env, b"withdraw", nonce, &payload_hash, &pq_sig)?;
+
+        let bucket_key = DataKey::BucketBalance(bucket, token.clone());
+        let bucket_bal: i128 = env.storage().persistent().get(&bucket_key).unwrap_or(0);
+        if bucket_bal < amount {
+            return Err(TreasuryError::InsufficientBucketBalance);
+        }
+        let total_key = DataKey::TotalTracked(token.clone());
+        let tracked: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
+
+        env.storage().persistent().set(
+            &bucket_key,
+            &bucket_bal
+                .checked_sub(amount)
+                .ok_or(TreasuryError::ArithmeticOverflow)?,
+        );
+        env.storage().persistent().set(
+            &total_key,
+            &tracked
+                .checked_sub(amount)
+                .ok_or(TreasuryError::ArithmeticOverflow)?,
+        );
+
+        token::Client::new(&env, &token).transfer(&env.current_contract_address(), &to, &amount);
+        Ok(())
+    }
+
+    pub fn pq_activate_lockdown(
+        env: Env,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &Bytes::from_slice(&env, b"LOCKDOWN_ON"));
+        verify_and_advance_pq_nonce(&env, b"lockdown", nonce, &payload_hash, &pq_sig)?;
+        env.storage().instance().set(&DataKey::LockedDown, &true);
+        LockdownChangedEvent {
+            locked_down: true,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn pq_lift_lockdown(
+        env: Env,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &Bytes::from_slice(&env, b"LOCKDOWN_OFF"));
+        verify_and_advance_pq_nonce(&env, b"unlock", nonce, &payload_hash, &pq_sig)?;
+        env.storage().instance().set(&DataKey::LockedDown, &false);
+        LockdownChangedEvent {
+            locked_down: false,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn pq_rotate_guardian(
+        env: Env,
+        new_guardian: PqKeyCommitment,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &new_guardian.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"rot_guard", nonce, &payload_hash, &pq_sig)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::Guardian, &new_guardian);
+        GuardianRotatedEvent {
+            new_pk_hash: new_guardian.pk_hash,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn pq_detach_from_fleet(
+        env: Env,
+        pinned_wasm_hash: BytesN<32>,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &Bytes::from_array(&env, &pinned_wasm_hash.to_array()));
+        verify_and_advance_pq_nonce(&env, b"detach", nonce, &payload_hash, &pq_sig)?;
+        env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(pinned_wasm_hash));
+        Ok(())
+    }
+
+    pub fn is_lockdown_image(_env: Env) -> bool {
+        false
+    }
+
+    pub fn get_state(env: Env) -> TreasuryState {
+        TreasuryState {
+            guardian: env.storage().instance().get(&DataKey::Guardian).unwrap(),
+            pq_nonce: env.storage().instance().get(&DataKey::PqNonce).unwrap_or(0),
+            price_guard: env.storage().instance().get(&DataKey::PriceGuard).unwrap(),
+            fleet_manager: env
+                .storage()
+                .instance()
+                .get(&DataKey::FleetManager)
+                .unwrap_or(None),
+            locked_down: env
+                .storage()
+                .instance()
+                .get(&DataKey::LockedDown)
+                .unwrap_or(false),
+            tax_unlock_timestamp: env
+                .storage()
+                .instance()
+                .get(&DataKey::TaxUnlockTimestamp)
+                .unwrap_or(0),
+            default_split: env
+                .storage()
+                .instance()
+                .get(&DataKey::DefaultSplit)
+                .unwrap(),
+        }
+    }
+
+    pub fn get_guardian(env: Env) -> PqKeyCommitment {
+        env.storage().instance().get(&DataKey::Guardian).unwrap()
+    }
+
+    pub fn get_nonce(env: Env) -> u64 {
+        env.storage().instance().get(&DataKey::PqNonce).unwrap_or(0)
+    }
+
+    pub fn get_bucket_balances(env: Env, token: Address) -> BucketBalances {
+        BucketBalances {
+            cold_pq: env
+                .storage()
+                .persistent()
+                .get(&DataKey::BucketBalance(Bucket::ColdPq, token.clone()))
+                .unwrap_or(0),
+            tax_reserve: env
+                .storage()
+                .persistent()
+                .get(&DataKey::BucketBalance(Bucket::TaxReserve, token.clone()))
+                .unwrap_or(0),
+            agent_hot: env
+                .storage()
+                .persistent()
+                .get(&DataKey::BucketBalance(Bucket::AgentHot, token.clone()))
+                .unwrap_or(0),
+            total_tracked: env
+                .storage()
+                .persistent()
+                .get(&DataKey::TotalTracked(token))
+                .unwrap_or(0),
+        }
+    }
+
+    pub fn get_subaccount_total(env: Env, muxed_id: u64, token: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SubAccountTotal(muxed_id, token))
+            .unwrap_or(0)
+    }
+
+    pub fn get_agent_policy(env: Env, agent: Address) -> Option<AgentPolicy> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AgentPolicyKey(agent))
+    }
+
+    pub fn get_agent_daily_spend(env: Env, agent: Address) -> i128 {
+        let day_index = env.ledger().timestamp() / SECONDS_PER_DAY;
+        env.storage()
+            .persistent()
+            .get(&DataKey::AgentDailySpend(agent, day_index))
+            .unwrap_or(0)
+    }
+}
+
+#[contractimpl]
+impl CustomAccountInterface for ParsecTreasury {
+    type Signature = Option<PqSignaturePayload>;
+    type Error = TreasuryError;
+
+    fn __check_auth(
+        env: Env,
+        signature_payload: Hash<32>,
+        signatures: Option<PqSignaturePayload>,
+        _auth_contexts: Vec<Context>,
+    ) -> Result<(), TreasuryError> {
+        if let Some(pq_sig) = signatures {
+            let guardian: PqKeyCommitment =
+                env.storage().instance().get(&DataKey::Guardian).unwrap();
+            let msg = Bytes::from_array(&env, &signature_payload.to_array());
+            verify_pq_commitment_and_sig(&env, &guardian, &msg, &pq_sig)
+                .map_err(|_| TreasuryError::PqAuthFailed)?;
+            return Ok(());
+        }
+
+        // Classical / delegated CAP-71 path
+        let locked: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::LockedDown)
+            .unwrap_or(false);
+        if locked {
+            return Err(TreasuryError::VaultLockedDown);
+        }
+
+        let delegates = env.custom_account().get_delegated_signers();
+        if delegates.is_empty() {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+
+        let now = env.ledger().timestamp();
+        for delegate in delegates.iter() {
+            let addr = delegate.clone();
+            let registered: bool = env
+                .storage()
+                .persistent()
+                .get(&DataKey::DelegateSigner(addr.clone()))
+                .unwrap_or(false);
+            if !registered {
+                return Err(TreasuryError::DelegateNotAuthorized);
+            }
+            let policy: AgentPolicy = env
+                .storage()
+                .persistent()
+                .get(&DataKey::AgentPolicyKey(addr))
+                .ok_or(TreasuryError::DelegateNotAuthorized)?;
+            if policy.revoked || now > policy.expires_at {
+                return Err(TreasuryError::AgentRevokedOrExpired);
+            }
+            env.custom_account().delegate_auth(&delegate);
+        }
+
+        Ok(())
+    }
+}

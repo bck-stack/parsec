@@ -13,3 +13,4 @@ parsec-types = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+ml-dsa = { workspace = true }

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "contracts/parsec-types",
     "contracts/parsec-price-guard",
+    "contracts/parsec-redstone-adapter",
     "contracts/parsec-treasury",
     "contracts/parsec-lockdown-wasm",
     "contracts/parsec-channel",

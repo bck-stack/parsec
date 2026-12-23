@@ -1295,6 +1295,15 @@ dependencies = [
 name = "parsec-price-guard"
 version = "0.1.0"
 dependencies = [
+ "ml-dsa",
+ "parsec-types",
+ "soroban-sdk",
+]
+
+[[package]]
+name = "parsec-redstone-adapter"
+version = "0.1.0"
+dependencies = [
  "parsec-types",
  "soroban-sdk",
 ]

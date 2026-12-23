@@ -199,12 +199,18 @@ export class StreamSession {
 }
 
 /**
- * Public Testnet demo channel signer: the 32-byte Ed25519 seed `deploy-testnet.mjs` commits to
- * in `open_channel` (unless `PARSEC_MPP_ED25519_SEED_HEX` overrides it). It is published so any
- * browser or CLI can play the paying client and sign vouchers itself. Vouchers can only move the
- * channel deposit to the recipient fixed on-chain, but never reuse this seed for real funds.
+ * Fresh random 32-byte Ed25519 seed from the platform CSPRNG (`crypto.getRandomValues`, available
+ * in browsers and Node 19+). Browsers and `parsec pay` use one per session as the MPP session
+ * voucher key and register only its public key with `POST /api/mpp/session`; no voucher seed is
+ * ever hardcoded or published.
  */
-export const DEMO_MPP_ED25519_SEED_HEX = "0d".repeat(32);
+export function generateEphemeralEd25519Seed(): Uint8Array {
+  const cryptoApi = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  if (!cryptoApi?.getRandomValues) {
+    throw new Error("crypto.getRandomValues is not available; cannot generate an ephemeral voucher key");
+  }
+  return cryptoApi.getRandomValues(new Uint8Array(32));
+}
 
 /** Raw 32-byte Ed25519 public key for a 32-byte seed. */
 export function ed25519PublicKeyFromSeed(ed25519Seed32: Uint8Array): Uint8Array {

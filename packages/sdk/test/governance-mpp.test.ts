@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   TREASURY_ERRORS,
   buildDeployFleetVaultPayloadHash,
   buildRegisterTokenPayloadHash,
@@ -11,6 +10,9 @@ import {
   hexToBytes,
   signVoucherBatch,
 } from "../src/index.js";
+
+/** Test-only Ed25519 voucher seed (never used on Testnet). */
+const TEST_MPP_SEED_HEX = "7e".repeat(32);
 
 const CONTRACT = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const PASSPHRASE = "Test SDF Network ; September 2015";
@@ -54,7 +56,7 @@ describe("guardian payloads (Rust parity vectors)", () => {
 });
 
 describe("client-signed MPP vouchers", () => {
-  const seed = hexToBytes(DEMO_MPP_ED25519_SEED_HEX);
+  const seed = hexToBytes(TEST_MPP_SEED_HEX);
   const pk = ed25519PublicKeyFromSeed(seed);
   const base = {
     networkPassphrase: PASSPHRASE,

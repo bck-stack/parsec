@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   bytesToHex,
   checkStreamVoucher,
   ed25519PublicKeyFromSeed,
@@ -10,9 +9,11 @@ import {
 import { parseCliArgs, parseSseEvents, runCliCommand, runMppPay } from "../src/cli.js";
 
 const SAMPLE_CONTRACT = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
-const DEMO_PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
+// Test-only channel signer seed (stands in for an operator's private channel key).
+const CHANNEL_SEED_HEX = "7e".repeat(32);
+const CHANNEL_PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(CHANNEL_SEED_HEX)));
 
-function session(commitmentPkHex: string) {
+function session(commitmentPkHex: string | null) {
   return {
     networkPassphrase: "Test SDF Network ; September 2015",
     channelContract: SAMPLE_CONTRACT,
@@ -27,8 +28,25 @@ function session(commitmentPkHex: string) {
 }
 
 describe("@parsec/cli client-signed MPP pay", () => {
-  it("signs every voucher locally and POSTs the batch; the server verifies", async () => {
-    let posted: { vouchers: SignedVoucher[]; startSeq: number; startStroops: string } | null = null;
+  function sseFor(vouchers: SignedVoucher[]) {
+    const last = vouchers[vouchers.length - 1]!;
+    return [
+      ...vouchers.map((v) => `data: ${JSON.stringify({ token: "t ", seq: v.seq, verified: true })}`),
+      `event: done\ndata: ${JSON.stringify({
+        finalSeq: last.seq,
+        cumulativeStroops: last.cumulativeStroops,
+        voucherSigHex: last.signatureHex,
+        usdCost: "0.002000",
+        xlmPriceUsd: 0.5,
+      })}`,
+      "",
+    ].join("\n\n");
+  }
+
+  it("generates an ephemeral session key, registers it, and signs every voucher with it", async () => {
+    let posted: { vouchers: SignedVoucher[]; startSeq: number; startStroops: string; sessionId?: string } | null = null;
+    let registeredPk = "";
+    let settleBody: Record<string, unknown> | null = null;
     const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/api/mpp/inference")) {
         return {
@@ -37,34 +55,31 @@ describe("@parsec/cli client-signed MPP pay", () => {
         };
       }
       if (url.endsWith("/api/mpp/session")) {
-        return { status: 200, json: async () => session(DEMO_PK_HEX) };
+        if (init?.method === "POST") {
+          registeredPk = JSON.parse(String(init.body)).sessionPkHex;
+          return { status: 201, json: async () => ({ ...session(CHANNEL_PK_HEX), sessionId: "11111111-1111-4111-8111-111111111111" }) };
+        }
+        return { status: 200, json: async () => session(CHANNEL_PK_HEX) };
+      }
+      if (url.endsWith("/api/mpp/settle")) {
+        settleBody = JSON.parse(String(init?.body));
+        return { status: 200, json: async () => ({ txHash: "ab".repeat(32), explorerUrl: "x" }) };
       }
       expect(init?.method).toBe("POST");
       posted = JSON.parse(String(init?.body));
-      const vouchers = posted!.vouchers;
-      const last = vouchers[vouchers.length - 1]!;
-      const text = [
-        ...vouchers.map((v) => `data: ${JSON.stringify({ token: "t ", seq: v.seq, verified: true })}`),
-        `event: done\ndata: ${JSON.stringify({
-          finalSeq: last.seq,
-          cumulativeStroops: last.cumulativeStroops,
-          voucherSigHex: last.signatureHex,
-          usdCost: "0.002000",
-          xlmPriceUsd: 0.5,
-        })}`,
-        "",
-      ].join("\n\n");
-      return { status: 200, text: async () => text };
+      return { status: 200, text: async () => sseFor(posted!.vouchers) };
     }) as unknown as typeof fetch;
 
-    const res = await runMppPay("http://localhost:8787/api/mpp/inference", 0.5, mockFetch, { maxTokens: 4 });
+    const res = await runMppPay("http://localhost:8787/api/mpp/inference", 0.5, mockFetch, { maxTokens: 4, settle: true });
     expect(res.stream?.voucherSigner).toBe("client");
+    expect(res.stream?.voucherKey).toBe("session");
     expect(res.stream?.seq).toBe(24);
-    expect(res.stream?.cumulativeStroops).toBe("240000");
-    expect(posted!.startSeq).toBe(20);
-    expect(posted!.vouchers).toHaveLength(4);
-    // The posted vouchers are genuine signatures by the demo channel key.
-    const pk = hexToBytes(DEMO_PK_HEX);
+    expect(posted!.sessionId).toBe("11111111-1111-4111-8111-111111111111");
+    expect(registeredPk).toMatch(/^[0-9a-f]{64}$/);
+    expect(registeredPk).not.toBe(CHANNEL_PK_HEX);
+    expect(settleBody).toMatchObject({ sessionId: "11111111-1111-4111-8111-111111111111", seq: 24 });
+    // The posted vouchers are genuine signatures by the registered ephemeral key.
+    const pk = hexToBytes(registeredPk);
     posted!.vouchers.forEach((v, i) => {
       expect(
         checkStreamVoucher(
@@ -84,10 +99,30 @@ describe("@parsec/cli client-signed MPP pay", () => {
     });
   });
 
+  it("uses an operator channel key when it matches the on-chain commitment", async () => {
+    let posted: { vouchers: SignedVoucher[]; sessionId?: string } | null = null;
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/mpp/inference")) {
+        return { status: 402, json: async () => ({ estimatedUsd: 0.02, channelId: "1", sessionPath: "/api/mpp/session" }) };
+      }
+      if (url.endsWith("/api/mpp/session")) return { status: 200, json: async () => session(CHANNEL_PK_HEX) };
+      posted = JSON.parse(String(init?.body));
+      return { status: 200, text: async () => sseFor(posted!.vouchers) };
+    }) as unknown as typeof fetch;
+    const res = await runMppPay("http://localhost:8787/api/mpp/inference", 0.5, mockFetch, {
+      maxTokens: 2,
+      signerSeedHex: CHANNEL_SEED_HEX,
+    });
+    expect(res.stream?.voucherKey).toBe("channel");
+    expect(posted!.sessionId).toBeUndefined();
+  });
+
   it("refuses to sign a batch whose committed cost exceeds --max-usd", async () => {
-    const mockFetch = vi.fn(async (url: string) =>
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) =>
       url.endsWith("/api/mpp/session")
-        ? { status: 200, json: async () => ({ ...session(DEMO_PK_HEX), xlmPriceUsd: 100 }) }
+        ? init?.method === "POST"
+          ? { status: 201, json: async () => ({ ...session(CHANNEL_PK_HEX), xlmPriceUsd: 100, sessionId: "22222222-2222-4222-8222-222222222222" }) }
+          : { status: 200, json: async () => ({ ...session(CHANNEL_PK_HEX), xlmPriceUsd: 100 }) }
         : { status: 402, json: async () => ({ estimatedUsd: 0.01, channelId: "1", sessionPath: "/api/mpp/session" }) }
     ) as unknown as typeof fetch;
     await expect(
@@ -95,14 +130,18 @@ describe("@parsec/cli client-signed MPP pay", () => {
     ).rejects.toThrow("commits $");
   });
 
-  it("falls back to the legacy server-signed stream when the channel key is not this signer", async () => {
+  it("falls back to the legacy server-signed stream when no session can be registered", async () => {
     const calls: string[] = [];
     const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${url}`);
       if (url.endsWith("/api/mpp/inference")) {
         return { status: 402, json: async () => ({ estimatedUsd: 0.01, channelId: "1", sessionPath: "/api/mpp/session" }) };
       }
-      if (url.endsWith("/api/mpp/session")) return { status: 200, json: async () => session("ab".repeat(32)) };
+      if (url.endsWith("/api/mpp/session")) {
+        return init?.method === "POST"
+          ? { status: 404, json: async () => ({}) }
+          : { status: 200, json: async () => session("ab".repeat(32)) };
+      }
       return {
         status: 200,
         text: async () =>
@@ -111,11 +150,10 @@ describe("@parsec/cli client-signed MPP pay", () => {
     }) as unknown as typeof fetch;
     const res = await runMppPay("http://localhost:8787/api/mpp/inference", 0.5, mockFetch);
     expect(res.stream?.voucherSigner).toBe("server");
-    expect(res.stream?.signerNote).toContain("does not match");
-    expect(calls[2]).toContain("GET http://localhost:8787/api/mpp/stream?");
+    expect(res.stream?.signerNote).toContain("no client-signed session");
+    expect(calls[3]).toContain("GET http://localhost:8787/api/mpp/stream?");
   });
 });
-
 describe("@parsec/cli argument parsing and commands", () => {
   it("parses positional and flag arguments", () => {
     const parsed = parseCliArgs(["keygen", "--alg", "ml-dsa-87", "--json"]);

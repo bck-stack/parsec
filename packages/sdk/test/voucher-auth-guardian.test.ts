@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   CHANNEL_ERRORS,
-  DEMO_MPP_ED25519_SEED_HEX,
   GUARDIAN_CHECK_NAME,
   HEARTBEAT_CHECK_NAMES,
   TREASURY_ERRORS,
   bytesToHex,
   ed25519PublicKeyFromSeed,
+  generateEphemeralEd25519Seed,
   evaluateGuardChecks,
   formatVoucherAuthorization,
   heartbeatFingerprint,
@@ -17,11 +17,14 @@ import {
   type LiveGuardObservation,
 } from "../src/index.js";
 
+/** Test-only Ed25519 voucher seed (never used on Testnet). */
+const TEST_MPP_SEED_HEX = "7e".repeat(32);
+
 const CONTRACT = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const PASSPHRASE = "Test SDF Network ; September 2015";
-const PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
+const PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(TEST_MPP_SEED_HEX)));
 
-function signed(seq: number, cumulative: bigint, seedHex = DEMO_MPP_ED25519_SEED_HEX) {
+function signed(seq: number, cumulative: bigint, seedHex = TEST_MPP_SEED_HEX) {
   const [v] = signVoucherBatch({
     networkPassphrase: PASSPHRASE,
     contractId: CONTRACT,
@@ -70,7 +73,7 @@ describe("Stellar-Voucher authorization", () => {
 });
 
 describe("contract error tables", () => {
-  it("names the round-2 channel and treasury errors", () => {
+  it("names the channel and treasury errors", () => {
     expect(CHANNEL_ERRORS[12]).toBe("CloseWindowNotElapsed");
     expect(TREASURY_ERRORS[22]).toBe("ReconcilerNotSet");
   });
@@ -116,5 +119,36 @@ describe("guardian commitment heartbeat check", () => {
     );
     expect(changed[7]!.pass).toBe(false);
     expect(changed[7]!.detail).toContain("GUARDIAN CHANGED");
+  });
+});
+
+
+describe("ephemeral MPP session voucher keys", () => {
+  it("generates a fresh 32-byte seed every time and signs verifiable vouchers with it", () => {
+    const a = generateEphemeralEd25519Seed();
+    const b = generateEphemeralEd25519Seed();
+    expect(a).toHaveLength(32);
+    expect(bytesToHex(a)).not.toBe(bytesToHex(b));
+    const [v] = signVoucherBatch({
+      networkPassphrase: PASSPHRASE,
+      contractId: CONTRACT,
+      channelId: 1,
+      rateStroopsPerToken: 10_000n,
+      startSeq: 0,
+      startStroops: 0n,
+      count: 1,
+      ed25519Seed32: a,
+    });
+    expect(
+      verifyVoucherSignature({
+        networkPassphrase: PASSPHRASE,
+        contractId: CONTRACT,
+        ed25519PubkeyHex: bytesToHex(ed25519PublicKeyFromSeed(a)),
+        channelId: 1,
+        cumulativeStroops: v!.cumulativeStroops,
+        seq: v!.seq,
+        sigHex: v!.signatureHex,
+      })
+    ).toBe(true);
   });
 });

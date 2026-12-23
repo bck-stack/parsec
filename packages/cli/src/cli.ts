@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   PARSEC_CLI_COMMANDS,
   ParsecRpcClient,
   type PqAlgorithm,
@@ -10,6 +9,7 @@ import {
   bytesToHex,
   decodeSubAccountAddress,
   ed25519PublicKeyFromSeed,
+  generateEphemeralEd25519Seed,
   encodeSubAccountAddress,
   generatePqKeypair,
   hexToBytes,
@@ -166,8 +166,11 @@ export interface MppSession {
   rateStroopsPerToken: string;
   xlmPriceUsd: number | null;
   maxTokens: number;
-  commitmentPkHex: string;
+  /** On-chain channel commitment key, or null when the server could not read it. */
+  commitmentPkHex: string | null;
   streamPath?: string;
+  /** Set when this session was registered with `POST /api/mpp/session` (ephemeral key). */
+  sessionId?: string;
 }
 
 export interface MppStreamResult {
@@ -180,6 +183,8 @@ export interface MppStreamResult {
   xlmPriceUsd: number | null;
   /** `client`: this CLI signed every voucher and the server verified each one before the token. */
   voucherSigner: "client" | "server";
+  /** `session`: a fresh ephemeral Ed25519 key registered for this run; `channel`: the channel key. */
+  voucherKey?: "session" | "channel";
   /** Why the legacy server-signed stream was used, when it was. */
   signerNote?: string;
 }
@@ -192,8 +197,9 @@ export interface MppPayOptions {
   prompt?: string;
   maxTokens?: number;
   /**
-   * 32-byte Ed25519 channel signer seed (hex). Defaults to `PARSEC_MPP_SIGNER_SEED_HEX`, then the
-   * public Testnet demo channel signer.
+   * Optional 32-byte Ed25519 channel signer seed (hex), else `PARSEC_MPP_SIGNER_SEED_HEX`. When it
+   * matches the channel's on-chain commitment, vouchers are signed with it. Otherwise this run
+   * generates a fresh ephemeral session key and registers its public key (`POST /api/mpp/session`).
    */
   signerSeedHex?: string;
 }
@@ -230,7 +236,7 @@ async function fetchMppSession(fetchImpl: typeof fetch, sessionUrl: string): Pro
     const body = (await res.json()) as Partial<MppSession>;
     if (
       typeof body.channelContract !== "string" ||
-      typeof body.commitmentPkHex !== "string" ||
+      (typeof body.commitmentPkHex !== "string" && body.commitmentPkHex !== null) ||
       typeof body.startSeq !== "number" ||
       typeof body.startStroops !== "string" ||
       typeof body.rateStroopsPerToken !== "string"
@@ -246,12 +252,31 @@ async function fetchMppSession(fetchImpl: typeof fetch, sessionUrl: string): Pro
       rateStroopsPerToken: body.rateStroopsPerToken,
       xlmPriceUsd: typeof body.xlmPriceUsd === "number" ? body.xlmPriceUsd : null,
       maxTokens: typeof body.maxTokens === "number" ? body.maxTokens : 120,
-      commitmentPkHex: body.commitmentPkHex,
+      commitmentPkHex: body.commitmentPkHex ?? null,
       streamPath: body.streamPath,
+      ...(typeof body.sessionId === "string" ? { sessionId: body.sessionId } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Registers an ephemeral session public key; returns the session (with `sessionId`) or null. */
+async function registerMppSession(
+  fetchImpl: typeof fetch,
+  sessionUrl: string,
+  sessionPkHex: string
+): Promise<MppSession | null> {
+  const wrapped = (async (u: string) => {
+    const res = await fetchImpl(u, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ sessionPkHex }),
+    });
+    return { status: res.status === 201 ? 200 : res.status, json: () => res.json() } as Response;
+  }) as unknown as typeof fetch;
+  const session = await fetchMppSession(wrapped, sessionUrl);
+  return session?.sessionId ? session : null;
 }
 
 export async function runMppPay(
@@ -294,17 +319,37 @@ export async function runMppPay(
   let streamRes: Response;
   let voucherSigner: "client" | "server" = "server";
   let signerNote: string | undefined;
-  const session = challenge.sessionPath
-    ? await fetchMppSession(fetchImpl, new URL(challenge.sessionPath, origin).toString())
-    : null;
-  const seedHex = options.signerSeedHex ?? process.env.PARSEC_MPP_SIGNER_SEED_HEX ?? DEMO_MPP_ED25519_SEED_HEX;
-  const signerSeed = hexToBytes(seedHex);
-  if (signerSeed.length !== 32) {
-    throw new Error("MPP signer seed must be 32 bytes (64 hex characters)");
+  const sessionUrl = challenge.sessionPath ? new URL(challenge.sessionPath, origin).toString() : null;
+  const channelSession = sessionUrl ? await fetchMppSession(fetchImpl, sessionUrl) : null;
+  const seedHex = options.signerSeedHex ?? process.env.PARSEC_MPP_SIGNER_SEED_HEX;
+  let signerSeed: Uint8Array | null = null;
+  let voucherKey: "session" | "channel" | undefined;
+  let session: MppSession | null = null;
+  if (seedHex) {
+    signerSeed = hexToBytes(seedHex);
+    if (signerSeed.length !== 32) {
+      throw new Error("MPP signer seed must be 32 bytes (64 hex characters)");
+    }
+    const signerPkHex = bytesToHex(ed25519PublicKeyFromSeed(signerSeed));
+    if (channelSession && channelSession.commitmentPkHex?.toLowerCase() === signerPkHex) {
+      session = channelSession;
+      voucherKey = "channel";
+    } else {
+      signerNote = `Channel commitment key ${channelSession?.commitmentPkHex ?? "unknown"} does not match this signer (${signerPkHex}); using an ephemeral session key instead.`;
+      signerSeed = null;
+    }
   }
-  const signerPkHex = bytesToHex(ed25519PublicKeyFromSeed(signerSeed));
+  if (!session && sessionUrl) {
+    // No channel key: a fresh ephemeral Ed25519 session key for this run, public key registered.
+    const ephemeral = generateEphemeralEd25519Seed();
+    session = await registerMppSession(fetchImpl, sessionUrl, bytesToHex(ed25519PublicKeyFromSeed(ephemeral)));
+    if (session) {
+      signerSeed = ephemeral;
+      voucherKey = "session";
+    }
+  }
 
-  if (session && session.commitmentPkHex.toLowerCase() === signerPkHex) {
+  if (session && signerSeed) {
     // Client-signed path: every voucher is signed here, the server only verifies.
     const tokens = Math.min(maxTokens, session.maxTokens);
     const commitUsd =
@@ -334,14 +379,13 @@ export async function runMppPay(
         channelId: session.channelId,
         startSeq: session.startSeq,
         startStroops: session.startStroops,
+        ...(session.sessionId ? { sessionId: session.sessionId } : {}),
         vouchers,
       }),
     })) as Response;
     voucherSigner = "client";
   } else {
-    signerNote = session
-      ? `Channel commitment key ${session.commitmentPkHex} does not match this signer (${signerPkHex}); used the legacy server-signed stream.`
-      : "Server offered no client-signed session; used the legacy server-signed stream.";
+    signerNote = "Server offered no client-signed session; used the legacy server-signed stream.";
     streamUrl.searchParams.set("prompt", prompt);
     streamUrl.searchParams.set("maxTokens", String(maxTokens));
     streamRes = (await fetchImpl(streamUrl.toString(), {
@@ -397,6 +441,7 @@ export async function runMppPay(
     usdCost: done.usdCost ?? null,
     xlmPriceUsd: done.xlmPriceUsd ?? null,
     voucherSigner,
+    ...(voucherKey ? { voucherKey } : {}),
     ...(signerNote ? { signerNote } : {}),
   };
 
@@ -419,6 +464,7 @@ export async function runMppPay(
       cumulativeStroops: stream.cumulativeStroops,
       seq: stream.seq,
       signatureHex: stream.voucherSigHex,
+      ...(session?.sessionId ? { sessionId: session.sessionId } : {}),
     }),
   });
   const settleBody = (await settleRes.json().catch(() => ({}))) as {

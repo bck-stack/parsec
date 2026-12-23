@@ -2,15 +2,23 @@ import {
   Address,
   Contract,
   Keypair,
+  StrKey,
   Transaction,
   TransactionBuilder,
   authorizeEntry,
+  hash,
   nativeToScVal,
   rpc,
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
-import { PQ_SIZES, type PqAlgorithm, bytesToHex } from "./pq-payloads.js";
+import {
+  PQ_SIZES,
+  type PqAlgorithm,
+  buildPqActionMessage,
+  buildRegisterTokenPayloadHash,
+  bytesToHex,
+} from "./pq-payloads.js";
 
 export interface TwoPassSimulationResult {
   assembledTx: Transaction;
@@ -59,6 +67,52 @@ export function buildPqKeyCommitmentScValStruct(
       val: xdr.ScVal.scvBytes(Buffer.from(pkHash)),
     }),
   ]);
+}
+
+/** One `parsec-price-guard` oracle entry: SEP-40 oracle contract + its own max staleness. */
+export interface OracleConfigInput {
+  oracle: string;
+  maxStalenessSecs: bigint | number;
+}
+
+/** `Vec<OracleConfig>` ScVal for `parsec-price-guard` (constructor and `pq_set_oracles`). */
+export function buildOracleConfigsScVal(oracles: OracleConfigInput[]): xdr.ScVal {
+  return xdr.ScVal.scvVec(
+    oracles.map((o) =>
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol("max_staleness_secs"),
+          val: nativeToScVal(BigInt(o.maxStalenessSecs), { type: "u64" }),
+        }),
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("oracle"), val: Address.fromString(o.oracle).toScVal() }),
+      ])
+    )
+  );
+}
+
+/**
+ * Contract ID that `createCustomContract` (or `stellar contract deploy --salt`) produces for
+ * `deployer` + 32-byte `salt` on `networkPassphrase` (`HashIdPreimage::ContractId` from an address).
+ * Lets a browser sign governance payloads for a vault before it exists on-chain.
+ */
+export function computeDeployedContractId(params: {
+  deployer: string;
+  salt: Uint8Array;
+  networkPassphrase: string;
+}): string {
+  if (params.salt.length !== 32) throw new Error("salt must be 32 bytes");
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId: hash(Buffer.from(params.networkPassphrase, "utf8")),
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: Address.fromString(params.deployer).toScAddress(),
+          salt: Buffer.from(params.salt),
+        })
+      ),
+    })
+  );
+  return StrKey.encodeContract(hash(preimage.toXDR()));
 }
 
 function toSafeNumber(val: unknown): number | undefined {
@@ -150,6 +204,7 @@ export const TREASURY_ERRORS: Record<number, string> = {
   20: "TokenNotRegistered",
   21: "InvalidAssetSymbol",
   22: "ReconcilerNotSet",
+  23: "TooManyAllowances",
 };
 
 export const LOCKDOWN_ERRORS: Record<number, string> = {
@@ -159,6 +214,7 @@ export const LOCKDOWN_ERRORS: Record<number, string> = {
   15: "InsufficientBucketBalance",
   16: "TaxReserveLocked",
   19: "ArithmeticOverflow",
+  23: "TooManyAllowances",
   100: "FleetEmergencyLockdown",
 };
 
@@ -170,6 +226,8 @@ export const GUARD_ERRORS: Record<number, string> = {
   5: "OracleDivergence",
   6: "InvalidAmount",
   7: "ArithmeticOverflow",
+  8: "InvalidNonce",
+  9: "PqAuthFailed",
 };
 
 export const CHANNEL_ERRORS: Record<number, string> = {
@@ -315,6 +373,35 @@ export function buildAgentPolicyScVal(policy: AgentPolicyInput): xdr.ScVal {
   );
 }
 
+/**
+ * The two guardian messages a self-service vault needs right after deployment, in nonce order:
+ * `pq_set_agent_policy(policy)` at nonce 0 (tag `set_agent`) and `pq_register_token(XLM SAC, "XLM")`
+ * at nonce 1 (tag `reg_token`). The browser signs both with its own ML-DSA key; the API verifies
+ * them off-chain before it spends any fee and submits them unchanged.
+ */
+export function buildCustomVaultGovernanceMessages(params: {
+  networkPassphrase: string;
+  contractId: string;
+  policy: AgentPolicyInput;
+  xlmSacId: string;
+}): { setAgentMessage: Uint8Array; registerTokenMessage: Uint8Array; policyHash: Uint8Array } {
+  const policyHash = new Uint8Array(hash(Buffer.from(buildAgentPolicyScVal(params.policy).toXDR())));
+  const setAgentMessage = buildPqActionMessage({
+    networkPassphrase: params.networkPassphrase,
+    contractId: params.contractId,
+    actionTag: "set_agent",
+    nonce: 0n,
+    payloadHash: policyHash,
+  });
+  const registerTokenMessage = buildPqActionMessage({
+    networkPassphrase: params.networkPassphrase,
+    contractId: params.contractId,
+    actionTag: "reg_token",
+    nonce: 1n,
+    payloadHash: buildRegisterTokenPayloadHash(params.xlmSacId, "XLM"),
+  });
+  return { setAgentMessage, registerTokenMessage, policyHash };
+}
 export interface ChannelCursor {
   channelId: string;
   lastSeq: number;

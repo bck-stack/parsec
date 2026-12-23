@@ -64,5 +64,5 @@ curl -s http://127.0.0.1:8787/api/webhooks/events
 ## Contract TTL Maintenance
 ```bash
 pnpm extend:ttl -- --dry-run         # inspect live-until ledgers, estimated rent and sponsor balance only
-pnpm extend:ttl                      # extend 6 instances + 5 WASM codes + live persistent data to >= 535,000 ledgers, top sponsor up to >= 5,000 XLM
+pnpm extend:ttl                      # extend 6 instances + 5 WASM codes + live persistent data to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
 ```

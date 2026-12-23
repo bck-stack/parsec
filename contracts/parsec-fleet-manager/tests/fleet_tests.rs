@@ -18,7 +18,9 @@ use soroban_sdk::{
     xdr::ToXdr,
     Address, Bytes, BytesN, Env, MuxedAddress, String as SorobanString,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Once;
 
 #[contract]
 pub struct MockOracle;
@@ -169,10 +171,91 @@ fn sign_vault_action(
     sign_pq_65(env, seed, &msg)
 }
 
+/// WASM files the fleet tests upload, with the workspace package that produces each one.
+const REQUIRED_WASMS: [(&str, &str); 3] = [
+    ("parsec_treasury.wasm", "parsec-treasury"),
+    ("parsec_lockdown_wasm.wasm", "parsec-lockdown-wasm"),
+    ("parsec_channel.wasm", "parsec-channel"),
+];
+
+/// Target directory used when the fleet tests have to build the WASMs themselves. It is separate
+/// from `target/` because the outer `cargo test` still holds the lock on the main build directory.
+const FALLBACK_TARGET_SUBDIR: &str = "target/fleet-test-wasm";
+
+static BUILD_WASMS: Once = Once::new();
+
+fn workspace_root() -> PathBuf {
+    let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root.pop();
+    root.pop();
+    root
+}
+
+fn release_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join("wasm32v1-none").join("release")
+}
+
+fn all_wasms_present(dir: &Path) -> bool {
+    REQUIRED_WASMS
+        .iter()
+        .all(|(file, _)| dir.join(file).is_file())
+}
+
+/// Returns the directory holding the release WASMs. Prefers the `stellar contract build` output
+/// in `target/wasm32v1-none/release`. In a fresh clone where those files are missing it builds
+/// the needed packages once (from the workspace root) into a separate target directory, so a
+/// bare `cargo test` works without a manual build step.
+///
+/// soroban-sdk 30 refuses wasm builds unless `STELLAR_CLI_VERSION` is set, which
+/// `stellar contract build` does. That is the first choice; if the CLI is not on `PATH`, the
+/// fallback is `cargo build --release --target wasm32v1-none` with that variable set to the SDK
+/// major. The fallback skips spec shaking, which is fine here because the tests only upload code.
+fn wasm_dir() -> PathBuf {
+    let root = workspace_root();
+    let primary = release_dir(&root.join("target"));
+    if all_wasms_present(&primary) {
+        return primary;
+    }
+    let fallback_target = root.join(FALLBACK_TARGET_SUBDIR);
+    BUILD_WASMS.call_once(|| {
+        if all_wasms_present(&release_dir(&fallback_target)) {
+            return;
+        }
+        let status = match Command::new("stellar")
+            .current_dir(&root)
+            .args(["contract", "build", "--quiet"])
+            .env("CARGO_TARGET_DIR", &fallback_target)
+            .status()
+        {
+            Ok(status) => status,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+                let mut cmd = Command::new(cargo);
+                cmd.current_dir(&root)
+                    .args(["build", "--release", "--target", "wasm32v1-none"])
+                    .arg("--target-dir")
+                    .arg(&fallback_target)
+                    .env("STELLAR_CLI_VERSION", "30.0.0");
+                for (_, package) in REQUIRED_WASMS {
+                    cmd.args(["-p", package]);
+                }
+                cmd.status().unwrap_or_else(|e| {
+                    panic!("Failed to start `cargo build --target wasm32v1-none`: {e}")
+                })
+            }
+            Err(e) => panic!("Failed to start `stellar contract build`: {e}"),
+        };
+        assert!(
+            status.success(),
+            "Building the test WASMs failed ({status}). Install the target with \
+             `rustup target add wasm32v1-none` or run `stellar contract build`."
+        );
+    });
+    release_dir(&fallback_target)
+}
+
 fn load_wasm(env: &Env, filename: &str) -> BytesN<32> {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.push("../../target/wasm32v1-none/release");
-    path.push(filename);
+    let path = wasm_dir().join(filename);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| {
         panic!(
             "Missing compiled WASM at {}: {e}. Run `stellar contract build` first.",
@@ -1075,7 +1158,8 @@ fn test_fleet_propose_upgrade_sets_pending_upgrade_and_flag() {
 }
 
 #[test]
-fn test_fleet_execute_upgrade_clears_lockdown_flag() {
+fn test_execute_fleet_upgrade_blocked_while_lockdown_active() {
+    // No `mock_all_auths`: `execute_fleet_upgrade` is permissionless, so any caller can try it.
     let env = Env::default();
     env.ledger().set_timestamp(1_000);
     let w1 = load_wasm(&env, "parsec_treasury.wasm");
@@ -1093,28 +1177,60 @@ fn test_fleet_execute_upgrade_clears_lockdown_flag() {
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
-    let lock_msg = build_pq_action_message(
-        &env,
-        &fleet_id,
-        &Bytes::from_slice(&env, b"fleet_lock"),
-        0,
-        &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_LOCKDOWN")),
-    );
-    fleet.activate_fleet_lockdown(&0, &sign_pq_65(&env, fleet_seed, &lock_msg));
-    assert!(fleet.get_fleet_status().lockdown_active);
 
+    // Guardian proposes an upgrade (nonce 0), then activates the lockdown (nonce 1).
     let prop_msg = build_pq_action_message(
         &env,
         &fleet_id,
         &Bytes::from_slice(&env, b"prop_upg"),
-        1,
+        0,
         &hash_bytes(&env, &Bytes::from_array(&env, &w2.to_array())),
     );
-    fleet.propose_fleet_upgrade(&w2, &1, &sign_pq_65(&env, fleet_seed, &prop_msg));
+    fleet.propose_fleet_upgrade(&w2, &0, &sign_pq_65(&env, fleet_seed, &prop_msg));
+    let lock_msg = build_pq_action_message(
+        &env,
+        &fleet_id,
+        &Bytes::from_slice(&env, b"fleet_lock"),
+        1,
+        &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_LOCKDOWN")),
+    );
+    fleet.activate_fleet_lockdown(&1, &sign_pq_65(&env, fleet_seed, &lock_msg));
+    assert!(fleet.get_fleet_status().lockdown_active);
+
+    // The timelock has elapsed, yet an unauthenticated caller still cannot lift the lockdown
+    // (or swap the active image) through the pending upgrade.
     env.ledger().set_timestamp(1_100);
+    assert_eq!(
+        fleet.try_execute_fleet_upgrade(),
+        Err(Ok(FleetError::LockdownActive))
+    );
+    let st = fleet.get_fleet_status();
+    assert!(st.lockdown_active);
+    assert_eq!(st.active_wasm_hash, w_lock);
+    assert_eq!(st.normal_wasm_hash, w1);
+    assert!(st.has_pending_upgrade);
+    assert_eq!(st.pq_nonce, 2);
+
+    // Only the guardian-signed restore lifts the lockdown (nonce 2).
+    let rest_msg = build_pq_action_message(
+        &env,
+        &fleet_id,
+        &Bytes::from_slice(&env, b"fleet_rest"),
+        2,
+        &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_RESTORE")),
+    );
+    fleet.restore_fleet_normal(&2, &sign_pq_65(&env, fleet_seed, &rest_msg));
+    let st = fleet.get_fleet_status();
+    assert!(!st.lockdown_active);
+    assert_eq!(st.active_wasm_hash, w1);
+
+    // After the restore, the pending upgrade executes cleanly and leaves lockdown off.
     fleet.execute_fleet_upgrade();
-    assert!(!fleet.get_fleet_status().lockdown_active);
-    assert_eq!(fleet.get_fleet_status().active_wasm_hash, w2);
+    let st = fleet.get_fleet_status();
+    assert!(!st.lockdown_active);
+    assert_eq!(st.active_wasm_hash, w2);
+    assert_eq!(st.normal_wasm_hash, w2);
+    assert!(!st.has_pending_upgrade);
 }
 
 #[test]

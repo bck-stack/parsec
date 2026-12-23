@@ -10,7 +10,7 @@
 // slices. Finally the sponsor is topped up through Friendbot account merges until it holds at
 // least --min-sponsor-xlm.
 //
-// Usage: node scripts/extend-ttl.mjs [--dry-run] [--max-total-xlm=75000] [--min-ledgers=535000] [--min-sponsor-xlm=5000]
+// Usage: node scripts/extend-ttl.mjs [--dry-run] [--max-total-xlm=150000] [--min-ledgers=1050000] [--min-sponsor-xlm=5000]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,11 +26,15 @@ const ENV_PATH = path.join(ROOT, ".env");
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
 
-/** Minimum remaining TTL we accept without extending (about 31 days at 5 s per ledger). */
+/**
+ * Minimum remaining TTL we accept without extending: about 60 days at 5 s per ledger. Testnet
+ * `max_entry_ttl` (CONFIG_SETTING_STATE_ARCHIVAL) is 3,110,400 ledgers (about 180 days), so this
+ * stays well inside the network limit.
+ */
 const minArg = process.argv.find((a) => a.startsWith("--min-ledgers="));
-const MIN_REMAINING_LEDGERS = minArg ? Number(minArg.split("=")[1]) : 535_000;
+const MIN_REMAINING_LEDGERS = minArg ? Number(minArg.split("=")[1]) : 1_050_000;
 /** TTL requested when an entry is extended (a small margin above the minimum). */
-const EXTEND_TO_LEDGERS = 540_000;
+const EXTEND_TO_LEDGERS = MIN_REMAINING_LEDGERS + 5_000;
 /** Below this native balance the sponsor is topped up mid-run through a Friendbot merge. */
 const MIN_SPONSOR_XLM = 100;
 const minSponsorArg = process.argv.find((a) => a.startsWith("--min-sponsor-xlm="));
@@ -45,8 +49,11 @@ const INCLUSION_FEE_STROOPS = 100_000;
 
 const DRY_RUN = process.argv.includes("--dry-run");
 const maxTotalArg = process.argv.find((a) => a.startsWith("--max-total-xlm="));
-/** Upper bound on the total Testnet XLM this run may spend on rent. */
-const MAX_TOTAL_XLM = maxTotalArg ? Number(maxTotalArg.split("=")[1]) : 75_000;
+/**
+ * Upper bound on the total Testnet XLM this run may spend on rent. Rent grows with the horizon:
+ * the 31-day run cost about 49,500 XLM, so a fresh deployment to 60 days needs roughly twice that.
+ */
+const MAX_TOTAL_XLM = maxTotalArg ? Number(maxTotalArg.split("=")[1]) : 150_000;
 
 function readEnvFile(filePath) {
   const out = {};

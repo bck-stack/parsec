@@ -15,7 +15,7 @@ The failure happens in recording mode, which is the default `simulateTransaction
 
 **Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly.
 
-**Result.** Transaction `6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0` is `SUCCESS` on Testnet, metered at `4,031,622` CPU instructions, with a `38 ms` client-side ML-DSA-65 signature. `POST /api/demo/verify-p30-auth` re-checks both halves live on every call: recording mode still fails with `try_borrow_mut`, and enforcing mode still passes. It spends 0 XLM and submits nothing.
+**Result.** Transaction `39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe` is `SUCCESS` on Testnet, metered at `4,033,442` CPU instructions, with a `37 ms` client-side ML-DSA-65 signature. `POST /api/demo/verify-p30-auth` re-checks both halves live on every call: recording mode still fails with `try_borrow_mut`, and enforcing mode passes where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally. It spends 0 XLM and submits nothing.
 
 ## 2. Two-pass simulation is mandatory for ML-DSA auth
 
@@ -23,7 +23,7 @@ The failure happens in recording mode, which is the default `simulateTransaction
 
 **Cause.** Recording-mode simulation does not run `__check_auth`, because there is no signature yet. The CPU cost of `ml_dsa_65_verify` (about 2.7M instructions on its own) is therefore missing from the resource estimate, and the ledger rejects a transaction that then does far more work than it declared.
 
-**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,958,780` CPU for `activate_fleet_lockdown` and `4,031,622` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
+**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,959,145` CPU for `activate_fleet_lockdown` and `4,033,442` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
 
 ## 3. Post-quantum keys are large, so we store commitments
 

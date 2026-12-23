@@ -393,7 +393,7 @@ export default function App() {
   const [webhookInspectorOpen, setWebhookInspectorOpen] = useState(true);
 
   // Tab 3: Q-Day fleet lockdown. The shared demo fleet's guardian key stays on the API server
-  // (PARSEC_GUARDIAN_SEED_HEX); this bundle never contains it.
+  // (PARSEC_FLEET_GUARDIAN_SEED_HEX); this bundle never contains it.
   const [qdayBusy, setQdayBusy] = useState(false);
   const [qdayMetrics, setQdayMetrics] = useState<{
     action: "lockdown" | "restore";

@@ -189,6 +189,8 @@ export const CHANNEL_ERRORS: Record<number, string> = {
   14: "PqAuthFailed",
   15: "UnauthorizedFunder",
   16: "ArithmeticOverflow",
+  17: "TokenNotRegistered",
+  18: "InvalidAssetSymbol",
 };
 
 export const FLEET_ERRORS: Record<number, string> = {
@@ -198,6 +200,7 @@ export const FLEET_ERRORS: Record<number, string> = {
   4: "TimelockNotElapsed",
   5: "InvalidSplitRule",
   6: "ArithmeticOverflow",
+  7: "LockdownActive",
 };
 
 export type ParsecErrorDomain =

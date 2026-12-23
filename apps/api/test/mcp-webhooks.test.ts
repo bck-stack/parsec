@@ -82,6 +82,26 @@ function relay(overrides: Partial<ParsecRelay> = {}): ParsecRelay {
         cpuInstructions: 512000,
       };
     }),
+    executeAgentSpend: vi.fn(async ({ amountXlm, recipient }) => {
+      const allowed = amountXlm <= 5;
+      const txHash = allowed ? "a5".repeat(32) : null;
+      return {
+        allowed,
+        executed: allowed,
+        amountXlm,
+        stroops: String(Math.round(amountXlm * 1e7)),
+        recipient: recipient ?? DEPLOYMENT.sponsorPublicKey!,
+        usdE7: allowed ? "55780" : null,
+        estimatedUsd: allowed ? 0.005578 : amountXlm * 0.1111,
+        capUsd: 1,
+        errorCode: allowed ? "NONE" : "ContractError #13",
+        errorName: allowed ? "NONE" : "TreasuryError::PerTxCapExceeded",
+        diagnostic: allowed ? "Submitted" : "sim",
+        cpuInstructions: 512000,
+        txHash,
+        explorerUrl: txHash ? `https://stellar.expert/explorer/testnet/tx/${txHash}` : null,
+      };
+    }),
     qdayLockdown: vi.fn(async (p) => ({
       txHash: "ef".repeat(32),
       explorerUrl: "https://stellar.expert/explorer/testnet/tx/" + "ef".repeat(32),
@@ -170,11 +190,14 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
     expect(res.body).toEqual({ jsonrpc: "2.0", id: "p-1", result: {} });
   });
 
-  it("lists all 9 shared-catalog tools with JSON Schemas", async () => {
+  it("lists all 10 shared-catalog tools with JSON Schemas", async () => {
     const res = await request(createApp({ config: CONFIG, relay: relay() })).post("/mcp").send(rpc("tools/list"));
     const tools = res.body.result.tools as Array<{ name: string; inputSchema: { type: string; required: string[]; properties: Record<string, Record<string, unknown>> } }>;
     expect(tools.map((t) => t.name)).toEqual(PARSEC_MCP_TOOLS.map((t) => t.name));
-    expect(tools).toHaveLength(9);
+    expect(tools).toHaveLength(10);
+    const execute = res.body.result.tools.find((t: { name: string }) => t.name === "parsec_execute_agent_spend");
+    expect(execute.annotations).toMatchObject({ readOnlyHint: false });
+    expect(execute.inputSchema.properties.amountXlm).toMatchObject({ type: "number", minimum: 0.001, maximum: 50 });
     const spend = tools.find((t) => t.name === "parsec_simulate_spend")!;
     expect(spend.inputSchema.type).toBe("object");
     expect(spend.inputSchema.required).toEqual(["amountXlm"]);
@@ -241,6 +264,58 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
     expect(hooks.body.events[0]).toMatchObject({ eventType: "policy.cap_exceeded", source: "simulate-spend", errorCode: "#13" });
   });
 
+  it("parsec_execute_agent_spend submits an allowed spend and returns its txHash", async () => {
+    const r = relay();
+    const app = createApp({ config: CONFIG, relay: r });
+    const res = await request(app)
+      .post("/mcp")
+      .send(rpc("tools/call", { name: "parsec_execute_agent_spend", arguments: { amountXlm: 0.05 } }));
+    expect(toolText(res.body)).toMatchObject({ executed: true, allowed: true, txHash: "a5".repeat(32), usdE7: "55780" });
+    expect(r.executeAgentSpend).toHaveBeenCalledWith({ amountXlm: 0.05 });
+    const log = await request(app).get("/api/audit-log");
+    expect(log.body.session[0]).toMatchObject({ kind: "agent_spend", txHash: "a5".repeat(32) });
+    const hooks = await request(app).get("/api/webhooks/events");
+    expect(hooks.body.events).toHaveLength(0);
+  });
+
+  it("parsec_execute_agent_spend returns the on-chain block for an overspend and alerts", async () => {
+    const app = createApp({ config: CONFIG, relay: relay() });
+    const res = await request(app)
+      .post("/mcp")
+      .send(rpc("tools/call", { name: "parsec_execute_agent_spend", arguments: { amountXlm: 20 } }));
+    expect(toolText(res.body)).toMatchObject({
+      executed: false,
+      allowed: false,
+      txHash: null,
+      errorCode: "ContractError #13",
+      errorName: "TreasuryError::PerTxCapExceeded",
+    });
+    const log = await request(app).get("/api/audit-log");
+    expect(log.body.session[0].kind).toBe("agent_spend_blocked");
+    const hooks = await request(app).get("/api/webhooks/events");
+    expect(hooks.body.events[0]).toMatchObject({ eventType: "policy.cap_exceeded", source: "agent-spend", errorCode: "#13" });
+  });
+
+  it("POST /api/demo/agent-spend validates bounds and reports a missing agent key as 503", async () => {
+    const r = relay();
+    const app = createApp({ config: CONFIG, relay: r });
+    for (const body of [{ amountXlm: 0.0001 }, { amountXlm: 51 }, { amountXlm: "1" }, { amountXlm: 1, recipient: "nope" }]) {
+      const res = await request(app).post("/api/demo/agent-spend").send(body);
+      expect(res.status).toBe(400);
+    }
+    expect(r.executeAgentSpend).not.toHaveBeenCalled();
+    const blocked = await request(app).post("/api/demo/agent-spend").send({ amountXlm: 20 });
+    expect(blocked.status).toBe(200);
+    expect(blocked.body).toMatchObject({ executed: false, errorCode: "ContractError #13", txHash: null });
+    const ok = await request(app).post("/api/demo/agent-spend").send({ amountXlm: 0.05 });
+    expect(ok.body).toMatchObject({ executed: true, txHash: "a5".repeat(32) });
+
+    const noKey = createApp({ config: CONFIG, relay: relay({ executeAgentSpend: undefined }) });
+    const res = await request(noKey).post("/api/demo/agent-spend").send({ amountXlm: 0.05 });
+    expect(res.status).toBe(503);
+    expect(res.body.error).toContain("PARSEC_FEE_PAYER_SECRET");
+  });
+
   it("returns -32602 for invalid tool arguments without calling the relay", async () => {
     const r = relay();
     const app = createApp({ config: CONFIG, relay: r });
@@ -259,7 +334,7 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
       .send(rpc("tools/call", { name: "parsec_drain_vault", arguments: {} }));
     expect(res.body.error.code).toBe(JSONRPC_INVALID_PARAMS);
     expect(res.body.error.message).toBe("Unknown tool: parsec_drain_vault");
-    expect(res.body.error.data.availableTools).toHaveLength(9);
+    expect(res.body.error.data.availableTools).toHaveLength(10);
   });
 
   it("returns an isError tool result when the tool itself fails", async () => {
@@ -333,7 +408,7 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
     expect(meta.status).toBe(200);
     expect(meta.body.transport).toBe("streamable-http");
     expect(meta.body.endpoint).toBe("http://parsec.example:8799/mcp");
-    expect(meta.body.tools).toHaveLength(9);
+    expect(meta.body.tools).toHaveLength(10);
     expect(meta.body.quickTest).toContain("curl -s -X POST http://parsec.example:8799/mcp");
     expect(meta.body.clientConfig.mcpServers.parsec).toEqual({ type: "http", url: "http://parsec.example:8799/mcp" });
     const sse = await request(app).get("/mcp").set("accept", "text/event-stream");
@@ -384,8 +459,10 @@ describe("JSON-RPC dispatcher units", () => {
     expect(parseToolArguments(stream, { prompt: "x", maxUsd: 1, maxTokens: 120 }).ok).toBe(true);
   });
 
-  it("marks every catalog tool read-only in tools/list annotations", () => {
-    expect(mcpToolList().every((t) => t.annotations.readOnlyHint === true)).toBe(true);
+  it("marks every catalog tool read-only except the live agent-spend tool", () => {
+    for (const t of mcpToolList()) {
+      expect(t.annotations.readOnlyHint).toBe(t.name !== "parsec_execute_agent_spend");
+    }
   });
 
   it("summarizes an MPP SSE body", () => {

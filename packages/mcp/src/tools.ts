@@ -329,6 +329,19 @@ export function createToolHandlers(
       });
     },
 
+    async parsec_execute_agent_spend(args: { amountXlm: number; recipient?: string }) {
+      if (typeof args.amountXlm !== "number" || !Number.isFinite(args.amountXlm)) {
+        throw new Error("amountXlm must be a finite number");
+      }
+      if (args.amountXlm < 0.001 || args.amountXlm > 50) {
+        throw new Error("amountXlm must be between 0.001 and 50");
+      }
+      return postApiJson(fetchImpl, config.apiUrl, "/api/demo/agent-spend", {
+        amountXlm: args.amountXlm,
+        ...(args.recipient ? { recipient: args.recipient } : {}),
+      });
+    },
+
     async parsec_verify_p30_auth() {
       return postApiJson(fetchImpl, config.apiUrl, "/api/demo/verify-p30-auth", {});
     },

@@ -89,6 +89,7 @@ struct ChanFixture<'a> {
     channel_id_addr: Address,
     client: ParsecChannelClient<'a>,
     guard_id: Address,
+    channel_admin: Address,
     oracle_id: Address,
     token_id: Address,
     token: TokenClient<'a>,
@@ -128,8 +129,10 @@ fn setup_chan<'a>() -> ChanFixture<'a> {
     let token = TokenClient::new(&env, &token_id);
     let token_admin = StellarAssetClient::new(&env, &token_id);
 
-    let channel_id_addr = env.register(ParsecChannel, ());
+    let channel_admin = Address::generate(&env);
+    let channel_id_addr = env.register(ParsecChannel, (&channel_admin, &guard_id));
     let client = ParsecChannelClient::new(&env, &channel_id_addr);
+    client.register_token(&token_id, &symbol_short!("XLM"));
 
     let funder = Address::generate(&env);
     let recipient = Address::generate(&env);
@@ -145,6 +148,7 @@ fn setup_chan<'a>() -> ChanFixture<'a> {
         channel_id_addr,
         client,
         guard_id,
+        channel_admin,
         oracle_id,
         token_id,
         token,
@@ -167,7 +171,6 @@ fn open_default(f: &ChanFixture, deposit: i128, max_usd_cap_e7: i128) -> u64 {
         &f.ed_pk,
         &f.pq_guardian,
         &max_usd_cap_e7,
-        &f.guard_id,
         &symbol_short!("XLM"),
         &deposit,
         &10,
@@ -271,7 +274,6 @@ fn test_usd_cap_enforced_at_open_and_top_up_not_at_settle() {
             &f.ed_pk,
             &f.pq_guardian,
             &10_000_000,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &100_000_000,
             &10
@@ -296,7 +298,6 @@ fn test_usd_cap_enforced_at_open_and_top_up_not_at_settle() {
             &f.ed_pk,
             &f.pq_guardian,
             &100_000_000,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &10_000_000,
             &10
@@ -340,7 +341,6 @@ fn test_recipient_can_settle_even_if_oracle_is_stale_or_price_spikes() {
             &f.ed_pk,
             &f.pq_guardian,
             &10_000_000,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &1_000_000,
             &10
@@ -601,7 +601,6 @@ fn test_invalid_open_channel_params_and_missing_channel() {
             &f.ed_pk,
             &f.pq_guardian,
             &1000,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &0,
             &10
@@ -616,7 +615,6 @@ fn test_invalid_open_channel_params_and_missing_channel() {
             &f.ed_pk,
             &f.pq_guardian,
             &1000,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &1000,
             &0
@@ -777,7 +775,6 @@ fn test_open_channel_negative_deposit_and_negative_usd_cap_rejected() {
             &f.ed_pk,
             &f.pq_guardian,
             &1000,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &-10,
             &10
@@ -792,7 +789,6 @@ fn test_open_channel_negative_deposit_and_negative_usd_cap_rejected() {
             &f.ed_pk,
             &f.pq_guardian,
             &0,
-            &f.guard_id,
             &symbol_short!("XLM"),
             &1000,
             &10
@@ -841,4 +837,136 @@ fn test_pq_freeze_zero_remainder_when_fully_settled() {
         f.client
             .pq_reclaim_after_wait(&cid, &1, &guardian_sig(&f, b"ch_reclaim", 1, cid));
     assert_eq!(reclaimed, 0);
+}
+
+#[test]
+fn test_constructor_config_and_admin_token_registry() {
+    let f = setup_chan();
+    let cfg = f.client.get_config();
+    assert_eq!(cfg.admin, f.channel_admin);
+    assert_eq!(cfg.price_guard, f.guard_id);
+    assert_eq!(
+        f.client.get_token_symbol(&f.token_id),
+        Some(symbol_short!("XLM"))
+    );
+    assert_eq!(f.client.get_token_symbol(&Address::generate(&f.env)), None);
+
+    // register_token records the admin as the only required signer.
+    let usdc = Address::generate(&f.env);
+    f.client.register_token(&usdc, &symbol_short!("USDC"));
+    let auths = f.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, f.channel_admin);
+    assert_eq!(
+        f.client.get_token_symbol(&usdc),
+        Some(symbol_short!("USDC"))
+    );
+
+    // Without the admin signature the registry cannot be changed.
+    f.env.set_auths(&[]);
+    assert!(f
+        .client
+        .try_register_token(&f.token_id, &symbol_short!("USDC"))
+        .is_err());
+    assert_eq!(
+        f.client.get_token_symbol(&f.token_id),
+        Some(symbol_short!("XLM"))
+    );
+}
+
+#[test]
+fn test_open_channel_uses_configured_price_guard() {
+    let f = setup_chan();
+    let cid = open_default(&f, 10_000_000, 50_000_000);
+    let state = f.client.get_channel(&cid).unwrap();
+    assert_eq!(state.price_guard, f.guard_id);
+    assert_eq!(state.asset_symbol, symbol_short!("XLM"));
+}
+
+#[test]
+fn test_open_channel_unregistered_token_rejected() {
+    let f = setup_chan();
+    let other_sac = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env));
+    let other_token = other_sac.address();
+    StellarAssetClient::new(&f.env, &other_token).mint(&f.funder, &100_000_000);
+    let rcpt_w = MuxedAddress::from(f.recipient.clone());
+    assert_eq!(
+        f.client.try_open_channel(
+            &f.funder,
+            &rcpt_w,
+            &other_token,
+            &f.ed_pk,
+            &f.pq_guardian,
+            &50_000_000,
+            &symbol_short!("XLM"),
+            &10_000_000,
+            &10
+        ),
+        Err(Ok(ChannelError::TokenNotRegistered))
+    );
+    assert_eq!(f.client.get_channel_count(), 0);
+    assert_eq!(
+        TokenClient::new(&f.env, &other_token).balance(&f.funder),
+        100_000_000
+    );
+}
+
+#[test]
+fn test_open_channel_usdc_priced_as_xlm_rejected() {
+    let f = setup_chan();
+    let usdc_sac = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env));
+    let usdc = usdc_sac.address();
+    StellarAssetClient::new(&f.env, &usdc).mint(&f.funder, &1_000_000_000);
+    f.client.register_token(&usdc, &symbol_short!("USDC"));
+    let rcpt_w = MuxedAddress::from(f.recipient.clone());
+
+    // Pricing USDC as XLM would undervalue the deposit and slip past the USD cap.
+    assert_eq!(
+        f.client.try_open_channel(
+            &f.funder,
+            &rcpt_w,
+            &usdc,
+            &f.ed_pk,
+            &f.pq_guardian,
+            &50_000_000,
+            &symbol_short!("XLM"),
+            &10_000_000,
+            &10
+        ),
+        Err(Ok(ChannelError::InvalidAssetSymbol))
+    );
+    assert_eq!(f.client.get_channel_count(), 0);
+
+    // The registered symbol opens normally.
+    let cid = f.client.open_channel(
+        &f.funder,
+        &rcpt_w,
+        &usdc,
+        &f.ed_pk,
+        &f.pq_guardian,
+        &50_000_000,
+        &symbol_short!("USDC"),
+        &10_000_000,
+        &10,
+    );
+    assert_eq!(
+        f.client.get_channel(&cid).unwrap().asset_symbol,
+        symbol_short!("USDC")
+    );
+}
+
+#[test]
+fn test_top_up_rechecks_registered_symbol() {
+    let f = setup_chan();
+    let cid = open_default(&f, 10_000_000, 100_000_000);
+    f.client.register_token(&f.token_id, &symbol_short!("USDC"));
+    assert_eq!(
+        f.client.try_top_up(&cid, &f.funder, &1_000_000),
+        Err(Ok(ChannelError::InvalidAssetSymbol))
+    );
+    assert_eq!(f.client.get_channel(&cid).unwrap().deposit, 10_000_000);
 }

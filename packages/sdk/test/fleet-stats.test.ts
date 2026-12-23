@@ -247,6 +247,25 @@ describe("live guard heartbeat runs", () => {
     expect(evaluateGuardChecks({ ...o, vaultAlpha: { ...o.vaultAlpha, policy: null } })[3]!.pass).toBe(false);
   });
 
+  it("reports separated fleet and vault guardian commitments in the guardian check", () => {
+    const vault = "c7".repeat(32);
+    const fleet = "f1".repeat(32);
+    const guardian = {
+      expectedPkHashHex: vault,
+      expectedFleetPkHashHex: fleet,
+      vaultAlphaParamSet: 65,
+      vaultAlphaPkHashHex: vault,
+      fleetManagerPkHashHex: fleet,
+      matches: true,
+    };
+    const ok = evaluateGuardChecks(observation({ guardian })).at(-1)!;
+    expect(ok.pass).toBe(true);
+    expect(ok.detail).toBe(`vault guardian ${vault.slice(0, 12)}..., separate fleet guardian ${fleet.slice(0, 12)}... (ML-DSA-65)`);
+    const changed = evaluateGuardChecks(observation({ guardian: { ...guardian, fleetManagerPkHashHex: vault, matches: false } })).at(-1)!;
+    expect(changed.pass).toBe(false);
+    expect(changed.detail).toContain(`fleet ${fleet.slice(0, 12)}..., live vault`);
+  });
+
   it("detects a tampered run", () => {
     const run = finalizeLiveGuardRun(observation(), 1);
     expect(verifyLiveGuardRun({ ...run, latestLedger: run.latestLedger + 1 }).valid).toBe(false);

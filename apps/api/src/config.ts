@@ -39,10 +39,17 @@ export interface DeploymentInfo {
   sampleMuxedAddress: string;
   activeChannelId: string;
   /**
-   * Pinned ML-DSA-65 guardian commitment (`pk_hash` hex) of the fleet manager and every vault,
-   * written by `deploy-testnet.mjs`. The live guard check flags any on-chain guardian change.
+   * Legacy pinned ML-DSA-65 guardian commitment (`pk_hash` hex). Deployments with separated keys
+   * set it to `vaultGuardianPkHashHex`; older deployments used one key for fleet and vaults.
    */
   guardianPkHashHex?: string;
+  /** Pinned commitment of the fleet lockdown guardian (`parsec-fleet-manager` only). */
+  fleetGuardianPkHashHex?: string;
+  /**
+   * Pinned commitment of the offline vault custody guardian (Vault Alpha/Beta/Gamma and the
+   * `parsec-channel` guardian). Its seed never lives on the hosted API.
+   */
+  vaultGuardianPkHashHex?: string;
   proofs?: Record<string, ProofTx>;
   recentTxs: Array<{ label: string; txHash: string; explorerUrl: string; timestamp: string }>;
 }
@@ -62,13 +69,20 @@ export interface ApiConfig {
   /** Horizon URL used as a fallback to confirm historical transactions. */
   horizonUrl?: string;
   /**
-   * Server-held Testnet ML-DSA-65 guardian seed (`PARSEC_GUARDIAN_SEED_HEX`, 64 hex chars) of the
-   * shared demo fleet. It never reaches the browser. The API uses it for exactly two guardian
-   * actions (`activate_fleet_lockdown` and `restore_fleet_normal`, via `useDemoGuardian`) and
-   * for read-only enforcing-mode auth simulations. It never signs `pq_rotate_guardian`,
-   * `pq_withdraw` or `propose_fleet_upgrade`. Unset = those features report "not configured".
+   * Server-held Testnet ML-DSA-65 seed of the fleet lockdown guardian
+   * (`PARSEC_FLEET_GUARDIAN_SEED_HEX`, falling back to the legacy `PARSEC_GUARDIAN_SEED_HEX`).
+   * It never reaches the browser. The API uses it only for `activate_fleet_lockdown` and
+   * `restore_fleet_normal` (`useDemoGuardian`) and the auto-restore. The fleet manager is its
+   * only on-chain holder, so it cannot sign vault custody actions. Unset = "not configured".
    */
-  guardianSeedHex?: string;
+  fleetGuardianSeedHex?: string;
+  /**
+   * Optional seed of the offline vault custody guardian (`PARSEC_VAULT_GUARDIAN_SEED_HEX`), which
+   * controls `pq_withdraw`, policies, the token registry and `CustomAccount::__check_auth`.
+   * It is unset on the hosted API and in CI; only a local `.env` holds it. When set, the API
+   * uses it solely for the read-only enforcing-mode simulation in `verifyP30Auth`.
+   */
+  vaultGuardianSeedHex?: string;
   /** Friendbot used to fund the ephemeral fee payer when `PARSEC_FEE_PAYER_SECRET` is unset. */
   friendbotUrl?: string;
   /** Optional HMAC-SHA256 webhook signing secret (>= 32 chars); otherwise a per-process key is generated. */
@@ -166,7 +180,12 @@ export function loadApiConfig(): ApiConfig {
     webDistDir: fs.existsSync(webIndex) ? path.dirname(webIndex) : undefined,
     docsDir: fs.existsSync(llmsTxt) ? path.dirname(llmsTxt) : undefined,
     horizonUrl: process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org",
-    guardianSeedHex: parseSeedHex(process.env.PARSEC_GUARDIAN_SEED_HEX || process.env.PARSEC_DEMO_PQ_SEED_HEX),
+    fleetGuardianSeedHex: parseSeedHex(
+      process.env.PARSEC_FLEET_GUARDIAN_SEED_HEX ||
+        process.env.PARSEC_GUARDIAN_SEED_HEX ||
+        process.env.PARSEC_DEMO_PQ_SEED_HEX
+    ),
+    vaultGuardianSeedHex: parseSeedHex(process.env.PARSEC_VAULT_GUARDIAN_SEED_HEX),
     friendbotUrl: process.env.PARSEC_FRIENDBOT_URL?.trim() || "https://friendbot.stellar.org",
     webhookSecret: process.env.PARSEC_WEBHOOK_SECRET || undefined,
     liveRunsPath: path.join(path.dirname(depPath), "live-runs.json"),

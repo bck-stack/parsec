@@ -84,6 +84,9 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
   if (c.channelId) {
     const channelId = BigInt(deploy.activeChannelId || "1");
     add(`channel #${channelId} state`, c.channelId, dataKey("Channel", nativeToScVal(channelId, { type: "u64" })));
+    // Admin-registered token symbols: open_channel and top_up need them to price the deposit.
+    add("channel TokenSymbol XLM", c.channelId, dataKey("TokenSymbol", xlm));
+    if (usdc) add("channel TokenSymbol USDC", c.channelId, dataKey("TokenSymbol", usdc));
   }
   if (c.fleetManagerId) {
     c.treasuryVaults.forEach((_, i) =>

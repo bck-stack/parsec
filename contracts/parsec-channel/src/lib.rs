@@ -51,6 +51,20 @@ pub struct ChannelState {
 pub enum DataKey {
     NextChannelId,
     Channel(u64),
+    /// Admin allowed to register token symbols (instance storage).
+    Admin,
+    /// The only price guard `open_channel` and `top_up` consult (instance storage).
+    PriceGuard,
+    /// Admin-registered oracle symbol for a token contract (persistent storage).
+    TokenSymbol(Address),
+}
+
+/// Deploy-time configuration returned by `get_config`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChannelConfig {
+    pub admin: Address,
+    pub price_guard: Address,
 }
 
 #[contractevent]
@@ -110,6 +124,10 @@ pub enum ChannelError {
     PqAuthFailed = 14,
     UnauthorizedFunder = 15,
     ArithmeticOverflow = 16,
+    /// The token has no admin-registered oracle symbol, so its deposit cannot be priced.
+    TokenNotRegistered = 17,
+    /// The caller-supplied `asset_symbol` differs from the symbol registered for the token.
+    InvalidAssetSymbol = 18,
 }
 
 #[contract]
@@ -152,19 +170,46 @@ fn load_channel(env: &Env, channel_id: u64) -> Result<ChannelState, ChannelError
         .ok_or(ChannelError::ChannelNotFound)
 }
 
+fn configured_price_guard(env: &Env) -> Address {
+    env.storage().instance().get(&DataKey::PriceGuard).unwrap()
+}
+
+/// Checks that `asset_symbol` is the symbol the admin registered for `token`.
+fn check_registered_symbol(
+    env: &Env,
+    token: &Address,
+    asset_symbol: &Symbol,
+) -> Result<(), ChannelError> {
+    let key = DataKey::TokenSymbol(token.clone());
+    let registered: Symbol = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(ChannelError::TokenNotRegistered)?;
+    if &registered != asset_symbol {
+        return Err(ChannelError::InvalidAssetSymbol);
+    }
+    bump_persistent_ttl(env, &key);
+    Ok(())
+}
+
 /// Enforces the USD cap on the total locked deposit at the moment the funder locks funds.
 ///
-/// The cap is checked only at `open_channel` and `top_up`. Settlement never calls the oracle,
-/// so a stale feed or a price swing after delivery cannot block a recipient from settling a
-/// voucher the funder's key already signed.
+/// The token must have an admin-registered symbol equal to `asset_symbol`, and the price comes
+/// from the deploy-time price guard only, so a funder can neither supply a fake oracle nor price
+/// one asset as another. The cap is checked only at `open_channel` and `top_up`. Settlement
+/// never calls the oracle, so a stale feed or a price swing after delivery cannot block a
+/// recipient from settling a voucher the funder's key already signed.
 fn check_deposit_usd_cap(
     env: &Env,
-    price_guard: &Address,
+    token: &Address,
     asset_symbol: &Symbol,
     deposit: i128,
     max_usd_cap_e7: i128,
 ) -> Result<(), ChannelError> {
-    let usd_e7 = PriceGuardClient::new(env, price_guard)
+    check_registered_symbol(env, token, asset_symbol)?;
+    let price_guard = configured_price_guard(env);
+    let usd_e7 = PriceGuardClient::new(env, &price_guard)
         .try_convert_to_usd_e7(&Asset::Other(asset_symbol.clone()), &deposit)
         .map_err(|_| ChannelError::OracleCheckFailed)?
         .map_err(|_| ChannelError::OracleCheckFailed)?;
@@ -270,6 +315,44 @@ fn settle_internal(
 
 #[contractimpl]
 impl ParsecChannel {
+    /// Stores the admin (token registry) and the only price guard used for the deposit USD cap.
+    pub fn __constructor(env: Env, admin: Address, price_guard: Address) {
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::PriceGuard, &price_guard);
+        bump_instance_ttl(&env);
+    }
+
+    /// Admin binds a token contract to its oracle symbol (for example the XLM SAC to `XLM`).
+    /// `open_channel` and `top_up` reject any token without a binding and any mismatched symbol.
+    pub fn register_token(
+        env: Env,
+        token: Address,
+        asset_symbol: Symbol,
+    ) -> Result<(), ChannelError> {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        admin.require_auth();
+        let key = DataKey::TokenSymbol(token);
+        env.storage().persistent().set(&key, &asset_symbol);
+        bump_persistent_ttl(&env, &key);
+        bump_instance_ttl(&env);
+        Ok(())
+    }
+
+    pub fn get_config(env: Env) -> ChannelConfig {
+        ChannelConfig {
+            admin: env.storage().instance().get(&DataKey::Admin).unwrap(),
+            price_guard: configured_price_guard(&env),
+        }
+    }
+
+    pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
+        env.storage().persistent().get(&DataKey::TokenSymbol(token))
+    }
+
+    /// Opens a channel. The deposit is priced with the deploy-time price guard and the
+    /// admin-registered symbol for `token`; `asset_symbol` must match that registration.
     #[allow(clippy::too_many_arguments)]
     pub fn open_channel(
         env: Env,
@@ -279,7 +362,6 @@ impl ParsecChannel {
         commitment_ed25519_pk: BytesN<32>,
         pq_guardian: PqKeyCommitment,
         max_usd_cap_e7: i128,
-        price_guard: Address,
         asset_symbol: Symbol,
         deposit: i128,
         wait_ledgers: u32,
@@ -291,7 +373,8 @@ impl ParsecChannel {
         if wait_ledgers == 0 {
             return Err(ChannelError::InvalidConfig);
         }
-        check_deposit_usd_cap(&env, &price_guard, &asset_symbol, deposit, max_usd_cap_e7)?;
+        check_deposit_usd_cap(&env, &token, &asset_symbol, deposit, max_usd_cap_e7)?;
+        let price_guard = configured_price_guard(&env);
 
         token::Client::new(&env, &token).transfer(
             &funder,
@@ -372,7 +455,7 @@ impl ParsecChannel {
             .ok_or(ChannelError::ArithmeticOverflow)?;
         check_deposit_usd_cap(
             &env,
-            &ch.price_guard,
+            &ch.token,
             &ch.asset_symbol,
             new_deposit,
             ch.max_usd_cap_e7,

@@ -260,17 +260,37 @@ async function main() {
   const server = new rpc.Server(RPC_URL);
   console.log(`Using Testnet account: ${sponsor}`);
 
-  // Guardian seed of the shared demo fleet: never hardcoded or published. A fresh random 32-byte
-  // seed is generated per deployment (unless PARSEC_GUARDIAN_SEED_HEX is supplied) and written
-  // only to the gitignored .env, so the API can sign fleet_lock / fleet_rest server-side.
-  const guardianSeedHex = (process.env.PARSEC_GUARDIAN_SEED_HEX || bytesToHex(new Uint8Array(crypto.randomBytes(32)))).toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(guardianSeedHex)) {
-    throw new Error("PARSEC_GUARDIAN_SEED_HEX must be 64 hex characters (32 bytes)");
+  // Two independent ML-DSA-65 guardians, never hardcoded or published. Each deployment generates
+  // fresh random 32-byte seeds (unless supplied) and writes them only to the gitignored .env.
+  //  - Fleet lockdown guardian (PARSEC_FLEET_GUARDIAN_SEED_HEX, legacy PARSEC_GUARDIAN_SEED_HEX):
+  //    guardian of parsec-fleet-manager only. The hosted API holds it to sign fleet_lock /
+  //    fleet_rest for the shared demo; it has no authority over any vault.
+  //  - Vault custody guardian (PARSEC_VAULT_GUARDIAN_SEED_HEX): guardian of Vault Alpha/Beta/Gamma
+  //    (pq_withdraw, pq_set_agent_policy, pq_register_token, pq_set_reconciler, __check_auth) and
+  //    of the parsec-channel channels. Offline: never deployed to the hosted API.
+  const randomSeedHex = () => bytesToHex(new Uint8Array(crypto.randomBytes(32)));
+  const fleetGuardianSeedHex = (
+    process.env.PARSEC_FLEET_GUARDIAN_SEED_HEX ||
+    process.env.PARSEC_GUARDIAN_SEED_HEX ||
+    randomSeedHex()
+  ).toLowerCase();
+  const vaultGuardianSeedHex = (process.env.PARSEC_VAULT_GUARDIAN_SEED_HEX || randomSeedHex()).toLowerCase();
+  for (const [name, seed] of [
+    ["PARSEC_FLEET_GUARDIAN_SEED_HEX", fleetGuardianSeedHex],
+    ["PARSEC_VAULT_GUARDIAN_SEED_HEX", vaultGuardianSeedHex],
+  ]) {
+    if (!/^[0-9a-f]{64}$/.test(seed)) {
+      throw new Error(`${name} must be 64 hex characters (32 bytes)`);
+    }
+  }
+  if (fleetGuardianSeedHex === vaultGuardianSeedHex) {
+    throw new Error("The fleet and vault guardian seeds must differ (key separation)");
   }
   // The channel signer defaults to the public demo key so browsers and `parsec pay` can sign
   // their own vouchers (the API only verifies them). Override for a private channel key.
   const mppSeedHex = process.env.PARSEC_MPP_ED25519_SEED_HEX || DEMO_MPP_ED25519_SEED_HEX;
-  const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(guardianSeedHex));
+  const fleetKp = generatePqKeypair("ml-dsa-65", hexToBytes(fleetGuardianSeedHex));
+  const vaultKp = generatePqKeypair("ml-dsa-65", hexToBytes(vaultGuardianSeedHex));
   const mppEdKp = Keypair.fromRawEd25519Seed(Buffer.from(hexToBytes(mppSeedHex)));
   const mppEdPkBytes = new Uint8Array(StrKey.decodeEd25519PublicKey(mppEdKp.publicKey()));
 
@@ -321,7 +341,7 @@ async function main() {
   console.log("Deploying parsec-fleet-manager...");
   const fleetManagerId = stellarDeploy(wasmHashes.fleetManager, [
     "--guardian",
-    JSON.stringify({ param_set: 65, pk_hash: pqKp.pkHashHex }),
+    JSON.stringify({ param_set: 65, pk_hash: fleetKp.pkHashHex }),
     "--tag",
     "parsec-fleet-v1",
     "--initial_wasm_hash",
@@ -341,7 +361,8 @@ async function main() {
     fleetManagerId,
   });
 
-  // 4. Three CAP-85 fleet vaults (Alpha, Beta, Gamma), each deploy guardian-signed (`dep_vault`)
+  // 4. Three CAP-85 fleet vaults (Alpha, Beta, Gamma). The fleet guardian signs each deploy
+  // (`dep_vault`); every vault is created with the separate vault custody guardian.
   const vaults = [];
   const split = { coldBps: 7000, reserveBps: 2000, hotBps: 1000 };
   const splitScVal = xdr.ScVal.scvMap([
@@ -356,19 +377,19 @@ async function main() {
     const deployHash = buildDeployFleetVaultPayloadHash({
       salt,
       vaultGuardianAlg: "ml-dsa-65",
-      vaultGuardianPkHash: pqKp.pkHash,
+      vaultGuardianPkHash: vaultKp.pkHash,
       priceGuardId,
       split,
       taxUnlockTimestamp: taxUnlock,
     });
     const { txHash, res } = await invoke(server, kp, fleetManagerId, "deploy_fleet_vault", [
       xdr.ScVal.scvBytes(Buffer.from(salt)),
-      buildPqKeyCommitmentScValStruct("ml-dsa-65", pqKp.pkHash),
+      buildPqKeyCommitmentScValStruct("ml-dsa-65", vaultKp.pkHash),
       Address.fromString(priceGuardId).toScVal(),
       splitScVal,
       nativeToScVal(taxUnlock, { type: "u64" }),
       nativeToScVal(fleetNonce, { type: "u64" }),
-      signGovernance(pqKp, fleetManagerId, "dep_vault", fleetNonce, deployHash),
+      signGovernance(fleetKp, fleetManagerId, "dep_vault", fleetNonce, deployHash),
     ]);
     const vaultAddr = String(scValToNative(res.returnValue));
     vaults.push(vaultAddr);
@@ -388,7 +409,7 @@ async function main() {
         Address.fromString(tokenId).toScVal(),
         nativeToScVal(symbol, { type: "symbol" }),
         nativeToScVal(nonce, { type: "u64" }),
-        signGovernance(pqKp, vaultId, "reg_token", nonce, buildRegisterTokenPayloadHash(tokenId, symbol)),
+        signGovernance(vaultKp, vaultId, "reg_token", nonce, buildRegisterTokenPayloadHash(tokenId, symbol)),
       ]);
       record(null, `pq_register_token (${symbol} SAC -> "${symbol}", vault #${vi + 1})`, txHash);
     }
@@ -403,15 +424,26 @@ async function main() {
     const { txHash } = await invoke(server, kp, vaultId, "pq_set_reconciler", [
       reconcilerScVal,
       nativeToScVal(nonce, { type: "u64" }),
-      signGovernance(pqKp, vaultId, "set_recon", nonce, payloadHash),
+      signGovernance(vaultKp, vaultId, "set_recon", nonce, payloadHash),
     ]);
     record(null, `pq_set_reconciler (sponsor, vault #${vi + 1})`, txHash);
   }
 
-  // 5. parsec-channel
+  // 5. parsec-channel: the deposit USD cap uses only the deploy-time price guard and the
+  // admin-registered token symbols, never caller-supplied values.
   console.log("Deploying parsec-channel...");
-  const channelId = stellarDeploy(wasmHashes.channel, []);
+  const channelId = stellarDeploy(wasmHashes.channel, ["--admin", sponsor, "--price_guard", priceGuardId]);
   console.log("parsec-channel:", channelId);
+  for (const [tokenId, symbol] of [
+    [XLM_SAC_ID, "XLM"],
+    [USDC_SAC_ID, "USDC"],
+  ]) {
+    const { txHash } = await invoke(server, kp, channelId, "register_token", [
+      Address.fromString(tokenId).toScVal(),
+      nativeToScVal(symbol, { type: "symbol" }),
+    ]);
+    record(null, `parsec-channel register_token (${symbol} SAC -> "${symbol}")`, txHash);
+  }
 
   // 6. deposit_muxed on Vault Alpha (W... #4021, 30 XLM -> 70/20/10 so AgentHot starts at 3.0 XLM)
   const sampleMuxedAddress = encodeSubAccountAddress(vaultAlpha, 4021);
@@ -442,7 +474,7 @@ async function main() {
     const { txHash } = await invoke(server, kp, vaultAlpha, "pq_set_agent_policy", [
       policyScVal,
       nativeToScVal(nonce, { type: "u64" }),
-      signGovernance(pqKp, vaultAlpha, "set_agent", nonce, payloadHash),
+      signGovernance(vaultKp, vaultAlpha, "set_agent", nonce, payloadHash),
     ]);
     record("setAgentPolicy", "pq_set_agent_policy (ML-DSA-65, $1/tx, $5/day)", txHash);
 
@@ -478,7 +510,7 @@ async function main() {
     const setPolicy = await invoke(server, kp, vaultAlpha, "pq_set_agent_policy", [
       vaultPolicy,
       nativeToScVal(nonce, { type: "u64" }),
-      signGovernance(pqKp, vaultAlpha, "set_agent", nonce, policyHash),
+      signGovernance(vaultKp, vaultAlpha, "set_agent", nonce, policyHash),
     ]);
     record(null, "pq_set_agent_policy (delegated-spend policy, agent = Vault Alpha)", setPolicy.txHash);
 
@@ -529,9 +561,8 @@ async function main() {
       Address.fromString(sampleMuxedAddress).toScVal(),
       Address.fromString(XLM_SAC_ID).toScVal(),
       xdr.ScVal.scvBytes(Buffer.from(mppEdPkBytes)),
-      buildPqKeyCommitmentScValStruct("ml-dsa-65", pqKp.pkHash),
+      buildPqKeyCommitmentScValStruct("ml-dsa-65", vaultKp.pkHash),
       nativeToScVal(100_000_000n, { type: "i128" }),
-      Address.fromString(priceGuardId).toScVal(),
       nativeToScVal("XLM", { type: "symbol" }),
       nativeToScVal(50_000_000n, { type: "i128" }),
       nativeToScVal(10, { type: "u32" }),
@@ -603,7 +634,7 @@ async function main() {
       xdr.ScVal.scvU32(0),
       nativeToScVal(amount, { type: "i128" }),
       nativeToScVal(nonce, { type: "u64" }),
-      signGovernance(pqKp, vaultAlpha, "withdraw", nonce, payloadHash),
+      signGovernance(vaultKp, vaultAlpha, "withdraw", nonce, payloadHash),
     ]);
     record("pqWithdraw", "pq_withdraw (ML-DSA-65, 0.1 XLM ColdPq -> sponsor)", txHash, {
       payloadHashHex: bytesToHex(payloadHash),
@@ -614,7 +645,7 @@ async function main() {
     // exact `stellar contract invoke` argument vector the recovery HTML prints.
     const nextNonce = BigInt(await client.readContractView(vaultAlpha, "get_nonce"));
     const offline = recovery.signAction({
-      seedHex: guardianSeedHex,
+      seedHex: vaultGuardianSeedHex,
       alg: "ml-dsa-65",
       action: "withdraw",
       vaultId: vaultAlpha,
@@ -674,7 +705,7 @@ async function main() {
     const locked = await invoke(server, kp, fleetManagerId, "activate_fleet_lockdown", [
       nativeToScVal(lockNonce, { type: "u64" }),
       signGovernance(
-        pqKp,
+        fleetKp,
         fleetManagerId,
         "fleet_lock",
         lockNonce,
@@ -731,7 +762,7 @@ async function main() {
     const restored = await invoke(server, kp, fleetManagerId, "restore_fleet_normal", [
       nativeToScVal(restNonce, { type: "u64" }),
       signGovernance(
-        pqKp,
+        fleetKp,
         fleetManagerId,
         "fleet_rest",
         restNonce,
@@ -782,6 +813,22 @@ async function main() {
       throw new Error(`Expected TreasuryError #21 for USDC priced as XLM, got ${spoofed.qualifiedName}`);
     }
     redteamVerification.tokenSymbolSpoof = `ContractError #${spoofed.code} (${spoofed.qualifiedName})`;
+    // Same spoof against parsec-channel: open_channel must reject USDC priced as XLM (#18).
+    const channelSpoof = await simulateExpectError(server, kp, channelId, "open_channel", [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(sampleMuxedAddress).toScVal(),
+      Address.fromString(USDC_SAC_ID).toScVal(),
+      xdr.ScVal.scvBytes(Buffer.from(mppEdPkBytes)),
+      buildPqKeyCommitmentScValStruct("ml-dsa-65", vaultKp.pkHash),
+      nativeToScVal(100_000_000n, { type: "i128" }),
+      nativeToScVal("XLM", { type: "symbol" }),
+      nativeToScVal(1_000_000n, { type: "i128" }),
+      nativeToScVal(10, { type: "u32" }),
+    ], "ChannelError");
+    if (channelSpoof.code !== 18) {
+      throw new Error(`Expected ChannelError #18 for a USDC channel priced as XLM, got ${channelSpoof.qualifiedName}`);
+    }
+    redteamVerification.channelTokenSymbolSpoof = `ContractError #${channelSpoof.code} (${channelSpoof.qualifiedName})`;
     console.log("  [verify] red-team:", redteamVerification);
   }
 
@@ -793,9 +840,12 @@ async function main() {
     deployedAt: new Date().toISOString(),
     sponsorPublicKey: sponsor,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
-    // Public commitment only (SHA-256 of the ML-DSA-65 public key); the live guard check flags
-    // any on-chain guardian that differs from it.
-    guardianPkHashHex: pqKp.pkHashHex,
+    // Public commitments only (SHA-256 of each ML-DSA-65 public key); the live guard check flags
+    // any on-chain guardian that differs from them. `guardianPkHashHex` is the vault custody
+    // guardian, kept for older readers.
+    fleetGuardianPkHashHex: fleetKp.pkHashHex,
+    vaultGuardianPkHashHex: vaultKp.pkHashHex,
+    guardianPkHashHex: vaultKp.pkHashHex,
     fleetUpgradeTimelockSecs: FLEET_UPGRADE_TIMELOCK_SECS,
     contracts: {
       priceGuardId,
@@ -838,7 +888,10 @@ async function main() {
     `REFLECTOR_CEX_ORACLE_ID=${REFLECTOR_ORACLE_ID}`,
     `PARSEC_FEE_PAYER_SECRET=${secret}`,
     `PARSEC_MPP_ED25519_SEED_HEX=${mppSeedHex}`,
-    `PARSEC_GUARDIAN_SEED_HEX=${guardianSeedHex}`,
+    // Fleet lockdown guardian: the only guardian seed the hosted API may hold.
+    `PARSEC_FLEET_GUARDIAN_SEED_HEX=${fleetGuardianSeedHex}`,
+    // Vault custody guardian: local only (prove-custom-account-auth.mjs). Never deploy it.
+    `PARSEC_VAULT_GUARDIAN_SEED_HEX=${vaultGuardianSeedHex}`,
     `PARSEC_API_PORT=8787`,
     `PARSEC_WEB_PORT=5173`,
   ].join("\n");

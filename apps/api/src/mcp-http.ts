@@ -16,7 +16,7 @@ export const JSONRPC_INTERNAL_ERROR = -32603;
 
 export const MCP_SERVER_INFO = { name: "parsec-mcp-http", title: "Parsec (Stellar Protocol 30)", version: "0.1.0" } as const;
 export const MCP_INSTRUCTIONS =
-  "Parsec on Stellar Testnet (protocol 30). Call parsec_network_status first and continue only when fleetLockdownActive is false. Simulate with parsec_simulate_spend before any real spend. All tools are read-only or simulation-only; nothing here submits a transaction.";
+  "Parsec on Stellar Testnet (protocol 30). Call parsec_network_status first and continue only when fleetLockdownActive is false. Simulate with parsec_simulate_spend before any real spend. Only parsec_execute_agent_spend submits a transaction (a bounded Vault Alpha agent_spend on Testnet, and only when the on-chain guard allows it); every other tool is read-only or simulation-only.";
 
 export type JsonRpcId = string | number | null;
 

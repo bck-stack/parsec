@@ -17,9 +17,9 @@ const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
 
-const P30_AUTH_TX = "6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0";
-const RECOVERY_CLI_TX = "13f6efa5bc7c7c821d0da043967da7cbb706a13a84bf718ae471dbd9a0d7974a";
-/** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 535,000+ ledgers. */
+const P30_AUTH_TX = "39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe";
+const RECOVERY_CLI_TX = "158944a009e7dfb8d7b0cc8e650558a37e788fa543d672b68d197b4281cb266c";
+/** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 1,050,000+ ledgers (about 60 days). */
 const MIN_TTL_LEDGERS = 120_960;
 const USDC_DEPEG_TOLERANCE = 0.02;
 const CDN_HOST_RE = /(unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|ajax\.googleapis\.com|fonts\.googleapis\.com|esm\.sh|skypack\.dev)/i;
@@ -275,12 +275,12 @@ async function main() {
       assert(body.txStatus === "SUCCESS", `txStatus ${body.txStatus}`);
       assert(body.guardianCommitmentMatches === true, "guardian commitment mismatch");
       assert(body.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
-      const noSeed = String(body.liveEnforcingError ?? "").includes("PARSEC_GUARDIAN_SEED_HEX is not configured");
+      const noSeed = /PARSEC_(VAULT_)?GUARDIAN_SEED_HEX is not configured/.test(String(body.liveEnforcingError ?? ""));
       if (!noSeed) {
         assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
         return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug reproduced`;
       }
-      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced in ${body.elapsedMs} ms (enforcing sim skipped without private guardian seed)`;
+      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced in ${body.elapsedMs} ms (enforcing sim skipped: offline vault guardian, PARSEC_VAULT_GUARDIAN_SEED_HEX unset)`;
     });
 
     await check("6g. POST /mcp remote MCP (initialize, tools/list, tools/call)", async () => {
@@ -296,12 +296,20 @@ async function main() {
       const init = await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "verify-all", version: "1" } });
       assert(init.result?.capabilities?.tools, "initialize has no tools capability");
       const list = await call(2, "tools/list");
-      assert(list.result.tools.length === 9, `tools/list returned ${list.result.tools.length} tools`);
+      assert(list.result.tools.length === 10, `tools/list returned ${list.result.tools.length} tools`);
+      assert(
+        list.result.tools.some((t) => t.name === "parsec_execute_agent_spend" && t.annotations?.readOnlyHint === false),
+        "parsec_execute_agent_spend missing or not marked as mutating"
+      );
       const decoded = await call(3, "tools/call", { name: "parsec_decode_muxed_address", arguments: { wAddress: deploy.sampleMuxedAddress } });
       assert(decoded.result?.structuredContent?.vaultName === "Vault Alpha", "decode did not resolve Vault Alpha");
       const bad = await call(4, "tools/call", { name: "parsec_simulate_spend", arguments: { amountXlm: 0 } });
       assert(bad.error?.code === -32602, "invalid arguments did not return -32602");
-      return `protocol ${init.result.protocolVersion}, 9 tools, decode #${decoded.result.structuredContent.muxedId} -> Vault Alpha, bad args -> -32602`;
+      // Read-only: an over-cap spend is blocked on-chain and never submitted.
+      const blocked = await call(5, "tools/call", { name: "parsec_execute_agent_spend", arguments: { amountXlm: 20 } });
+      const spend = blocked.result?.structuredContent;
+      assert(spend?.executed === false && spend?.errorCode === "ContractError #13", `20 XLM agent spend not blocked with #13: ${JSON.stringify(spend)}`);
+      return `protocol ${init.result.protocolVersion}, 10 tools, decode #${decoded.result.structuredContent.muxedId} -> Vault Alpha, bad args -> -32602, execute 20 XLM -> #13 (not submitted)`;
     });
 
     await check("6h. Signed webhook: emit, list, verify, tamper", async () => {

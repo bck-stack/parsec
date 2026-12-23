@@ -56,4 +56,4 @@ flowchart LR
 - The Mini App is the Mission Control SPA at `/?tg=1`. A zero-dependency bridge talks to `window.Telegram.WebApp`, `window.TelegramWebviewProxy.postEvent` or `window.parent.postMessage` (`telegram.org` parent only) and sends `web_app_ready`, `web_app_expand`, `web_app_set_header_color` and `web_app_set_background_color` (`#090C12`). `App.tsx` reads `?tab=mpp|redteam|qday|vault|proofs` (mapped to the `stream`, `redteam`, `qday` and `muxed` tabs and the Proof Ledger) next to `?view=stats`, and `<html data-tg="1">` compacts the header and adds safe-area padding.
 
 ## 8. Verification
-- 131 Rust tests (`cargo test`), 332 TypeScript tests (`pnpm test`: 114 sdk, 30 cli, 19 mcp, 169 api), 22/22 E2E checks (`pnpm test:e2e`) and 18/18 judge checks (`pnpm verify:judge`), all against the Testnet deployment in `deployments/testnet.json`.
+- 143 Rust tests (`cargo test`), 357 TypeScript tests (`pnpm test`: 121 sdk, 30 cli, 20 mcp, 186 api), 22/22 E2E checks (`pnpm test:e2e`) and 18/18 judge checks (`pnpm verify:judge`), all against the Testnet deployment in `deployments/testnet.json`.

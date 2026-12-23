@@ -99,6 +99,22 @@ describe("@parsec/mcp dispatch and new tools", () => {
     await expect(handlers.parsec_simulate_spend({ amountXlm: -3 })).rejects.toThrow("greater than 0");
   });
 
+  it("forwards parsec_execute_agent_spend to the live agent-spend route within 0.001..50 XLM", async () => {
+    const fetchImpl = okFetch({ executed: true, txHash: "a5".repeat(32) });
+    const handlers = createToolHandlers(CONFIG, fetchImpl);
+    expect(await dispatchTool(handlers, "parsec_execute_agent_spend", { amountXlm: 0.05 })).toEqual({
+      executed: true,
+      txHash: "a5".repeat(32),
+    });
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8799/api/demo/agent-spend");
+    expect(JSON.parse(String(init.body))).toEqual({ amountXlm: 0.05 });
+    await expect(dispatchTool(handlers, "parsec_execute_agent_spend", { amountXlm: 51 })).rejects.toThrow();
+    await expect(dispatchTool(handlers, "parsec_execute_agent_spend", { amountXlm: 0.0001 })).rejects.toThrow();
+    await expect(handlers.parsec_execute_agent_spend({ amountXlm: 60 })).rejects.toThrow("between 0.001 and 50");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("forwards parsec_verify_p30_auth and surfaces API failures", async () => {
     const fetchImpl = okFetch({ liveRpcVerified: true, xlmSpent: "0" });
     const handlers = createToolHandlers(CONFIG, fetchImpl);

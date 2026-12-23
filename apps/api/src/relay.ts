@@ -122,6 +122,25 @@ export interface SimulateSpendResult {
   cpuInstructions: number;
 }
 
+/**
+ * Result of `executeAgentSpend`: the live simulation verdict plus, when the guard allowed it,
+ * the submitted Testnet transaction. A blocked spend is never submitted.
+ */
+export interface ExecuteAgentSpendResult extends SimulateSpendResult {
+  executed: boolean;
+  txHash: string | null;
+  explorerUrl: string | null;
+}
+
+/** Thrown when the API does not hold the registered agent key, so it cannot sign agent_spend. */
+export class AgentKeyNotConfiguredError extends Error {
+  constructor() {
+    super(
+      "PARSEC_FEE_PAYER_SECRET (the registered Vault Alpha agent key) is not configured on this API, so agent_spend cannot be signed; use POST /api/demo/simulate-spend instead"
+    );
+  }
+}
+
 /** Guardian-signed per-transaction cap used when the live policy cannot be read. */
 const DEFAULT_PER_TX_CAP_USD = 1.0;
 /** Maximum deviation from $1.00 for USDC to be reported as depeg-healthy. */
@@ -198,6 +217,11 @@ export interface ParsecRelay {
   runRedteam(attack: RedteamAttack): Promise<RedteamResult>;
   /** Live Soroban simulation of `VaultAlpha.agent_spend` for a custom XLM amount. */
   simulateSpend(params: { amountXlm: number; recipient?: string }): Promise<SimulateSpendResult>;
+  /**
+   * Live `VaultAlpha.agent_spend`: simulates first and returns the on-chain block when the guard
+   * rejects it; otherwise submits the spend on Testnet with the registered agent key.
+   */
+  executeAgentSpend?(params: { amountXlm: number; recipient?: string }): Promise<ExecuteAgentSpendResult>;
   qdayLockdown(params: {
     publicKeyHex: string;
     signatureHex: string;
@@ -239,6 +263,18 @@ export interface GuardedPriceResult {
   timestampMedian: string;
   sourcesUsed: number;
   spreadBps: number;
+}
+
+/**
+ * `liveEnforcingError` of `verifyP30Auth` when the offline vault custody guardian seed is absent
+ * (the normal state on the hosted API and in CI). Checkers match on this exact text.
+ */
+export const VAULT_GUARDIAN_NOT_CONFIGURED =
+  "PARSEC_VAULT_GUARDIAN_SEED_HEX is not configured on this API (the vault custody guardian is offline by design), so the live enforcing-mode simulation was skipped";
+
+/** Lower-cased 64-hex pk_hash, or null when absent or malformed. */
+function pinnedHash(value: string | undefined): string | null {
+  return value && /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : null;
 }
 
 /** Approximate Soroban CPU cost of a classical Ed25519 auth verification. */
@@ -344,14 +380,30 @@ export class LiveStellarRelay implements ParsecRelay {
   }
 
   /**
-   * Pinned guardian commitment for the live guard check: deployments/testnet.json
-   * `guardianPkHashHex`, else the commitment of the configured server guardian seed.
+   * Pinned vault custody guardian commitment (Vault Alpha/Beta/Gamma): deployments/testnet.json
+   * `vaultGuardianPkHashHex`, else the legacy `guardianPkHashHex`, else the commitment of a
+   * locally configured `PARSEC_VAULT_GUARDIAN_SEED_HEX`.
    */
-  private expectedGuardianPkHashHex(): string | null {
-    const pinned = this.cfg.deployment.guardianPkHashHex;
-    if (pinned && /^[0-9a-fA-F]{64}$/.test(pinned)) return pinned.toLowerCase();
-    if (this.cfg.guardianSeedHex) {
-      return generatePqKeypair("ml-dsa-65", hexToBytes(this.cfg.guardianSeedHex)).pkHashHex;
+  private expectedVaultGuardianPkHashHex(): string | null {
+    const dep = this.cfg.deployment;
+    const pinned = pinnedHash(dep.vaultGuardianPkHashHex) ?? pinnedHash(dep.guardianPkHashHex);
+    if (pinned) return pinned;
+    if (this.cfg.vaultGuardianSeedHex) {
+      return generatePqKeypair("ml-dsa-65", hexToBytes(this.cfg.vaultGuardianSeedHex)).pkHashHex;
+    }
+    return null;
+  }
+
+  /**
+   * Pinned fleet lockdown guardian commitment (`parsec-fleet-manager`): `fleetGuardianPkHashHex`,
+   * else the legacy single-key `guardianPkHashHex`, else the server-held fleet guardian seed.
+   */
+  private expectedFleetGuardianPkHashHex(): string | null {
+    const dep = this.cfg.deployment;
+    const pinned = pinnedHash(dep.fleetGuardianPkHashHex) ?? pinnedHash(dep.guardianPkHashHex);
+    if (pinned) return pinned;
+    if (this.cfg.fleetGuardianSeedHex) {
+      return generatePqKeypair("ml-dsa-65", hexToBytes(this.cfg.fleetGuardianSeedHex)).pkHashHex;
     }
     return null;
   }
@@ -932,6 +984,50 @@ export class LiveStellarRelay implements ParsecRelay {
     };
   }
 
+  public async executeAgentSpend(params: {
+    amountXlm: number;
+    recipient?: string;
+  }): Promise<ExecuteAgentSpendResult> {
+    const vaultId = this.cfg.deployment.contracts.treasuryVaults[0];
+    if (!vaultId) throw new Error("No treasury vault deployed");
+
+    // A blocked spend is never signed or submitted, so it needs no key.
+    const sim = await this.simulateSpend(params);
+    if (!sim.allowed) {
+      return { ...sim, executed: false, txHash: null, explorerUrl: null };
+    }
+    // agent_spend requires the agent's own signature; only the configured key can provide it
+    // (an ephemeral Friendbot payer is not the registered agent).
+    if (!this.cfg.feePayerSecret) throw new AgentKeyNotConfiguredError();
+
+    const agent = this.agentPublicKey();
+    const { txHash, cpuInstructions, returnValue } = await this.submitContractTx(
+      vaultId,
+      "agent_spend",
+      [
+        Address.fromString(agent).toScVal(),
+        Address.fromString(this.cfg.deployment.contracts.xlmSacId).toScVal(),
+        Address.fromString(sim.recipient).toScVal(),
+        nativeToScVal(BigInt(sim.stroops), { type: "i128" }),
+        nativeToScVal("XLM", { type: "symbol" }),
+      ],
+      `agent_spend (${params.amountXlm} XLM, SEP-40 bounded, live agent loop)`
+    );
+    const onChainUsdE7 = returnValue ? BigInt(scValToNative(returnValue) as bigint | number) : null;
+    const usdE7 = onChainUsdE7 === null ? sim.usdE7 : onChainUsdE7.toString();
+    return {
+      ...sim,
+      allowed: true,
+      executed: true,
+      usdE7,
+      estimatedUsd: usdE7 === null ? sim.estimatedUsd : Number(usdE7) / 1e7,
+      diagnostic: `Submitted: Vault Alpha agent_spend succeeded on-chain under the guardian-signed policy (tx ${txHash}).`,
+      cpuInstructions: cpuInstructions || sim.cpuInstructions,
+      txHash,
+      explorerUrl: explorerTxUrl(txHash),
+    };
+  }
+
   public async getRecentContractEvents(params: {
     contractIds: string[];
     limit: number;
@@ -1022,11 +1118,12 @@ export class LiveStellarRelay implements ParsecRelay {
     if (!sponsor) {
       throw new Error("sponsorPublicKey is required to build the read-only auth simulation");
     }
-    // The enforcing-mode simulation needs a guardian signature; without the server-held seed the
-    // proof is still re-verified on-chain, only the live simulation is skipped.
-    const seedHex = this.cfg.guardianSeedHex;
+    // The enforcing-mode simulation needs a fresh vault custody guardian signature. That key is
+    // offline by design (never on the hosted API or in CI); without it the recorded proof is still
+    // re-verified on-chain and only the live enforcing simulation is skipped.
+    const seedHex = this.cfg.vaultGuardianSeedHex;
     const pqKp = seedHex ? generatePqKeypair("ml-dsa-65", hexToBytes(seedHex)) : null;
-    const expectedPkHashHex = this.expectedGuardianPkHashHex();
+    const expectedPkHashHex = this.expectedVaultGuardianPkHashHex();
 
     const [txInfo, guardian, latest, account] = await Promise.all([
       this.lookupTxStatus(proof.txHash),
@@ -1093,7 +1190,7 @@ export class LiveStellarRelay implements ParsecRelay {
         enforcingCpuInstructions: proof.cpuInstructions ?? 0,
         liveEnforcingCpuInstructions: 0,
         liveEnforcingSimulation: "FAILED",
-        liveEnforcingError: "PARSEC_GUARDIAN_SEED_HEX is not configured on this API, so the live enforcing-mode simulation was skipped",
+        liveEnforcingError: VAULT_GUARDIAN_NOT_CONFIGURED,
         recordingModeBugConfirmed,
         recordingModeError,
         liveRpcVerified: false,
@@ -1252,18 +1349,21 @@ export class LiveStellarRelay implements ParsecRelay {
     ]);
     const usdcQuote = this.quote(usdc);
     const hex = (v: unknown) => (v instanceof Uint8Array || Buffer.isBuffer(v) ? bytesToHex(new Uint8Array(v)) : null);
-    const expectedPkHashHex = this.expectedGuardianPkHashHex();
+    const expectedPkHashHex = this.expectedVaultGuardianPkHashHex();
+    const expectedFleetPkHashHex = this.expectedFleetGuardianPkHashHex();
     const vaultAlphaPkHashHex = hex(vaultGuardian?.pk_hash);
     const fleetManagerPkHashHex = hex((fleet as { guardian?: { pk_hash?: unknown } }).guardian?.pk_hash);
     const guardian: GuardianCommitmentObservation = {
       expectedPkHashHex,
+      expectedFleetPkHashHex,
       vaultAlphaParamSet: vaultGuardian?.param_set === undefined ? null : Number(vaultGuardian.param_set),
       vaultAlphaPkHashHex,
       fleetManagerPkHashHex,
       matches:
         expectedPkHashHex !== null &&
+        expectedFleetPkHashHex !== null &&
         vaultAlphaPkHashHex === expectedPkHashHex &&
-        fleetManagerPkHashHex === expectedPkHashHex,
+        fleetManagerPkHashHex === expectedFleetPkHashHex,
     };
     const policySnapshot: GuardPolicySnapshot | null = policy
       ? {

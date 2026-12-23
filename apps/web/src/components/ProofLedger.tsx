@@ -3,8 +3,8 @@ import type { UiMode } from "../copy.js";
 import type { P30AuthVerification, ParsecState, ProofTx } from "../types.js";
 import { copyText, formatInt, shortHash } from "../format.js";
 
-const P30_PROOF_TX = "6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0";
-const P30_ENFORCING_CPU = 4_031_622;
+const P30_PROOF_TX = "39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe";
+const P30_ENFORCING_CPU = 4_033_442;
 
 function CheckRow({ ok, label, value, title }: { ok: boolean; label: string; value: string; title?: string }) {
   return (

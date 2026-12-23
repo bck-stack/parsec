@@ -21,7 +21,7 @@ const LIVE_RUNS = path.join(ROOT, "deployments/live-runs.json");
 const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const CDN_HOST_RE = /(unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|ajax\.googleapis\.com|fonts\.googleapis\.com|esm\.sh|skypack\.dev)/i;
-const EXPECTED_TOOLS = 9;
+const EXPECTED_TOOLS = 10;
 
 const results = [];
 
@@ -171,7 +171,7 @@ async function main() {
       return `server ${init.json.result.serverInfo.name}, notification 202, ping OK`;
     });
 
-    await check("POST /mcp tools/list -> 9 tools", async () => {
+    await check(`POST /mcp tools/list -> ${EXPECTED_TOOLS} tools`, async () => {
       const list = await mcp(3, "tools/list");
       const names = list.json.result.tools.map((t) => t.name);
       assert(names.length === EXPECTED_TOOLS, `got ${names.length} tools`);
@@ -194,6 +194,16 @@ async function main() {
       assert(data.protocolVersion === 30 && data.latestLedger > 0, `status ${JSON.stringify(data)}`);
       assert(typeof data.fleetLockdownActive === "boolean", "fleetLockdownActive missing");
       return `ledger ${data.latestLedger}, fleetLockdownActive ${data.fleetLockdownActive}`;
+    });
+
+    // Read-only: 20 XLM is over the $1 per-tx cap, so the guard blocks it and nothing is submitted.
+    await check("POST /mcp tools/call parsec_execute_agent_spend 20 XLM -> blocked #13 (live)", async () => {
+      const res = await mcp(6, "tools/call", { name: "parsec_execute_agent_spend", arguments: { amountXlm: 20 } });
+      assert(res.json.result.isError === false, res.json.result.content?.[0]?.text);
+      const data = res.json.result.structuredContent;
+      assert(data.executed === false && data.txHash === null, `20 XLM was executed: ${JSON.stringify(data)}`);
+      assert(data.errorCode === "ContractError #13", `expected #13, got ${data.errorCode}`);
+      return `executed false, ${data.errorName} (${data.errorCode}), no tx`;
     });
 
     await check("POST /mcp JSON-RPC errors (-32700, -32600, -32601, -32602)", async () => {
@@ -235,12 +245,12 @@ async function main() {
       assert(res.json.txStatus === "SUCCESS", `txStatus ${res.json.txStatus}`);
       assert(res.json.guardianCommitmentMatches === true, "guardian commitment mismatch");
       assert(res.json.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
-      const noSeed = String(res.json.liveEnforcingError ?? "").includes("PARSEC_GUARDIAN_SEED_HEX is not configured");
+      const noSeed = /PARSEC_(VAULT_)?GUARDIAN_SEED_HEX is not configured/.test(String(res.json.liveEnforcingError ?? ""));
       if (!noSeed) {
         assert(res.json.liveRpcVerified === true, `liveRpcVerified false (tx ${res.json.txStatus}, enforcing ${res.json.liveEnforcingSimulation})`);
         return `VERIFIED, ${res.json.liveEnforcingCpuInstructions} CPU, ${res.json.elapsedMs} ms`;
       }
-      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced (enforcing sim skipped without PARSEC_GUARDIAN_SEED_HEX), ${res.json.elapsedMs} ms`;
+      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced (enforcing sim skipped: offline vault guardian, PARSEC_VAULT_GUARDIAN_SEED_HEX unset), ${res.json.elapsedMs} ms`;
     });
 
     await check("deployments/live-runs.json: >= 15 valid SHA-256 runs", async () => {

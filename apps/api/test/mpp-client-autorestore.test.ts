@@ -19,7 +19,7 @@ import type { ParsecRelay } from "../src/relay.js";
 const CHANNEL = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const PASSPHRASE = "Test SDF Network ; September 2015";
 const DEMO_PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
-// Test-only server guardian seed (stands in for a private PARSEC_GUARDIAN_SEED_HEX).
+// Test-only server fleet guardian seed (stands in for a private PARSEC_FLEET_GUARDIAN_SEED_HEX).
 const SERVER_GUARDIAN_SEED_HEX = "5a".repeat(32);
 const SERVER_GUARDIAN = generatePqKeypair("ml-dsa-65", hexToBytes(SERVER_GUARDIAN_SEED_HEX));
 const DEMO_GUARDIAN_PK_HEX = bytesToHex(SERVER_GUARDIAN.publicKey);
@@ -31,7 +31,7 @@ const CONFIG: ApiConfig = {
   feePayerSecret: "",
   mppEd25519SeedHex: "",
   recoveryHtmlPath: "/nonexistent/parsec-recovery.html",
-  guardianSeedHex: SERVER_GUARDIAN_SEED_HEX,
+  fleetGuardianSeedHex: SERVER_GUARDIAN_SEED_HEX,
   deployment: {
     network: "testnet",
     rpcUrl: "https://soroban-testnet.stellar.org",
@@ -307,11 +307,11 @@ describe("server-held demo guardian (useDemoGuardian)", () => {
     expect(vi.mocked(r.qdayLockdown).mock.calls[1]![0]).toMatchObject({ restore: true, nonce: "5" });
   });
 
-  it("reports 503 for useDemoGuardian when PARSEC_GUARDIAN_SEED_HEX is not configured", async () => {
-    const app = createApp({ config: { ...CONFIG, guardianSeedHex: undefined }, relay: relay() });
+  it("reports 503 for useDemoGuardian when PARSEC_FLEET_GUARDIAN_SEED_HEX is not configured", async () => {
+    const app = createApp({ config: { ...CONFIG, fleetGuardianSeedHex: undefined }, relay: relay() });
     const res = await request(app).post("/api/qday/lockdown").send({ useDemoGuardian: true });
     expect(res.status).toBe(503);
-    expect(res.body.error).toContain("PARSEC_GUARDIAN_SEED_HEX");
+    expect(res.body.error).toContain("PARSEC_FLEET_GUARDIAN_SEED_HEX");
     const status = await request(app).get("/api/qday/guardian");
     expect(status.body).toMatchObject({ serverGuardianConfigured: false, pkHashHex: null });
   });
@@ -327,6 +327,46 @@ describe("server-held demo guardian (useDemoGuardian)", () => {
       neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade"],
     });
     expect(JSON.stringify(res.body)).not.toContain(SERVER_GUARDIAN_SEED_HEX);
+  });
+
+  it("reports key separation: server-held fleet guardian, offline vault guardian", async () => {
+    const vaultPk = "c7".repeat(32);
+    const app = createApp({
+      config: {
+        ...CONFIG,
+        vaultGuardianSeedHex: undefined,
+        deployment: {
+          ...CONFIG.deployment,
+          fleetGuardianPkHashHex: SERVER_GUARDIAN.pkHashHex,
+          vaultGuardianPkHashHex: vaultPk,
+          guardianPkHashHex: vaultPk,
+        },
+      },
+      relay: relay(),
+    });
+    const res = await request(app).get("/api/qday/guardian");
+    expect(res.body).toMatchObject({
+      keySeparation: true,
+      fleetGuardianPkHashHex: SERVER_GUARDIAN.pkHashHex,
+      vaultGuardianPkHashHex: vaultPk,
+      vaultGuardianOnServer: false,
+    });
+  });
+
+  it("reports no key separation for a legacy single-key deployment", async () => {
+    const app = createApp({
+      config: {
+        ...CONFIG,
+        deployment: { ...CONFIG.deployment, guardianPkHashHex: SERVER_GUARDIAN.pkHashHex },
+      },
+      relay: relay(),
+    });
+    const res = await request(app).get("/api/qday/guardian");
+    expect(res.body).toMatchObject({
+      keySeparation: false,
+      fleetGuardianPkHashHex: SERVER_GUARDIAN.pkHashHex,
+      vaultGuardianPkHashHex: SERVER_GUARDIAN.pkHashHex,
+    });
   });
 });
 

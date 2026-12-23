@@ -121,9 +121,23 @@ async function main() {
     }
     const p30 = await fetch(`${BASE}/api/demo/verify-p30-auth`, { method: "POST" });
     const p30Body = await p30.json();
-    assert(p30.status === 200 && p30Body.liveRpcVerified === true, `verify-p30-auth not verified: ${p30Body.error ?? p30Body.txStatus}`);
+    assert(p30.status === 200, `verify-p30-auth HTTP ${p30.status}: ${p30Body.error}`);
+    assert(p30Body.submitted === false && p30Body.xlmSpent === "0", "verify-p30-auth must not submit");
+    assert(p30Body.txStatus === "SUCCESS", `verify-p30-auth txStatus ${p30Body.txStatus}`);
+    assert(p30Body.guardianCommitmentMatches === true, "verify-p30-auth guardian commitment mismatch");
+    assert(p30Body.recordingModeBugConfirmed === true, "verify-p30-auth recording-mode bug not reproduced");
+    // Zero-secret clones and the hosted API hold no vault custody guardian seed, so the fresh
+    // enforcing-mode signature is skipped; with PARSEC_VAULT_GUARDIAN_SEED_HEX set it must pass.
+    const p30NoSeed = /PARSEC_(VAULT_)?GUARDIAN_SEED_HEX is not configured/.test(String(p30Body.liveEnforcingError ?? ""));
+    if (!p30NoSeed) {
+      assert(p30Body.liveRpcVerified === true, `verify-p30-auth not verified (enforcing ${p30Body.liveEnforcingSimulation}: ${p30Body.liveEnforcingError})`);
+    }
     console.log(
-      `  discovery: /llms.txt, /skill.md, /.well-known/parsec.json, /api/audit-log.csv OK; verify-p30-auth VERIFIED (${p30Body.liveEnforcingCpuInstructions} CPU, recording-mode bug ${p30Body.recordingModeBugConfirmed})`
+      `  discovery: /llms.txt, /skill.md, /.well-known/parsec.json, /api/audit-log.csv OK; verify-p30-auth ${
+        p30NoSeed
+          ? "tx SUCCESS, guardian MATCH (enforcing sim skipped: PARSEC_VAULT_GUARDIAN_SEED_HEX unset)"
+          : `VERIFIED (${p30Body.liveEnforcingCpuInstructions} CPU)`
+      }, recording-mode bug ${p30Body.recordingModeBugConfirmed}`
     );
 
     if (fs.existsSync(path.join(ROOT, "apps/web/dist/index.html"))) {
@@ -227,7 +241,7 @@ async function main() {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     const mcpBody = await mcpList.json();
-    assert(mcpList.status === 200 && mcpBody.result?.tools?.length === 9, "POST /mcp tools/list did not return 9 tools");
+    assert(mcpList.status === 200 && mcpBody.result?.tools?.length === 10, "POST /mcp tools/list did not return 10 tools");
     console.log(
       `  webhook: policy.cap_exceeded ${capAlert.signatureHeader.slice(0, 15)}... VALID; POST /mcp tools/list -> ${mcpBody.result.tools.length} tools`
     );

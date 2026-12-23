@@ -17,7 +17,7 @@ import type { ParsecRelay } from "../src/relay.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const DEPLOYMENT = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8")) as DeploymentInfo;
-const P30_TX = "6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0";
+const P30_TX = "39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe";
 
 const CONFIG: ApiConfig = {
   port: 0,
@@ -189,7 +189,7 @@ describe("audit log", () => {
     expect(records[0]!.txHash).toBe(P30_TX);
     const auth = records.find((r) => r.kind === "customAccountCheckAuth")!;
     expect(auth.function).toBe("__check_auth");
-    expect(auth.cpuInstructions).toBe(4031622);
+    expect(auth.cpuInstructions).toBe(4033442);
     expect(records.find((r) => r.kind === "settleVoucher")!.contract).toBe(DEPLOYMENT.contracts.channelId);
     expect(records.find((r) => r.kind === "activateFleetLockdown")!.contract).toBe(DEPLOYMENT.contracts.fleetManagerId);
     expect(records.find((r) => r.kind === "pqWithdraw")!.detail).toContain("payload_hash=b7faeb79");

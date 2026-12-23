@@ -2,7 +2,9 @@
 
 This playbook shows an autonomous agent or treasury client how to use Parsec on Stellar Testnet (protocol 30). Every step uses a real endpoint, MCP tool, or CLI command from this repository. Contract IDs come from `deployments/testnet.json` and are also served by `GET /.well-known/parsec.json`.
 
-Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account.
+Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account. The payment channel is a Stellar-native HTTP 402 voucher channel inspired by MPP; it is not wire-compatible with `@stellar/mpp`.
+
+Development timeline: Parsec was built locally from December 14 to 22 before the initial commit, so the git history starts from an already working codebase.
 
 Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs` as HTML cards with inline buttons). Its Mini App opens Mission Control at `/?tg=1` with deep links `?tab=vault|redteam|qday|mpp|proofs` and `?view=stats`; `GET /api/telegram/status` returns the `menuButtonUrl`.
 
@@ -16,7 +18,7 @@ The response holds `protocolVersion` (30), the live contract IDs (`priceGuard`, 
 
 ## 1. Connect over MCP
 
-Both transports expose the same 9 tools from the shared catalog in `@parsec/sdk`.
+Both transports expose the same 10 tools from the shared catalog in `@parsec/sdk`. Only `parsec_execute_agent_spend` can submit a transaction (`readOnlyHint: false`).
 
 ### 1a. Live remote HTTP MCP (no clone, no build)
 
@@ -30,7 +32,7 @@ Call a tool:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/mcp -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parsec_decode_muxed_address","arguments":{"wAddress":"WCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BCAAAAAAAAAAPWWWJM"}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parsec_decode_muxed_address","arguments":{"wAddress":"WB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVYAAAAAAAAAAPWWLMK"}}}'
 ```
 
 Generic HTTP MCP client configuration:
@@ -66,6 +68,7 @@ Call `parsec_network_status` first. Continue only when it reports `protocolVersi
 | `parsec_create_muxed_address` | `contractId`, `muxedId` | Encode a CAP-84 `W...` sub-account |
 | `parsec_decode_muxed_address` | `wAddress` | Decode `W...` into base `C...`, `u64` ID, and target vault |
 | `parsec_simulate_spend` | `amountXlm`, `recipient?` | Simulate `agent_spend` against `AgentPolicy` and the USD cap |
+| `parsec_execute_agent_spend` | `amountXlm` (0.001 to 50), `recipient?` | Live on-chain `agent_spend`: submitted with a `txHash` when the guard allows it, otherwise `executed: false` with the exact on-chain error and nothing submitted |
 | `parsec_simulate_agent_spend` | `attack?` | Run a red-team preset |
 | `parsec_stream_mpp_call` | `prompt`, `maxUsd`, `maxTokens?` | Pay an HTTP 402 MPP stream under a USD cap |
 | `parsec_verify_p30_auth` | none | Re-verify the `CustomAccount::__check_auth` proof live |
@@ -95,6 +98,22 @@ curl -s -X POST http://127.0.0.1:8787/api/demo/simulate-spend \
 
 Submit a real spend only after the simulation returns `allowed: true`.
 
+## 3b. Run the live agent loop on-chain
+
+`POST /api/demo/agent-spend` (MCP tool `parsec_execute_agent_spend`) closes the loop on Testnet. It simulates `VaultAlpha.agent_spend` first; only a spend the guard allows is submitted.
+
+```bash
+# Within the $1 per-tx cap: submitted, returns executed true and a SUCCESS txHash
+curl -s -X POST http://127.0.0.1:8787/api/demo/agent-spend -H 'content-type: application/json' -d '{"amountXlm": 0.05}'
+# Over the cap: blocked on-chain with #13 PerTxCapExceeded, nothing submitted
+curl -s -X POST http://127.0.0.1:8787/api/demo/agent-spend -H 'content-type: application/json' -d '{"amountXlm": 20}'
+```
+
+- Executed: `{ executed: true, allowed: true, txHash, explorerUrl, usdE7, estimatedUsd, amountXlm }`.
+- Blocked: HTTP 200 with `{ executed: false, allowed: false, errorCode, errorName, diagnostic, txHash: null }` and a signed webhook alert (`source: "agent-spend"`).
+- `amountXlm` must be in `[0.001, 50]` (HTTP 400 otherwise). Submitting needs the registered agent key on the API (`PARSEC_FEE_PAYER_SECRET`); without it an allowed spend returns HTTP 503, while a blocked spend still reports its on-chain error.
+- Each executed spend counts against the `$5.00` daily cap, after which the guard blocks with `#14 DailyCapExceeded`.
+
 ## 4. Pay an HTTP 402 MPP stream (`@parsec/cli`)
 
 ```bash
@@ -111,8 +130,8 @@ Without `--settle` the stream runs and nothing is submitted on-chain.
 ## 5. Verify a CAP-84 `W...` deposit address before funding it
 
 ```bash
-parsec muxed CCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BDORO 4021
-parsec decode WCS54C3IMKY5Q245BZYQ3ZQHFDRXI4AZ23BSBXQTJOQVCCEMWE7BCAAAAAAAAAAPWWWJM
+parsec muxed CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW 4021
+parsec decode WB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVYAAAAAAAAAAPWWLMK
 ```
 
 Check that the decoded base contract is one of the three vaults (Vault Alpha, Vault Beta, Vault Gamma) listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
@@ -125,7 +144,7 @@ A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `
 curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
 ```
 
-The endpoint confirms transaction `6f7f1e8e6fdad6993fb367b8092dbaacc2f67d63cd1b5f9894b5200efb0ceaf0` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned `guardianPkHashHex` in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call twice: once in recording mode (expected to fail with `host.0.storage.try_borrow_mut`) and once in enforcing mode with an explicit ML-DSA-65 `SorobanAuthorizationEntry` (expected to pass). `liveRpcVerified: true` means all three checks passed. Nothing is submitted and 0 XLM is spent.
+The endpoint confirms transaction `39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`, legacy `guardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (expected to fail with `host.0.storage.try_borrow_mut`). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: it runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally, and `liveRpcVerified: true` then means all three checks passed. On the hosted API and in fresh clones the endpoint reports `txStatus: "SUCCESS"`, `guardianCommitmentMatches: true` and `recordingModeBugConfirmed: true`, and `liveEnforcingError` says the enforcing step was skipped. Nothing is submitted and 0 XLM is spent.
 
 ## 7. Export the audit trail
 
@@ -138,7 +157,7 @@ The log combines the 12 recorded deployment proofs, every relayed transaction an
 
 ## 8. Subscribe to signed policy and kill-switch alerts
 
-Every blocked spend simulation, blocked red-team attack, and fleet lockdown or restore emits a webhook event signed with HMAC-SHA256. The header `X-Parsec-Signature-256` carries `sha256=<hex>` over the exact bytes of `payloadJson`.
+Every blocked spend simulation, blocked live agent spend, blocked red-team attack, and fleet lockdown or restore emits a webhook event signed with HMAC-SHA256. The header `X-Parsec-Signature-256` carries `sha256=<hex>` over the exact bytes of `payloadJson`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/webhooks/test

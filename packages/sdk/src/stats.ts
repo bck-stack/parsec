@@ -142,12 +142,20 @@ export interface LiveGuardObservation {
 }
 
 export interface GuardianCommitmentObservation {
-  /** Pinned ML-DSA pk_hash (deployments/testnet.json `guardianPkHashHex`), or null if unknown. */
+  /**
+   * Pinned vault custody guardian pk_hash (deployments/testnet.json `vaultGuardianPkHashHex`,
+   * else `guardianPkHashHex`), or null if unknown.
+   */
   expectedPkHashHex: string | null;
+  /**
+   * Pinned fleet lockdown guardian pk_hash (`fleetGuardianPkHashHex`). Absent on runs recorded
+   * before the keys were separated, when one commitment covered both contracts.
+   */
+  expectedFleetPkHashHex?: string | null;
   vaultAlphaParamSet: number | null;
   vaultAlphaPkHashHex: string | null;
   fleetManagerPkHashHex: string | null;
-  /** True only when both live commitments equal the pinned commitment. */
+  /** True only when each live commitment equals its pinned commitment. */
   matches: boolean;
 }
 
@@ -234,8 +242,10 @@ export function evaluateGuardChecks(obs: LiveGuardObservation): LiveGuardCheck[]
       name: GUARDIAN_CHECK_NAME,
       pass: g.matches,
       detail: g.matches
-        ? `vault + fleet guardian pk_hash ${short(g.expectedPkHashHex)} (ML-DSA-${g.vaultAlphaParamSet ?? "?"})`
-        : `GUARDIAN CHANGED: expected ${short(g.expectedPkHashHex)}, vault ${short(g.vaultAlphaPkHashHex)}, fleet ${short(g.fleetManagerPkHashHex)}`,
+        ? g.expectedFleetPkHashHex && g.expectedFleetPkHashHex !== g.expectedPkHashHex
+          ? `vault guardian ${short(g.expectedPkHashHex)}, separate fleet guardian ${short(g.expectedFleetPkHashHex)} (ML-DSA-${g.vaultAlphaParamSet ?? "?"})`
+          : `vault + fleet guardian pk_hash ${short(g.expectedPkHashHex)} (ML-DSA-${g.vaultAlphaParamSet ?? "?"})`
+        : `GUARDIAN CHANGED: expected vault ${short(g.expectedPkHashHex)} / fleet ${short(g.expectedFleetPkHashHex ?? g.expectedPkHashHex)}, live vault ${short(g.vaultAlphaPkHashHex)}, fleet ${short(g.fleetManagerPkHashHex)}`,
     });
   }
   return checks;

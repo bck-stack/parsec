@@ -128,6 +128,23 @@ export const PARSEC_MCP_TOOLS: readonly McpToolSpec[] = [
     mutating: false,
   },
   {
+    name: "parsec_execute_agent_spend",
+    description:
+      "Live on-chain agent loop: simulates Vault Alpha agent_spend, and if the guardian-signed AgentPolicy and SEP-40 USD cap allow it, submits the spend on Stellar Testnet and returns the txHash. A spend the guard rejects (for example 20 XLM over the $1 per-tx cap, #13 PerTxCapExceeded) is not submitted and returns executed false with the exact on-chain error.",
+    inputs: [
+      {
+        name: "amountXlm",
+        type: "number",
+        required: true,
+        description: "XLM amount from 0.001 to 50 (0.05 XLM fits the $1 per-tx cap; 20 XLM is blocked with #13)",
+        minimum: 0.001,
+        maximum: 50,
+      },
+      { name: "recipient", type: "string", required: false, description: "Optional G... or C... recipient; default is the allowlisted sponsor (others are blocked with #10)" },
+    ],
+    mutating: true,
+  },
+  {
     name: "parsec_verify_p30_auth",
     description: "Re-verifies the recorded CustomAccount __check_auth proof live: tx status, guardian commitment, and an enforcing-mode ML-DSA-65 simulation (0 XLM).",
     inputs: [],
@@ -174,11 +191,12 @@ export const PARSEC_API_ENDPOINTS: readonly ApiEndpointSpec[] = [
   { method: "GET", path: "/api/mpp/stream", contentType: "text/event-stream", description: "Legacy server-signed SSE stream, one Ed25519 voucher per token" },
   { method: "POST", path: "/api/mpp/settle", contentType: "application/json", description: "Settle the latest voucher on-chain and reconcile 70/20/10" },
   { method: "POST", path: "/api/demo/simulate-spend", contentType: "application/json", description: "Simulate Vault Alpha agent_spend for { amountXlm, recipient? }" },
+  { method: "POST", path: "/api/demo/agent-spend", contentType: "application/json", description: "Live agent loop for { amountXlm (0.001 to 50), recipient? }: blocked spends return executed false with the on-chain error (not submitted); allowed spends are submitted to Testnet and return txHash" },
   { method: "POST", path: "/api/demo/redteam", contentType: "application/json", description: "Simulate a red-team preset { attack }" },
   { method: "POST", path: "/api/demo/verify-p30-auth", contentType: "application/json", description: "Live re-verification of the CustomAccount __check_auth proof" },
   { method: "POST", path: "/api/qday/lockdown", contentType: "application/json", description: "activate_fleet_lockdown: { useDemoGuardian: true } (server-held guardian signs fleet_lock only) or a caller-signed { publicKeyHex, signatureHex, nonce }" },
   { method: "POST", path: "/api/qday/restore", contentType: "application/json", description: "restore_fleet_normal: { useDemoGuardian: true } or a caller-signed { publicKeyHex, signatureHex, nonce }" },
-  { method: "GET", path: "/api/qday/guardian", contentType: "application/json", description: "Server guardian status: configured flag, public pk_hash commitment and its two-action scope (never the seed)" },
+  { method: "GET", path: "/api/qday/guardian", contentType: "application/json", description: "Server fleet guardian status: configured flag, public pk_hash commitment, two-action scope, and key separation from the offline vault custody guardian (never a seed)" },
   { method: "GET", path: "/api/demo/qday-auto-restore", contentType: "application/json", description: "Demo safeguard: pending automatic restore of a lockdown signed with the server-held demo guardian key" },
   { method: "GET", path: "/api/audit-log", contentType: "application/json", description: "Proof records, session events, and recent Soroban contract events" },
   { method: "GET", path: "/api/audit-log.csv", contentType: "text/csv", description: "The audit log as a downloadable CSV" },

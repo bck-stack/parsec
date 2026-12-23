@@ -290,12 +290,14 @@ describe("Shared agent discovery catalog", () => {
         "parsec_decode_muxed_address",
         "parsec_simulate_spend",
         "parsec_verify_p30_auth",
+        "parsec_execute_agent_spend",
       ])
     );
     for (const tool of PARSEC_MCP_TOOLS) {
       expect(tool.name).toMatch(/^parsec_[a-z0-9_]+$/);
       expect(tool.description.length).toBeGreaterThan(20);
-      expect(tool.mutating).toBe(false);
+      // Only the live agent loop submits a transaction; every other tool is read-only.
+      expect(tool.mutating).toBe(tool.name === "parsec_execute_agent_spend");
       for (const input of tool.inputs) {
         expect(input.description.length).toBeGreaterThan(5);
         if (input.type === "enum") expect(input.enumValues?.length).toBeGreaterThan(0);

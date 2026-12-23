@@ -102,6 +102,9 @@ pub enum FleetError {
     TimelockNotElapsed = 4,
     InvalidSplitRule = 5,
     ArithmeticOverflow = 6,
+    /// `execute_fleet_upgrade` refuses to run while a fleet lockdown is active. Only the
+    /// guardian-signed `restore_fleet_normal` may lift a lockdown.
+    LockdownActive = 7,
 }
 
 #[contract]
@@ -315,7 +318,18 @@ impl ParsecFleetManager {
         Ok(())
     }
 
+    /// Permissionless once the timelock has elapsed, so it must never change lockdown state.
+    /// While a lockdown is active it fails with [`FleetError::LockdownActive`]; the guardian
+    /// must first sign `restore_fleet_normal`.
     pub fn execute_fleet_upgrade(env: Env) -> Result<(), FleetError> {
+        let lockdown_active: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::LockdownActive)
+            .unwrap_or(false);
+        if lockdown_active {
+            return Err(FleetError::LockdownActive);
+        }
         let pending: PendingUpgrade = env
             .storage()
             .instance()
@@ -333,9 +347,6 @@ impl ParsecFleetManager {
         env.storage()
             .instance()
             .set(&DataKey::ActiveWasmHash, &pending.wasm_hash);
-        env.storage()
-            .instance()
-            .set(&DataKey::LockdownActive, &false);
         env.storage().instance().remove(&DataKey::PendingUpgrade);
         bump_instance_ttl(&env);
 

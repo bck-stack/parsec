@@ -66,10 +66,16 @@ async function main() {
     getStellarCliSecret("parsec-dev");
 
   const sponsor = Keypair.fromSecret(secret);
-  // The fleet guardian seed is private: deploy-testnet.mjs writes it to the gitignored .env.
-  const guardianSeedHex = process.env.PARSEC_GUARDIAN_SEED_HEX || localEnv.PARSEC_GUARDIAN_SEED_HEX;
+  // The vault custody guardian seed is private and offline: deploy-testnet.mjs writes it only to
+  // the gitignored .env (never to the hosted API). The legacy single-key name is a fallback for
+  // deployments made before the fleet and vault guardians were separated.
+  const guardianSeedHex =
+    process.env.PARSEC_VAULT_GUARDIAN_SEED_HEX ||
+    localEnv.PARSEC_VAULT_GUARDIAN_SEED_HEX ||
+    process.env.PARSEC_GUARDIAN_SEED_HEX ||
+    localEnv.PARSEC_GUARDIAN_SEED_HEX;
   if (!guardianSeedHex || !/^[0-9a-fA-F]{64}$/.test(guardianSeedHex)) {
-    throw new Error("Set PARSEC_GUARDIAN_SEED_HEX (64 hex chars, written to .env by pnpm deploy:testnet)");
+    throw new Error("Set PARSEC_VAULT_GUARDIAN_SEED_HEX (64 hex chars, written to .env by pnpm deploy:testnet)");
   }
   const pqKp = generatePqKeypair("ml-dsa-65", hexToBytes(guardianSeedHex));
 

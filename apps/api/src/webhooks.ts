@@ -19,7 +19,7 @@ export type WebhookEventType =
   | "fleet.lockdown_activated"
   | "fleet.restored";
 
-export type WebhookSource = "simulate-spend" | "redteam" | "qday-lockdown" | "qday-restore" | "test";
+export type WebhookSource = "simulate-spend" | "agent-spend" | "redteam" | "qday-lockdown" | "qday-restore" | "test";
 
 /** The signed JSON body of a webhook. `payloadJson` is exactly `JSON.stringify(WebhookPayload)`. */
 export interface WebhookPayload {

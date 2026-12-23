@@ -25,7 +25,15 @@ import {
   verifyVoucherSignature,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
-import type { LiveTelemetry, ParsecRelay, RedteamAttack, RedteamResult, SimulateSpendResult } from "./relay.js";
+import {
+  AgentKeyNotConfiguredError,
+  type ExecuteAgentSpendResult,
+  type LiveTelemetry,
+  type ParsecRelay,
+  type RedteamAttack,
+  type RedteamResult,
+  type SimulateSpendResult,
+} from "./relay.js";
 import type { TtlStatus } from "./ttl.js";
 import {
   type AuditRecord,
@@ -166,7 +174,7 @@ const STREAM_WORDS = [
 
 class GuardianNotConfiguredError extends Error {
   constructor() {
-    super("PARSEC_GUARDIAN_SEED_HEX is not configured on this API");
+    super("PARSEC_FLEET_GUARDIAN_SEED_HEX (or legacy PARSEC_GUARDIAN_SEED_HEX) is not configured on this API");
   }
 }
 
@@ -283,6 +291,47 @@ export function createApp(opts: CreateAppOptions): express.Express {
         errorCode: shortErrorCode(result.errorCode),
         errorName: result.errorName,
         summary: `Agent spend of ${data.amountXlm} XLM to ${result.recipient || "the default recipient"} was blocked on-chain by ${result.errorName} (${shortErrorCode(result.errorCode)}).`,
+        data: {
+          amountXlm: data.amountXlm,
+          stroops: result.stroops,
+          recipient: result.recipient,
+          estimatedUsd: result.estimatedUsd,
+          capUsd: result.capUsd,
+        },
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Live agent loop shared by `POST /api/demo/agent-spend` and the `parsec_execute_agent_spend`
+   * MCP tool: a spend the on-chain guard rejects is returned (and alerted) without submitting;
+   * an allowed spend is submitted on Testnet and returns its transaction hash.
+   */
+  async function runExecuteAgentSpend(data: { amountXlm: number; recipient?: string }): Promise<ExecuteAgentSpendResult> {
+    if (!opts.relay.executeAgentSpend) throw new AgentKeyNotConfiguredError();
+    const result = await opts.relay.executeAgentSpend(data).finally(invalidateState);
+    recordSession({
+      kind: result.executed ? "agent_spend" : "agent_spend_blocked",
+      label: `agent_spend ${data.amountXlm} XLM: ${result.executed ? "EXECUTED" : "BLOCKED"}`,
+      function: "agent_spend",
+      contract: vaultAlphaId(),
+      txHash: result.txHash ?? "",
+      ledger: null,
+      cpuInstructions: result.cpuInstructions || null,
+      detail: result.executed ? `usd_e7=${result.usdE7}` : `${result.errorName} (${result.errorCode})`,
+      ...(result.explorerUrl ? { explorerUrl: result.explorerUrl } : {}),
+    });
+    if (!result.executed) {
+      counters.spendBlocks += 1;
+      webhooks.emit({
+        eventType: classifyBlockedSpend(result.errorName),
+        source: "agent-spend",
+        vault: vaultAlphaId(),
+        vaultName: VAULT_NAMES[0],
+        errorCode: shortErrorCode(result.errorCode),
+        errorName: result.errorName,
+        summary: `Agent tried to spend ${data.amountXlm} XLM to ${result.recipient || "the default recipient"}; Vault Alpha blocked it on-chain with ${result.errorName} (${shortErrorCode(result.errorCode)}). Nothing was submitted.`,
         data: {
           amountXlm: data.amountXlm,
           stroops: result.stroops,
@@ -1025,6 +1074,29 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   });
 
+  // Live on-chain loop: bounded to 0.001..50 XLM so the $1 per-tx cap is reachable from both sides.
+  const AgentSpendSchema = z.object({
+    amountXlm: z.number().finite().gte(0.001).lte(50),
+    recipient: SimulateSpendSchema.shape.recipient,
+  });
+
+  app.post("/api/demo/agent-spend", rateLimit, async (req, res) => {
+    const parsed = AgentSpendSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Expected amountXlm in [0.001, 50]",
+      });
+    }
+    try {
+      // A blocked spend is still HTTP 200: `executed: false` carries the exact on-chain error.
+      return res.status(200).json(await runExecuteAgentSpend(parsed.data));
+    } catch (err) {
+      return res.status(err instanceof AgentKeyNotConfiguredError ? 503 : 502).json({
+        error: err instanceof Error ? err.message : "Agent spend failed",
+      });
+    }
+  });
+
   app.post("/api/demo/verify-p30-auth", rateLimit, async (_req, res) => {
     try {
       return res.status(200).json(await runVerifyP30Auth());
@@ -1036,7 +1108,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
   });
 
   // Either a caller-supplied guardian signature (self-hosted operators) or `useDemoGuardian`,
-  // which asks this API to sign with its server-held PARSEC_GUARDIAN_SEED_HEX.
+  // which asks this API to sign with its server-held fleet guardian (PARSEC_FLEET_GUARDIAN_SEED_HEX).
   const QdaySignedSchema = z.object({
     publicKeyHex: z.string().regex(/^[0-9a-fA-F]{3904}$/),
     signatureHex: z.string().regex(/^[0-9a-fA-F]{6618}$/),
@@ -1081,12 +1153,13 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   }
 
-  // Shared-demo safeguard: a lockdown signed with the server-held guardian key
-  // (PARSEC_GUARDIAN_SEED_HEX) is restored by this server after `autoRestoreLockdownMs`, so a
+  // Shared-demo safeguard: a lockdown signed with the server-held fleet guardian key
+  // (PARSEC_FLEET_GUARDIAN_SEED_HEX) is restored by this server after `autoRestoreLockdownMs`, so a
   // later visitor never lands on a frozen fleet. A lockdown signed with any other guardian key is
-  // never touched. The server key only ever signs `fleet_lock` and `fleet_rest`.
+  // never touched. The server key only ever signs `fleet_lock` and `fleet_rest`, and it is the
+  // guardian of parsec-fleet-manager only: the vault custody guardian is a separate offline key.
   const autoRestoreMs = Math.max(0, opts.autoRestoreLockdownMs ?? 0);
-  const serverGuardianSeedHex = opts.config.guardianSeedHex ?? null;
+  const serverGuardianSeedHex = opts.config.fleetGuardianSeedHex ?? null;
   let serverGuardianKp: ReturnType<typeof generatePqKeypair> | null = null;
   const serverGuardian = () => {
     if (!serverGuardianSeedHex) return null;
@@ -1181,7 +1254,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
         return {
           ok: false,
           status: 503,
-          error: "useDemoGuardian requires PARSEC_GUARDIAN_SEED_HEX on this API; send a caller-signed publicKeyHex, signatureHex and nonce instead",
+          error: "useDemoGuardian requires PARSEC_FLEET_GUARDIAN_SEED_HEX (or legacy PARSEC_GUARDIAN_SEED_HEX) on this API; send a caller-signed publicKeyHex, signatureHex and nonce instead",
         };
       }
       return { ok: true, payload: await signWithServerGuardian(restore), serverSigned: true };
@@ -1233,14 +1306,30 @@ export function createApp(opts: CreateAppOptions): express.Express {
   app.post("/api/demo/qday-lockdown", rateLimit, handleQdayLockdown);
   app.post("/api/demo/qday-restore", rateLimit, handleQdayRestore);
 
-  /** Whether the API can sign the shared demo lockdown itself (never exposes the key). */
+  /**
+   * Whether the API can sign the shared demo lockdown itself (never exposes a key), plus the key
+   * separation between the fleet lockdown guardian (server-held) and the vault custody guardian
+   * (offline, never on the hosted API).
+   */
   app.get("/api/qday/guardian", (_req, res) => {
     const kp = serverGuardian();
+    const dep = opts.config.deployment;
+    const pin = (v: string | undefined) => (v && /^[0-9a-fA-F]{64}$/.test(v) ? v.toLowerCase() : null);
+    const fleetGuardianPkHashHex = pin(dep.fleetGuardianPkHashHex) ?? (kp ? kp.pkHashHex : null);
+    const vaultGuardianPkHashHex = pin(dep.vaultGuardianPkHashHex) ?? pin(dep.guardianPkHashHex);
+    const vaultGuardianOnServer = Boolean(opts.config.vaultGuardianSeedHex);
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       serverGuardianConfigured: kp !== null,
       paramSet: kp ? 65 : null,
       pkHashHex: kp ? kp.pkHashHex : null,
+      keySeparation:
+        fleetGuardianPkHashHex !== null &&
+        vaultGuardianPkHashHex !== null &&
+        fleetGuardianPkHashHex !== vaultGuardianPkHashHex,
+      fleetGuardianPkHashHex,
+      vaultGuardianPkHashHex,
+      vaultGuardianOnServer,
       scope: ["activate_fleet_lockdown", "restore_fleet_normal"],
       neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade"],
       autoRestoreMs,
@@ -1392,6 +1481,13 @@ export function createApp(opts: CreateAppOptions): express.Express {
           throw new Error("recipient must be a valid G... account or C... contract address");
         }
         return runSimulateSpend({ amountXlm: Number(args.amountXlm), ...(recipient ? { recipient } : {}) });
+      },
+      async parsec_execute_agent_spend(args) {
+        const recipient = typeof args.recipient === "string" ? args.recipient : undefined;
+        if (recipient && !StrKey.isValidEd25519PublicKey(recipient) && !StrKey.isValidContract(recipient)) {
+          throw new Error("recipient must be a valid G... account or C... contract address");
+        }
+        return runExecuteAgentSpend({ amountXlm: Number(args.amountXlm), ...(recipient ? { recipient } : {}) });
       },
       async parsec_verify_p30_auth() {
         return runVerifyP30Auth();

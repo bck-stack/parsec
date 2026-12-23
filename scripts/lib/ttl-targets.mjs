@@ -91,6 +91,9 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   });
   const channelId = BigInt(deploy.activeChannelId || "1");
   add(`channel #${channelId} state`, c.channelId, dataKey(StellarSdk, "Channel", nativeToScVal(channelId, { type: "u64" })));
+  // Admin-registered token symbols: open_channel and top_up need them to price the deposit.
+  add("channel TokenSymbol XLM", c.channelId, dataKey(StellarSdk, "TokenSymbol", xlm));
+  if (usdc) add("channel TokenSymbol USDC", c.channelId, dataKey(StellarSdk, "TokenSymbol", usdc));
   c.treasuryVaults.forEach((_, i) =>
     add(`fleetManager FleetVaultAt #${i}`, c.fleetManagerId, dataKey(StellarSdk, "FleetVaultAt", xdr.ScVal.scvU32(i)))
   );

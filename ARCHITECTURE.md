@@ -18,7 +18,7 @@ flowchart LR
 
 ## 1. CAP-87 Post-Quantum Custody (`parsec-types`)
 - **Rent-Optimized Key Commitments:** Instead of storing raw 1,312-byte (`ML-DSA-44`), 1,952-byte (`ML-DSA-65`), or 2,592-byte (`ML-DSA-87`) public keys in Soroban persistent storage, Parsec stores a 36-byte `PqKeyCommitment { param_set, pk_hash }` where `pk_hash = sha256(public_key)`.
-- **Cryptographic Agility:** `pq_rotate_guardian` allows seamless rotation across NIST FIPS 204 parameter sets (e.g., `ML-DSA-65` to `ML-DSA-87`).
+- **Cryptographic Agility:** `pq_rotate_guardian` allows rotation across NIST FIPS 204 parameter sets (e.g., `ML-DSA-65` to `ML-DSA-87`).
 - **Domain Separation & Replay Protection:** Every guardian action hashes `b"parsec/v1" || network_id || contract_id_xdr || action_tag || nonce_be || payload_hash` and requires a strictly monotonic `pq_nonce`.
 - **Two-Pass Soroban Simulation:** Because Protocol 30's first `simulateTransaction` runs in recording mode without executing `__check_auth`, `@parsec/sdk` attaches the signed auth entry and runs a second enforcing simulation to meter `~2.7M` CPU instructions for `ml_dsa_65_verify`.
 
@@ -66,4 +66,4 @@ flowchart LR
 - `apps/web` imports `@parsec/sdk/browser`, an SDK entry without ML-DSA signing; `@noble/post-quantum/ml-dsa.js` is loaded with a dynamic `import()` the first time a page signs (browser ML-DSA test, benchmark, Policy Builder), and React ships as its own vendor chunk. `pnpm build` emits no chunk above 500 kB (main chunk about 297 kB, ML-DSA about 28 kB).
 
 ## 10. Verification
-- 152 Rust tests (`cargo test --workspace`), 406 TypeScript tests (`pnpm test`: 123 sdk, 30 cli, 20 mcp, 215 api, 18 web jsdom component tests), 23/23 E2E checks (`pnpm test:e2e`) and 20/20 judge checks (`pnpm verify:judge`), all against the Round-4 Testnet deployment in `deployments/testnet.json`. Optimized WASM sizes: treasury 33,672 B, channel 21,349 B, lockdown 14,328 B, fleet manager 13,257 B, price guard 10,397 B.
+- 152 Rust tests (`cargo test --workspace`), 406 TypeScript tests (`pnpm test`: 123 sdk, 30 cli, 20 mcp, 215 api, 18 web jsdom component tests), 23/23 E2E checks (`pnpm test:e2e`) and 20/20 read-only checks (`pnpm verify:live`), all against the Testnet deployment in `deployments/testnet.json`. Optimized WASM sizes: treasury 33,672 B, channel 21,349 B, lockdown 14,328 B, fleet manager 13,257 B, price guard 10,397 B.

@@ -12,7 +12,7 @@
 - Passphrase: Test SDF Network ; September 2015
 - Soroban RPC: https://soroban-testnet.stellar.org
 - Horizon: https://horizon-testnet.stellar.org
-- Deployed: 2026-12-23T05:48:46Z (Round 4) (source of truth: deployments/testnet.json)
+- Deployed: 2026-12-23T05:48:46Z (source of truth: deployments/testnet.json)
 
 ## Live contracts
 - parsec-price-guard (Reflector SEP-40 median, staleness and divergence checks): CB5AAQEOEVLBBPWYX7CNMVKDAYSNBOGQC3HDM6OQD7EKNAXYTJGNZGFI
@@ -129,11 +129,11 @@ Start: node packages/mcp/dist/index.js with PARSEC_API_URL set to the API origin
 Recording-mode simulation of a call authorized by a CAP-85 ExternalRef custom account (Vault Alpha) fails with HostError: Error(Context, InternalError), host.0.storage.try_borrow_mut failed. scripts/prove-p30-bug-controls.mjs isolates the cause live (deployments/p30-bug-controls.json, ledger 6,396,290): the same XLM SAC.approve recorded against a standalone parsec-treasury deployed as a normal Wasm executable (CCHH6PSGCFIVR6K2GXDPW3SQ5H5YXYYXE33QXXQKOFU5S7KEJHPN5A5Q) succeeds (Control A), and the ExternalRef Vault Alpha itself runs deposit_muxed (a G... account authorizes) and get_state in recording mode (Control B). The failure needs an ExternalRef executable that authorizes itself as a CustomAccount. Building the SorobanAuthorizationEntry explicitly and simulating in enforcing mode runs ParsecTreasury __check_auth correctly. POST /api/demo/verify-p30-auth re-checks the recorded proof and the bug live; without the offline vault guardian seed the fresh enforcing simulation is reported as SKIPPED, not FAILED.
 
 ## Test results
-- 152 Rust tests (`cargo test --workspace`), 406 TypeScript tests (`pnpm test`: 123 sdk, 30 cli, 20 mcp, 215 api, 18 web jsdom component tests), 23/23 E2E checks (`pnpm test:e2e`) and 20/20 judge checks (`pnpm verify:judge`)
+- 152 Rust tests (`cargo test --workspace`), 406 TypeScript tests (`pnpm test`: 123 sdk, 30 cli, 20 mcp, 215 api, 18 web jsdom component tests), 23/23 E2E checks (`pnpm test:e2e`) and 20/20 read-only checks (`pnpm verify:live`)
 - Optimized WASM sizes (stellar contract build): treasury 33,672 B, channel 21,349 B, lockdown 14,328 B, fleetManager 13,257 B, priceGuard 10,397 B
 
 ## Development timeline
-Built locally before the initial commit; later commits are internal review and hardening rounds.
+Built locally before the first commit; the later commits are fixes and hardening.
 ## More
 - Agent playbook: /skill.md
 - Machine-readable discovery document: /.well-known/parsec.json

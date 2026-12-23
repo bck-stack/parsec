@@ -6,7 +6,7 @@
 
 Parsec is a post-quantum (ML-DSA) treasury built natively on Stellar Protocol 30 ("Bell"). Every deposit is split 70/20/10 into a Cold PQ vault, a Time-Locked Reserve and an Agent Hot wallet, and an AI agent can only ever spend from Agent Hot, within a guardian-signed USD policy, whether it calls the vault or pays straight from it as a CAP-71 smart account. Parsec also ships a Stellar-native HTTP 402 voucher channel inspired by MPP; that channel is not wire-compatible with `@stellar/mpp`.
 
-**Development timeline:** Built locally before the initial commit; later commits are internal review and hardening rounds.
+**Development timeline:** Built locally before the first commit; the later commits are fixes and hardening.
 
 ## Live Links
 
@@ -77,7 +77,7 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
    curl -s -X POST https://parsec-treasury.onrender.com/api/demo/agent-spend -H 'content-type: application/json' -d '{"amountXlm":20}'
    ```
 4. Tab 3: `Lock All 3 Vaults (1 Ledger)`, then `Restore Normal Fleet` (the API signs only these two actions with its server-held fleet guardian key and auto-restores after 120 s). A second demo lockdown while the fleet is locked returns `409 FleetAlreadyLocked` and never moves the restore time, and a demo re-lock within 3 minutes of a restore returns `429 LockdownCooldownActive`, so one visitor cannot keep the shared fleet frozen. While the fleet is locked, every tab shows a calm lockdown banner with the countdown, so `#100` never looks like a broken app.
-5. Proof Ledger: press `Verify Live Proof on Testnet`. Rows are `PASS`, `SKIPPED` (the fresh enforcing simulation needs the offline vault guardian, which never runs on the hosted API) or `FAIL`; the recorded Testnet tx, the guardian commitment and the recording-mode bug are verified live. With a clone, `pnpm install && pnpm build && pnpm verify:judge` runs the full read-only scorecard.
+5. Proof Ledger: press `Verify Live Proof on Testnet`. Rows are `PASS`, `SKIPPED` (the fresh enforcing simulation needs the offline vault guardian, which never runs on the hosted API) or `FAIL`; the recorded Testnet tx, the guardian commitment and the recording-mode bug are verified live. With a clone, `pnpm install && pnpm build && pnpm verify:live` runs the full read-only scorecard.
 
 ## What Is Live On-Chain vs What Is Simulated
 
@@ -113,7 +113,7 @@ flowchart LR
 
 ## Verified Live Stellar Testnet Evidence
 
-Deployed and verified live on Stellar Testnet (`Test SDF Network ; September 2015`, `https://soroban-testnet.stellar.org`) by `pnpm deploy:testnet` at `2026-12-23T05:48:46Z` (Round 4). The full machine-readable record is in [`deployments/testnet.json`](deployments/testnet.json).
+Deployed and verified live on Stellar Testnet (`Test SDF Network ; September 2015`, `https://soroban-testnet.stellar.org`) by `pnpm deploy:testnet` at `2026-12-23T05:48:46Z`. The full machine-readable record is in [`deployments/testnet.json`](deployments/testnet.json).
 
 ### Deployed Contracts & WASM Hashes
 | Component | Contract ID / Sample Address | Optimized WASM Hash (size) |
@@ -189,12 +189,12 @@ node scripts/prove-custom-account-auth.mjs   # Proof #11 (needs the local vault 
 node scripts/prove-p30-bug-controls.mjs      # P30 control experiments
 pnpm extend:ttl                              # instances, WASM codes, live data to >= 1,050,000 ledgers; sponsor >= 5,000 XLM
 
-pnpm verify:judge     # one-command read-only judge verifier, exit 0 only on 100% PASS
+pnpm verify:live     # one-command read-only verifier, exit 0 only on 100% PASS
 pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.json
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 152 Rust tests (35 channel, 20 fleet manager, 8 lockdown, 17 price guard, 62 treasury, 10 types); `pnpm test` 406 TypeScript tests (123 `@parsec/sdk`, 30 `@parsec/cli`, 20 `@parsec/mcp`, 215 `@parsec/api`, 18 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:judge` 20/20 checks (100% PASS) against the Round-4 Testnet fleet.
+Current results: `cargo test --workspace` 152 Rust tests (35 channel, 20 fleet manager, 8 lockdown, 17 price guard, 62 treasury, 10 types); `pnpm test` 406 TypeScript tests (123 `@parsec/sdk`, 30 `@parsec/cli`, 20 `@parsec/mcp`, 215 `@parsec/api`, 18 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 20/20 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:
@@ -240,7 +240,7 @@ The same 10 tools are available remotely at `POST /mcp` (`{"type": "http", "url"
   ```
 - **Agent discovery:** `GET /llms.txt`, `GET /skill.md`, `GET /.well-known/parsec.json` (contracts, MCP catalog, MPP pricing, endpoints), `GET /api/audit-log` and `/api/audit-log.csv` (the 13 deployment proofs, session events and recent RPC events). The MCP catalog, CLI help and well-known document come from one shared catalog in `@parsec/sdk`.
 - **Signed webhooks:** blocked spends (`policy.cap_exceeded`, `policy.recipient_not_allowlisted`), red-team blocks and fleet lockdown / restore emit events signed with `X-Parsec-Signature-256: sha256=<HMAC-SHA256>` (`PARSEC_WEBHOOK_SECRET` or a per-process key). Routes: `GET /api/webhooks/events`, `POST /api/webhooks/verify`, `POST /api/webhooks/test`.
-- **Live stats and heartbeat:** `pnpm heartbeat` appends SHA-256 fingerprinted read-only guard runs to [`deployments/live-runs.json`](deployments/live-runs.json) (8 checks per run, including the pinned guardian commitments). `GET /api/stats` (SHA-256 sealed), `POST /api/stats/check`, `GET /api/snapshot`; `/?view=stats` re-derives the hash in the browser. The committed log holds 15 runs against the Round-4 fleet, all 8/8 PASS, at ledgers 6,396,444 to 6,396,463 (XLM $0.1126, USDC $0.9997).
+- **Live stats and heartbeat:** `pnpm heartbeat` appends SHA-256 fingerprinted read-only guard runs to [`deployments/live-runs.json`](deployments/live-runs.json) (8 checks per run, including the pinned guardian commitments). `GET /api/stats` (SHA-256 sealed), `POST /api/stats/check`, `GET /api/snapshot`; `/?view=stats` re-derives the hash in the browser. The committed log holds 15 runs against the fleet, all 8/8 PASS, at ledgers 6,396,444 to 6,396,463 (XLM $0.1126, USDC $0.9997).
 - **Mission Control extras:** CAP-84 Sub-Account Studio (W... encoder, decoder, QR, 70/20/10 preview), Plain / Technical modes (`?mode=plain|technical`), Fleet Exposure & Rent Savings Calculator, in-browser ML-DSA benchmark and Policy Builder (ML-DSA loaded on demand).
 - **Telegram bot and Mini App (optional):** `POST /api/telegram/webhook` is a read-only bot (`/start`, `/help`, `/fleet`, `/check <amount>`, `/stats`, `/proofs`, inline buttons) and the Mini App is the SPA at `/?tg=1` with a self-hosted bridge (no CDN script). `PARSEC_TELEGRAM_BOT_TOKEN` and `PARSEC_TELEGRAM_WEBHOOK_SECRET` are optional; without a token the webhook runs as a dry run that returns the reply in JSON. `GET /api/telegram/status` reports the configuration as booleans.
 - **Security headers:** the SPA sends `default-src 'self'; script-src 'self'; ...; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`; the offline recovery signer (`/recovery`, `/api/recovery-html`) sends `X-Frame-Options: DENY` and a hash-pinned `default-src 'none'` policy.

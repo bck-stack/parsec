@@ -1,6 +1,6 @@
 # Engineering Difficulties
 
-Problems we hit while building and running Parsec on Stellar Testnet (protocol 30), what caused them, and what we did. Every number below comes from a live Testnet run recorded in `deployments/testnet.json`, `README.md`, or the script output named in each section.
+Problems I hit while building and running Parsec on Stellar Testnet (protocol 30), what caused them, and what I did. Every number below comes from a live Testnet run recorded in `deployments/testnet.json`, `README.md`, or the script output named in each section.
 
 ## 1. Protocol 30 host bug: CAP-85 `ExternalRef` + `CustomAccount` in recording mode
 
@@ -13,7 +13,7 @@ host.0.storage.try_borrow_mut failed
 
 The failure happens in recording mode, which is the default `simulateTransaction` path that discovers auth entries. The contract code is not involved: the same call never reaches `__check_auth`. The host message sits in the diagnostic events (`fn_return approve error ... host.0.storage.try_borrow_mut failed`), not in the RPC `error` string, which reads only `HostError: Error(Context, InternalError)`.
 
-**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,396,290).** To isolate the cause we compared four recording-mode simulations on Testnet:
+**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,396,290).** To isolate the cause I compared four recording-mode simulations on Testnet:
 
 | Run | Contract executable | Who authorizes | Result |
 |---|---|---|---|
@@ -22,11 +22,11 @@ The failure happens in recording mode, which is the default `simulateTransaction
 | Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,811,557 CPU |
 | Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 955,829 CPU |
 
-The same WASM works as a custom account when it is a normal `Wasm` executable, and the `ExternalRef` vault runs fine in recording mode as long as it is not the address being authorized. The failure therefore needs both: an `ExternalRef` executable and that contract authorizing itself through `__check_auth`. Our reading is that the host holds a storage borrow while it resolves the `ExternalRef` executable of the account being recorded and then tries to borrow storage mutably again to record auth. `pnpm verify:judge` re-runs Control A live on every run.
+The same WASM works as a custom account when it is a normal `Wasm` executable, and the `ExternalRef` vault runs fine in recording mode as long as it is not the address being authorized. The failure therefore needs both: an `ExternalRef` executable and that contract authorizing itself through `__check_auth`. My reading is that the host holds a storage borrow while it resolves the `ExternalRef` executable of the account being recorded and then tries to borrow storage mutably again to record auth. `pnpm verify:live` re-runs Control A live on every run.
 
 **Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
 
-**Result.** Transaction `1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b` (Round 4) is `SUCCESS` on Testnet, metered at `4,032,919` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode still fails with `try_borrow_mut`. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
+**Result.** Transaction `1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b` is `SUCCESS` on Testnet, metered at `4,032,919` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode still fails with `try_borrow_mut`. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
 ## 2. Two-pass simulation is mandatory for ML-DSA auth
@@ -37,7 +37,7 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,959,145` CPU for `activate_fleet_lockdown` and `4,032,919` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
 
-## 3. Post-quantum keys are large, so we store commitments
+## 3. Post-quantum keys are large, so I store commitments
 
 Raw ML-DSA public keys are 1,312 B (ML-DSA-44), 1,952 B (ML-DSA-65) and 2,592 B (ML-DSA-87). Contract storage rent grows with entry size, so keeping a raw key per vault and per policy would be expensive.
 
@@ -53,16 +53,16 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Symptom.** Right after the first deployment, every instance and WASM entry had only its default TTL, about 115,600 to 117,600 ledgers (about 6.7 days), left.
 
-**Cause.** On protocol 30 Testnet, rent for WASM code costs about 0.022 to 0.042 XLM per ledger per WASM. Extending the treasury WASM of that time (25,857 bytes; 33,672 bytes in Round 4) to about 31 days was estimated at 17,730 XLM. A transaction fee is a `uint32` in stroops, so one transaction can pay at most about 429 XLM.
+**Cause.** On protocol 30 Testnet, rent for WASM code costs about 0.022 to 0.042 XLM per ledger per WASM. Extending the treasury WASM of that time (25,857 bytes; 33,672 bytes later) to about 31 days was estimated at 17,730 XLM. A transaction fee is a `uint32` in stroops, so one transaction can pay at most about 429 XLM.
 
 **Fix.** `scripts/extend-ttl.mjs` (`pnpm extend:ttl`) probes the full extension, and when the fee would exceed the cap it extends in fee-capped slices of about 388 XLM. It funds itself through Friendbot account merges into the `parsec-dev` sponsor. The first run took 157 `ExtendFootprintTTL` transactions and about 49,500 Testnet XLM for the 6 instances and 5 WASM codes.
 
-**Persistent data has its own TTL.** Extending instances and code does not extend persistent entries. The Vault Alpha buckets, its sub-account total, its agent policy, channel #1 and the fleet vault registry still had about 117,000 ledgers left. The script now also probes these keys, reports keys that were never written (in early rounds the Beta and Gamma vaults held no balances; since Round 4 they hold live 5 XLM deposits), and extends the 10 live data entries. That run took 10 transactions and about 312 XLM of rent. All 21 tracked entries now have about 539,500 ledgers (31.2 days) left. The script ends by topping the sponsor up to at least 5,000 XLM, so the hosted demo keeps a budget for settlements. Per-transaction replay markers (`ReconciledTx`) are not tracked: they are unbounded and only matter while a duplicate reconcile could still be submitted.
+**Persistent data has its own TTL.** Extending instances and code does not extend persistent entries. The Vault Alpha buckets, its sub-account total, its agent policy, channel #1 and the fleet vault registry still had about 117,000 ledgers left. The script now also probes these keys, reports keys that were never written (the Beta and Gamma vaults held no balances at first; they now hold live 5 XLM deposits), and extends the 10 live data entries. That run took 10 transactions and about 312 XLM of rent. All 21 tracked entries now have about 539,500 ledgers (31.2 days) left. The script ends by topping the sponsor up to at least 5,000 XLM, so the hosted demo keeps a budget for settlements. Per-transaction replay markers (`ReconciledTx`) are not tracked: they are unbounded and only matter while a duplicate reconcile could still be submitted.
 
-**Round 4 run.** After the Round-4 redeploy, `pnpm extend:ttl` extended all 46 tracked entries (6 instances, 5 WASM codes, 35 live data entries, now including the Beta and Gamma buckets and the separate CAP-71 agent entries) to at least 1,050,953 ledgers ahead (about 60 days) in 43 transactions for 42.19 XLM of rent. Only the two new WASM codes (treasury and channel) needed a large extension; the unchanged price guard, lockdown and fleet manager codes had been extended in earlier rounds.
+**Second run.** After the next redeploy, `pnpm extend:ttl` extended all 46 tracked entries (6 instances, 5 WASM codes, 35 live data entries, now including the Beta and Gamma buckets and the separate CAP-71 agent entries) to at least 1,050,953 ledgers ahead (about 60 days) in 43 transactions for 42.19 XLM of rent. Only the two new WASM codes (treasury and channel) needed a large extension; the unchanged price guard, lockdown and fleet manager codes had been extended earlier.
 
 ## 6. A public demo drains its own agent bucket
 
-**Symptom.** On the shared hosted demo, every visitor's live `agent_spend` takes from the same 10% `AgentHot` bucket of Vault Alpha. After enough visitors the next spend fails with `#15 InsufficientBucketBalance`, which looks like a bug to the next judge even though it is the firewall working.
+**Symptom.** On the shared hosted demo, every visitor's live `agent_spend` takes from the same 10% `AgentHot` bucket of Vault Alpha. After enough visitors the next spend fails with `#15 InsufficientBucketBalance`, which looks like a bug to the next visitor even though it is the firewall working.
 
 **Fix.** Before a live `POST /api/demo/agent-spend`, the API reads Vault Alpha's live `AgentHot`. If it is below 1 XLM (or the guard's only objection is `#15`) and the sponsor key is configured, it submits a normal sponsor `deposit_muxed` of 10 XLM to `W... #4021` first (+1 XLM `AgentHot`, +7 `ColdPq`, +2 reserve), re-simulates, and reports the refill as `topUp`. Any other block (caps, allowlist, cooldown `#11`, lockdown `#100`) is returned untouched and nothing is submitted. The UI explains `#11` as a cooldown and shows a page-wide banner during a lockdown, so another visitor's kill switch does not look like an outage.

@@ -27,7 +27,7 @@ const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
 
 /**
- * Minimum remaining TTL we accept without extending: about 60 days at 5 s per ledger. Testnet
+ * Minimum remaining TTL accepted without extending: about 60 days at 5 s per ledger. Testnet
  * `max_entry_ttl` (CONFIG_SETTING_STATE_ARCHIVAL) is 3,110,400 ledgers (about 180 days), so this
  * stays well inside the network limit.
  */

@@ -1,9 +1,9 @@
-// One-command judge verifier: checks the live Testnet deployment, the recorded proofs, the
+// One-command verifier: checks the live Testnet deployment, the recorded proofs, the
 // offline recovery bundle, the committed live guard heartbeat log, and the discovery, stats
 // and stats-view routes of a temporary API instance.
 // Read-only: nothing is submitted and 0 XLM is spent. Exits 0 only when every check passes.
 //
-// Usage: node scripts/verify-all.mjs   (or: pnpm verify:judge)
+// Usage: node scripts/verify-all.mjs   (or: pnpm verify:live)
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,7 +22,7 @@ const RECOVERY_CLI_TX = "2864eb11597a3dbd67c8375715cc65a8dfba95ca5ac4e6d6d315744
 /** Proof #13: CAP-71 delegated direct XLM SAC.transfer authorized by ParsecTreasury::__check_auth. */
 const DELEGATED_TRANSFER_TX = "f752fca7f664f40b197d86520f716708cad0f22f381c6955153218e48552f89b";
 const P30_CONTROLS = path.join(ROOT, "deployments/p30-bug-controls.json");
-/** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 1,050,000+ ledgers (about 60 days). */
+/** TTL floor (about 7 days); pnpm extend:ttl keeps entries near 1,050,000+ ledgers (about 60 days). */
 const MIN_TTL_LEDGERS = 120_960;
 const USDC_DEPEG_TOLERANCE = 0.02;
 const CDN_HOST_RE = /(unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|ajax\.googleapis\.com|fonts\.googleapis\.com|esm\.sh|skypack\.dev)/i;
@@ -419,7 +419,7 @@ async function main() {
 
   const nameWidth = Math.max(...results.map((r) => r.name.length));
   const line = "-".repeat(nameWidth + 70);
-  console.log(`\nParsec judge verifier (Stellar Testnet, read-only, 0 XLM spent)\n${line}`);
+  console.log(`\nParsec verifier (Stellar Testnet, read-only, 0 XLM spent)\n${line}`);
   for (const r of results) {
     console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name.padEnd(nameWidth)}  ${String(r.ms).padStart(5)} ms  ${r.detail}`);
   }

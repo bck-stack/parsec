@@ -35,7 +35,7 @@ pnpm demo
 ## Live Verification (Stellar Testnet)
 ```bash
 node scripts/smoke-test.mjs          # set PARSEC_API_PORT=8799 to keep 8787 free
-pnpm verify:judge                    # node scripts/verify-all.mjs, read-only, exit 0 only on 100% PASS
+pnpm verify:live                    # node scripts/verify-all.mjs, read-only, exit 0 only on 100% PASS
 pnpm demo:mcp                        # real MCP client over stdio against a temporary API
 pnpm heartbeat                       # node scripts/run-live-heartbeat.mjs --runs 15: read-only live guard runs -> deployments/live-runs.json (needs pnpm build)
 node scripts/check-hygiene.mjs       # secrets, local paths, TODOs, non-English letters, em/en dashes, zero-CDN recovery HTML

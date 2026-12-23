@@ -213,4 +213,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 169 Rust tests and `pnpm test` runs 461 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 259 `@parsec/api`, 27 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (23/23 checks) and `pnpm verify:live` (22/22 checks) run read-only against the Testnet deployment.
+`cargo test --workspace` runs 169 Rust tests and `pnpm test` runs 467 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 265 `@parsec/api`, 27 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (23/23 checks) and `pnpm verify:live` (22/22 checks) run read-only against the Testnet deployment.

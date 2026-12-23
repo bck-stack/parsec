@@ -79,3 +79,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** Both transactions were sent from the same fee account in the same ledger. The network keeps one pending transaction per account and answers the second with `TRY_AGAIN_LATER`. Relay writes already had a queue, the x402 facilitator submitted on its own.
 
 **Fix.** Both now go through one queue (`withFeePayer` in `apps/api/src/relay.ts`). In a Testnet run with an agent purchase, an agent payment and a stream settlement at the same time, all of them settled.
+
+## 8. Fallback models that failed only when needed
+
+**Symptom.** The live agent has three models in order. When the first one was unavailable after a tool call, the run ended without an answer although the other two were up.
+
+**Cause.** An assistant message that calls a tool carries `content: null`. The first model accepts it, the other two answer with a schema error. A test with a single question never reaches that turn, so every model looked healthy on its own.
+
+**Fix.** The gateway replaces `null` with an empty text before it calls a model, and reports which models failed on the way. The API logs that, and a closing sentence that is missing no longer hides the payments the contract already judged.

@@ -2,7 +2,10 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { describe, expect, it } from "vitest";
-import { ErrorReporter, clientErrors, reportFailedResponses } from "../src/monitoring.js";
+import { Keypair } from "@stellar/stellar-sdk";
+import { ErrorReporter, clientErrors, reportFailedResponses, reporterFromEnv } from "../src/monitoring.js";
+import { deriveServerKeypair } from "../src/server-keys.js";
+import worker from "../../../services/model/worker.mjs";
 
 const DSN = "https://publickey@o1.ingest.example.test/42";
 
@@ -10,7 +13,7 @@ function setup(env: NodeJS.ProcessEnv = {}) {
   const events: Array<{ url: string; event: any }> = [];
   let clock = 1_800_000_000_000;
   const reporter = new ErrorReporter({
-    dsn: DSN,
+    target: DSN,
     env,
     release: "abc",
     environment: "production",
@@ -33,6 +36,39 @@ describe("error reporting", () => {
     expect(event).toMatchObject({ level: "error", release: "abc", environment: "production", transaction: "GET /x" });
     expect(event.exception.values[0]).toMatchObject({ type: "Error", value: "boom" });
     expect(event.exception.values[0].stacktrace.frames.at(-1).filename).toContain("monitoring.test");
+  });
+
+  it("reaches Sentry through the signed gateway on the hosted server, and is off elsewhere", async () => {
+    const feePayerSecret = Keypair.random().secret();
+    const config = { modelGatewayUrl: "https://gateway.test/v1", feePayerSecret };
+    expect(reporterFromEnv({}, config)).toBeUndefined();
+    const reporter = reporterFromEnv({ RENDER: "true" }, config)!;
+    const env = {
+      CALLER_PK_HEX: Buffer.from(deriveServerKeypair(feePayerSecret, "model-caller").rawPublicKey()).toString("hex"),
+      LIMIT: { limit: async () => ({ success: true }) },
+      SENTRY_DSN: DSN,
+    };
+    const forwarded: string[] = [];
+    const statuses: number[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      if (String(url).startsWith("https://gateway.test/")) {
+        const res = await worker.fetch(new Request(url, init), env as never);
+        statuses.push(res.status);
+        return res;
+      }
+      forwarded.push(String(url), String(init.body));
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    try {
+      reporter.report({ level: "error", message: "boom" });
+      await reporter.flush();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(statuses).toEqual([202]);
+    expect(forwarded[0]).toBe("https://o1.ingest.example.test/api/42/envelope/?sentry_version=7&sentry_key=publickey");
+    expect(forwarded[1]).toContain('"formatted":"boom"');
   });
 
   it("masks secrets by value and by shape", () => {

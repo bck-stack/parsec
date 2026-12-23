@@ -4,6 +4,7 @@
  * It holds no secret. The API signs every request with an Ed25519 key derived from its own server
  * secret; this Worker only knows the public key (`CALLER_PK_HEX` in wrangler.jsonc), so nobody else
  * can spend the model quota. Requests and answers use the OpenAI chat completions shape.
+ * `POST /v1/errors` takes the API's signed error events and passes them on to Sentry (`SENTRY_DSN`).
  */
 const MAX_BODY_BYTES = 24_000;
 const MAX_TOKENS = 400;
@@ -42,21 +43,33 @@ export function normalize(out) {
 /** The OpenAI shape allows `content: null` next to `tool_calls`; the second and third model accept only text. */
 export const withTextContent = (messages) => messages.map((m) => ({ ...m, content: m?.content ?? "" }));
 
+async function forwardError(event, dsn) {
+  const u = new URL(dsn);
+  const res = await fetch(`${u.origin}/api/${u.pathname.slice(1)}/envelope/?sentry_version=7&sentry_key=${u.username}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-sentry-envelope" },
+    body: `${JSON.stringify({ event_id: event.event_id })}\n${JSON.stringify({ type: "event" })}\n${JSON.stringify(event)}\n`,
+  });
+  return json(res.ok ? 202 : 502, { status: res.status });
+}
+
 export default {
   async fetch(request, env) {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") return json(404, { error: "not found" });
+    const { pathname } = new URL(request.url);
+    if (request.method !== "POST" || !["/v1/chat/completions", "/v1/errors"].includes(pathname)) return json(404, { error: "not found" });
     const body = await request.arrayBuffer();
     if (body.byteLength > MAX_BODY_BYTES) return json(413, { error: "request too large" });
     if (!(await verifyCaller(request.headers.get("authorization"), body, env.CALLER_PK_HEX, Math.floor(Date.now() / 1000)))) {
       return json(401, { error: "unknown caller" });
     }
-    if (!(await env.LIMIT.limit({ key: "parsec" })).success) return json(429, { error: "busy" });
+    if (!(await env.LIMIT.limit({ key: pathname })).success) return json(429, { error: "busy" });
     let input;
     try {
       input = JSON.parse(new TextDecoder().decode(body));
     } catch {
       return json(400, { error: "invalid JSON" });
     }
+    if (pathname === "/v1/errors") return env.SENTRY_DSN ? forwardError(input, env.SENTRY_DSN) : json(404, { error: "error reporting is not configured" });
     if (!Array.isArray(input.messages) || input.messages.length === 0) return json(400, { error: "messages is required" });
     const params = {
       messages: withTextContent(input.messages),

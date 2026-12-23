@@ -1,7 +1,9 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import { signModelRequest } from "./server-keys.js";
 
 /**
- * Optional error reporting to Sentry (`SENTRY_DSN`), off when the variable is not set.
+ * Optional error reporting to Sentry: directly when `SENTRY_DSN` is set, otherwise from the hosted
+ * server through the signed gateway (services/model), and off everywhere else.
  *
  * Reported: crashes, every `console.warn` and `console.error` line, every API answer of 400 and
  * above, and the errors the browser sends to `POST /api/client-errors`. Request bodies, headers, IP
@@ -37,7 +39,7 @@ function stackFrames(stack: string): Array<Record<string, unknown>> {
 }
 
 export class ErrorReporter {
-  private readonly url: string;
+  private readonly send: (event: { event_id: string }) => Promise<globalThis.Response>;
   private readonly secrets: string[];
   private readonly seen = new Map<string, { at: number; repeats: number }>();
   private readonly pending = new Set<Promise<unknown>>();
@@ -45,7 +47,8 @@ export class ErrorReporter {
 
   constructor(
     private readonly opts: {
-      dsn: string;
+      /** Sentry DSN, or the signed gateway that holds it. */
+      target: string | { url: string; authorize: (body: string) => string };
       release?: string;
       environment?: string;
       env?: NodeJS.ProcessEnv;
@@ -53,8 +56,20 @@ export class ErrorReporter {
       now?: () => number;
     }
   ) {
-    const dsn = new URL(opts.dsn);
-    this.url = `${dsn.origin}/api/${dsn.pathname.slice(1)}/envelope/?sentry_version=7&sentry_key=${dsn.username}`;
+    const post = (url: string, headers: Record<string, string>, body: string) =>
+      (opts.fetchImpl ?? fetch)(url, { method: "POST", headers, body, signal: AbortSignal.timeout(5_000) });
+    if (typeof opts.target === "string") {
+      const dsn = new URL(opts.target);
+      const url = `${dsn.origin}/api/${dsn.pathname.slice(1)}/envelope/?sentry_version=7&sentry_key=${dsn.username}`;
+      this.send = (event) =>
+        post(url, { "content-type": "application/x-sentry-envelope" }, `${JSON.stringify({ event_id: event.event_id })}\n${JSON.stringify({ type: "event" })}\n${JSON.stringify(event)}\n`);
+    } else {
+      const { url, authorize } = opts.target;
+      this.send = (event) => {
+        const body = JSON.stringify(event);
+        return post(url, { "content-type": "application/json", authorization: authorize(body) }, body);
+      };
+    }
     this.secrets = Object.entries(opts.env ?? {})
       .filter(([name, value]) => SECRET_NAME.test(name) && (value?.length ?? 0) >= 12)
       .map(([, value]) => value!);
@@ -98,13 +113,7 @@ export class ErrorReporter {
         ? { exception: { values: [{ type: (r.error as Error).name, value: message, stacktrace: { frames: stackFrames(this.scrub(stack)) } }] } }
         : { message: { formatted: message } }),
     };
-    const body = `${JSON.stringify({ event_id: event.event_id })}\n${JSON.stringify({ type: "event" })}\n${JSON.stringify(event)}\n`;
-    const sending = (this.opts.fetchImpl ?? fetch)(this.url, {
-      method: "POST",
-      headers: { "content-type": "application/x-sentry-envelope" },
-      body,
-      signal: AbortSignal.timeout(5_000),
-    })
+    const sending = this.send(event)
       .then((res) => {
         if (!res.ok) process.stderr.write(`[monitoring] event refused: HTTP ${res.status}\n`);
       })
@@ -119,10 +128,15 @@ export class ErrorReporter {
   }
 }
 
-export function reporterFromEnv(env: NodeJS.ProcessEnv): ErrorReporter | undefined {
-  const dsn = env.SENTRY_DSN?.trim();
-  if (!dsn) return undefined;
-  return new ErrorReporter({ dsn, env, release: env.RENDER_GIT_COMMIT, environment: env.RENDER ? "production" : "development" });
+export function reporterFromEnv(env: NodeJS.ProcessEnv, config: { modelGatewayUrl?: string; feePayerSecret: string }): ErrorReporter | undefined {
+  const { modelGatewayUrl, feePayerSecret } = config;
+  const gateway =
+    env.RENDER && modelGatewayUrl && feePayerSecret
+      ? { url: new URL("/v1/errors", modelGatewayUrl).toString(), authorize: (body: string) => signModelRequest(feePayerSecret, body) }
+      : undefined;
+  const target = env.SENTRY_DSN?.trim() || gateway;
+  if (!target) return undefined;
+  return new ErrorReporter({ target, env, release: env.RENDER_GIT_COMMIT, environment: env.RENDER ? "production" : "development" });
 }
 
 const asText = (v: unknown) => (v instanceof Error ? v.message : typeof v === "string" ? v : JSON.stringify(v));

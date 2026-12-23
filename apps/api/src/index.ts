@@ -4,7 +4,7 @@ import { reportProcessErrors, reporterFromEnv } from "./monitoring.js";
 import { LiveStellarRelay } from "./relay.js";
 
 const config = loadApiConfig();
-const reporter = reporterFromEnv(process.env);
+const reporter = reporterFromEnv(process.env, config);
 if (reporter) reportProcessErrors(reporter);
 const relay = new LiveStellarRelay(config);
 // Warm the GET /api/state cache in the background so the first page load is served from memory.

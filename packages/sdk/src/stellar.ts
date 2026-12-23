@@ -1,4 +1,5 @@
 import {
+  Account,
   Address,
   Contract,
   Keypair,
@@ -503,14 +504,8 @@ export class ParsecRpcClient {
     args: xdr.ScVal[] = [],
     sourcePublicKey?: string
   ): Promise<xdr.ScVal> {
-    const sourceKey =
-      sourcePublicKey ?? Keypair.random().publicKey();
-    let account;
-    try {
-      account = await this.server.getAccount(sourceKey);
-    } catch {
-      account = new (await import("@stellar/stellar-sdk")).Account(sourceKey, "0");
-    }
+    // A simulation ignores the sequence number, so the source account is not looked up.
+    const account = new Account(sourcePublicKey ?? Keypair.random().publicKey(), "0");
 
     const contract = new Contract(contractId);
     const tx = new TransactionBuilder(account, {

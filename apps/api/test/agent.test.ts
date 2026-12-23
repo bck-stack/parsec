@@ -139,9 +139,14 @@ describe("createOpenRouterModel", () => {
     }) as unknown as typeof fetch;
     const model = createOpenRouterModel({ apiKey: "k", models: ["a", "b"], fetchImpl: ok });
     expect(await model.complete([], true)).toEqual({ model: "a", content: "", toolCalls: [{ id: "1", name: "pay", arguments: "{}" }] });
+    const offered = () => (bodies.at(-1)!.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+    await model.complete([{ role: "user", content: "Buy one API call from our supplier." }], true);
+    expect(offered()).toEqual(["pay"]);
+    await model.complete([{ role: "user", content: `Check ${STRANGER} before we pay it.` }], true);
+    expect(offered()).toEqual(["pay", "buy_payee_report"]);
     await model.complete([], false);
     expect(bodies[0]).toMatchObject({ model: "a", tool_choice: "auto" });
-    expect(bodies[1]).not.toHaveProperty("tools");
+    expect(bodies.at(-1)).not.toHaveProperty("tools");
     const failing = (async () => new Response("account detail", { status: 402 })) as unknown as typeof fetch;
     await expect(createOpenRouterModel({ apiKey: "k", fetchImpl: failing }).complete([], true)).rejects.toThrow("the model provider answered HTTP 402");
   });
@@ -185,6 +190,44 @@ describe("agent routes", () => {
     const first = await request(app).post("/api/agent/run").send({ message: "hi" });
     expect(first.body).toMatchObject({ reply: "Hello.", steps: [], buckets: { before: { agent_hot: "1" } } });
     for (let i = 0; i < 5; i++) expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(200);
-    expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(429);
+    const refused = await request(app).post("/api/agent/run").send({ message: "hi" });
+    expect(refused.status).toBe(429);
+    expect(refused.body).toMatchObject({ reason: "visitor", error: expect.stringContaining("6 messages in 10 minutes") });
+    expect(Number(refused.headers["retry-after"])).toBeGreaterThan(590);
+  });
+
+  it("answers visitors side by side, settles their payments one at a time, and tells the ninth how long to wait", async () => {
+    let paying = 0;
+    let mostAtOnce = 0;
+    let release!: () => void;
+    const open = new Promise<void>((r) => (release = r));
+    const pay = vi.fn(async () => {
+      mostAtOnce = Math.max(mostAtOnce, ++paying);
+      await open;
+      await new Promise((r) => setTimeout(r, 2));
+      paying -= 1;
+      return PAID;
+    });
+    let asked = 0;
+    const model: AgentModel = {
+      async complete(messages) {
+        asked += 1;
+        const paid = messages.at(-1)!.role === "tool";
+        return { model: "test/model", content: paid ? "Paid." : "", toolCalls: paid ? [] : [{ id: "c", name: "pay", arguments: '{"to":"supplier","amount_xlm":"0.05","reason":"x"}' }] };
+      },
+    };
+    const app = createApp({ config, relay, agentRuntime: { model, wallet: { pay } } });
+    app.set("trust proxy", true);
+    const from = (n: number) => request(app).post("/api/agent/run").set("x-forwarded-for", `203.0.113.${n}`).send({ message: "hi" });
+    const runs = Array.from({ length: 8 }, (_, i) => from(i + 1).then((r) => r));
+    await vi.waitFor(() => expect(asked).toBe(8));
+    const ninth = await from(9);
+    expect(ninth.status).toBe(429);
+    expect(ninth.body).toMatchObject({ reason: "queue", retryAfterSecs: 15 });
+    release();
+    for (const r of await Promise.all(runs)) expect(r.body).toMatchObject({ reply: "Paid.", steps: [{ outcome: { status: "paid" } }] });
+    expect(pay).toHaveBeenCalledTimes(8);
+    expect(mostAtOnce).toBe(1);
+    expect((await from(9)).status).toBe(200);
   });
 });

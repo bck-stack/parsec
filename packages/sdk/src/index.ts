@@ -2,6 +2,7 @@ export * as StellarSdk from "@stellar/stellar-sdk";
 export * from "./pq.js";
 export * from "./muxed.js";
 export * from "./voucher.js";
+export * from "./rpc-busy.js";
 export * from "./stellar.js";
 export * from "./policy.js";
 export * from "./policy-export.js";

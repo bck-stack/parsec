@@ -254,11 +254,13 @@ interface AgentRuntime {
   model: AgentModel;
   wallet: AgentWallet;
 }
-/** Limits of the shared live agent: per visitor, per day, and waiting behind the current run. */
+/** Limits of the shared live agent: per visitor, per day, and at the same time. */
 const AGENT_WINDOW_MS = 10 * 60_000;
 const AGENT_RUNS_PER_WINDOW = 6;
 const AGENT_RUNS_PER_DAY = 300;
-const AGENT_MAX_WAITING = 4;
+/** Payments settle one after another, about 8 seconds each: the last of 8 answers within a proxy's request timeout. */
+const AGENT_MAX_AT_ONCE = 8;
+const AGENT_RETRY_SECS = 15;
 
 export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
@@ -1456,8 +1458,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
   }
   const agentHits = new Map<string, number[]>();
   const agentGlobal: number[] = [];
-  let agentQueue: Promise<unknown> = Promise.resolve();
-  let agentWaiting = 0;
+  let agentAtOnce = 0;
+  let agentWalletQueue: Promise<unknown> = Promise.resolve();
+  /** One wallet call at a time: two payments signed in the same ledger would race for the same AgentHot balance. */
+  const withAgentWallet = <T>(job: () => Promise<T>): Promise<T> => {
+    const run = agentWalletQueue.then(job);
+    agentWalletQueue = run.catch(() => undefined);
+    return run;
+  };
 
   app.get("/api/agent", (_req, res) => {
     const { deployment } = opts.config;
@@ -1486,24 +1494,43 @@ export function createApp(opts: CreateAppOptions): express.Express {
     const ip = req.ip || "local";
     const recent = (agentHits.get(ip) ?? []).filter((t) => now - t < AGENT_WINDOW_MS);
     while (agentGlobal.length > 0 && now - agentGlobal[0]! > 86_400_000) agentGlobal.shift();
-    if (recent.length >= AGENT_RUNS_PER_WINDOW || agentGlobal.length >= AGENT_RUNS_PER_DAY || agentWaiting >= AGENT_MAX_WAITING) {
-      return res.status(429).json({ error: "The shared demo agent is busy. Please try again in a few minutes." });
+    const refuse = (reason: "visitor" | "day" | "queue", retryAfterSecs: number, error: string) =>
+      res.status(429).setHeader("retry-after", String(retryAfterSecs)).json({ error, reason, retryAfterSecs });
+    if (recent.length >= AGENT_RUNS_PER_WINDOW) {
+      const wait = Math.ceil((recent[0]! + AGENT_WINDOW_MS - now) / 1000);
+      return refuse("visitor", wait, `You sent ${AGENT_RUNS_PER_WINDOW} messages in 10 minutes, the limit for one visitor. The next one is free in ${Math.ceil(wait / 60)} min.`);
+    }
+    if (agentGlobal.length >= AGENT_RUNS_PER_DAY) {
+      return refuse("day", Math.ceil((agentGlobal[0]! + 86_400_000 - now) / 1000), "The shared demo agent has used its messages for today. The other demos on this page still run live.");
+    }
+    if (agentAtOnce >= AGENT_MAX_AT_ONCE) {
+      return refuse("queue", AGENT_RETRY_SECS, `Several visitors are using the agent right now. Please try again in ${AGENT_RETRY_SECS} seconds.`);
     }
     agentHits.set(ip, [...recent, now]);
     agentGlobal.push(now);
     const buckets = () =>
       contracts.x402VaultId && opts.relay.getVaultBuckets ? opts.relay.getVaultBuckets(contracts.x402VaultId).catch(() => null) : Promise.resolve(null);
-    agentWaiting += 1;
+    agentAtOnce += 1;
     const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
-    // One run at a time: two payments signed in the same ledger would race for the same AgentHot balance.
-    const job = agentQueue.then(async () => {
-      const before = await buckets();
-      const run = await runAgent({ message: parsed.data.message, supplier: merchantPublicKey, model: runtime.model, wallet: runtime.wallet, baseUrl });
-      return { ...run, buckets: { before, after: await buckets() } };
-    });
-    agentQueue = job.catch(() => undefined);
+    // The balances around this run's own wallet calls, read while no other run can pay.
+    let before: Awaited<ReturnType<typeof buckets>> | undefined;
+    let after: typeof before;
+    const pays = <T>(job: () => Promise<T>) =>
+      withAgentWallet(async () => {
+        before ??= await buckets();
+        const outcome = await job();
+        after = await buckets();
+        return outcome;
+      });
+    const { wallet } = runtime;
+    const queuedWallet: AgentWallet = {
+      pay: (to, amountStroops) => pays(() => wallet.pay(to, amountStroops)),
+      ...(wallet.buyReport ? { buyReport: (address: string, url: string) => pays(() => wallet.buyReport!(address, url)) } : {}),
+    };
     try {
-      const result = await job;
+      const run = await runAgent({ message: parsed.data.message, supplier: merchantPublicKey, model: runtime.model, wallet: queuedWallet, baseUrl });
+      after ??= await buckets();
+      const result = { ...run, buckets: { before: before ?? after, after } };
       for (const step of result.steps) {
         const o = step.outcome;
         if (o.status !== "paid" && o.status !== "blocked") continue;
@@ -1525,7 +1552,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       const reason = err instanceof Error ? err.message : "unknown error";
       return res.status(502).json({ error: `The agent run failed: ${reason}` });
     } finally {
-      agentWaiting -= 1;
+      agentAtOnce -= 1;
     }
   });
 

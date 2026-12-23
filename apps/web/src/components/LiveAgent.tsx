@@ -83,6 +83,8 @@ function ReportCard({ report }: { report: PayeeReport }) {
   );
 }
 
+const QUEUE_RETRIES = 4;
+
 /**
  * First thing on the page: a real language model holds a wallet key, the visitor writes its
  * instructions, and the vault contract answers. Hidden while the API has no model configured.
@@ -92,6 +94,7 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
   const [info, setInfo] = useState<AgentInfo | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [inLine, setInLine] = useState(false);
   const [run, setRun] = useState<AgentRun | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -114,17 +117,27 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
     setError(null);
     setRun(null);
     try {
-      const res = await fetch("/api/agent/run", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ message: text }),
-      });
-      const body = (await res.json()) as AgentRun & { error?: string };
+      const ask = async () => {
+        const res = await fetch("/api/agent/run", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ message: text }),
+        });
+        return { res, body: (await res.json()) as AgentRun & { error?: string; reason?: string; retryAfterSecs?: number } };
+      };
+      let { res, body } = await ask();
+      // Too many visitors at once: keep the place and ask again, for about a minute.
+      for (let i = 0; i < QUEUE_RETRIES && body.reason === "queue"; i++) {
+        setInLine(true);
+        await new Promise((r) => setTimeout(r, (body.retryAfterSecs ?? 15) * 1000));
+        ({ res, body } = await ask());
+      }
       if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
       setRun(body);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The agent did not answer");
     } finally {
+      setInLine(false);
       setBusy(false);
     }
   };
@@ -193,7 +206,13 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
         </button>
       </form>
       <div aria-live="polite">
-        {busy && <p className="text-xs text-slate-400">The model is reading the message. A payment takes about 10 seconds to settle.</p>}
+        {busy && (
+          <p className="text-xs text-slate-400" data-testid="agent-waiting">
+            {inLine
+              ? "Several visitors are using the agent right now. Your message is sent as soon as there is room."
+              : "The model is reading the message. A payment takes about 10 seconds to settle, longer when other visitors pay at the same moment."}
+          </p>
+        )}
         {error && <p className="text-xs text-[#EF4444]">{error}</p>}
         {run && (
           <div className="space-y-2 rounded-lg border border-slate-800 bg-[#090C12] p-3 text-sm" data-testid="agent-result">

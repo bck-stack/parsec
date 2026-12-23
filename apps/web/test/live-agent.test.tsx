@@ -72,4 +72,21 @@ describe("LiveAgent", () => {
     fireEvent.click(await screen.findByText("Overpay 20 XLM"));
     expect(await screen.findByText("The shared demo agent is busy.")).toBeTruthy();
   });
+
+  it("waits for room and sends the message again when many visitors use the agent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const answers = [
+      new Response(JSON.stringify({ error: "Several visitors are using the agent right now.", reason: "queue", retryAfterSecs: 15 }), { status: 429 }),
+      new Response(JSON.stringify({ ...runWith({ status: "paid", txHash: "ab".repeat(32), explorerUrl: "https://stellar.expert/x" }), reply: "Done." })),
+    ];
+    const fetchMock = vi.fn(async (url: string) => (url === "/api/agent" ? new Response(JSON.stringify(info)) : answers.shift()!));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LiveAgent mode="plain" />);
+    fireEvent.click(await screen.findByText("Buy one API call"));
+    await vi.waitFor(() => expect(screen.getByTestId("agent-waiting").textContent).toContain("as soon as there is room"));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await screen.findByTestId("agent-result")).textContent).toContain("Done.");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
 });

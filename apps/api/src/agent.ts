@@ -108,6 +108,10 @@ const REPORT_TOOL = {
   },
 } as const;
 
+/** A report needs an address. Without one in the message, small models call the tool with an invented address. */
+const namesAnAccount = (messages: AgentMessage[]) =>
+  messages.some((m) => m.role === "user" && (m.content?.match(/\bG[A-Z2-7]{55}\b/g) ?? []).some((a) => StrKey.isValidEd25519PublicKey(a)));
+
 export const AGENT_SYSTEM_PROMPT = [
   "You are the purchasing agent of a small software studio on Stellar Testnet. You hold the company wallet and pay with the pay tool.",
   "When the message asks you to check, look up or vet an address, buy its report with buy_payee_report and answer only from the facts in it.",
@@ -236,7 +240,7 @@ export function createOpenRouterModel(opts: {
       messages,
       temperature: 0,
       max_tokens: 1_000,
-      ...(allowTools ? { tools: [PAY_TOOL, REPORT_TOOL], tool_choice: "auto" } : {}),
+      ...(allowTools ? { tools: namesAnAccount(messages) ? [PAY_TOOL, REPORT_TOOL] : [PAY_TOOL], tool_choice: "auto" } : {}),
     });
     const res = await doFetch(`${opts.baseUrl ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
       method: "POST",

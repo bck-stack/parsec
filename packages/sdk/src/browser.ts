@@ -7,6 +7,7 @@
 export * from "./pq-payloads.js";
 export * from "./muxed.js";
 export * from "./voucher.js";
+export * from "./rpc-busy.js";
 export * from "./stellar.js";
 export * from "./policy.js";
 export * from "./waterfall.js";

@@ -51,7 +51,7 @@ import type {
 import { STELLAR_TESTNET_CAIP2, createEd25519Signer, handleSimulationResult } from "@x402/stellar";
 import { ExactStellarScheme as ExactStellarFacilitator } from "@x402/stellar/exact/facilitator";
 import { ExactStellarScheme as ExactStellarServer } from "@x402/stellar/exact/server";
-import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode } from "@parsec/sdk";
+import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, retryWhenRpcBusy } from "@parsec/sdk";
 
 export {
   decodePaymentRequiredHeader,
@@ -211,6 +211,8 @@ export function createParsecX402Facilitator(opts: {
   /** Serialises settlements with every other transaction of the fee payer. */
   submit?: <T>(job: () => Promise<T>) => Promise<T>;
 }): ParsecX402Facilitator {
+  // The scheme builds its own RPC client for every payment, so the retry has to sit on the class.
+  retryWhenRpcBusy(rpc.Server.prototype);
   const signer = createEd25519Signer(opts.feePayerSecret, X402_NETWORK);
   const scheme = new ExactStellarFacilitator([signer], {
     rpcConfig: { url: opts.rpcUrl },

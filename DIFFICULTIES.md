@@ -87,3 +87,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** An assistant message that calls a tool carries `content: null`. The first model accepts it, the other two answer with a schema error. A test with a single question never reaches that turn, so every model looked healthy on its own.
 
 **Fix.** The gateway replaces `null` with an empty text before it calls a model, and reports which models failed on the way. The API logs that, and a closing sentence that is missing no longer hides the payments the contract already judged.
+
+## 9. Ten visitors at once
+
+**Symptom.** Ten messages sent to the live agent at the same moment: four were answered, six got "busy". Of the answered ones, some purchases ended as "failed" without the vault being asked.
+
+**Cause.** A whole run, language model included, waited behind the previous one, although only the payments share a balance. The failed purchases came from the model: asked to buy one API call, it sometimes called the report tool with an invented address (4 of 15 runs).
+
+**Fix.** Only wallet calls wait for each other now, so eight runs fit where four did, and the page sends a ninth message again by itself. The report tool is offered only when the message contains an account address: 15 of 15 runs then chose the right tool. In the repeated load test all eight visitors got the contract's answer, the last one after 34 seconds.

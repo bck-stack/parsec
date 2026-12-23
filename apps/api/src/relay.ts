@@ -17,8 +17,11 @@ import {
   type ChannelCursor,
   type ParsecErrorDomain,
   authorizeEntry,
+  buildAgentPolicyScVal,
+  buildPqKeyCommitmentScValStruct,
   buildPqSignatureScVal,
   bytesToHex,
+  computeDeployedContractId,
   decodeContractError,
   encodeSubAccountAddress,
   extractCpuInstructions,
@@ -391,8 +394,50 @@ export interface ParsecRelay {
   observeGuard?(source: LiveGuardObservation["source"]): Promise<LiveGuardObservation>;
   /** Live protocol version, ledger and Reflector XLM + USDC quotes for /api/stats. */
   getLiveTelemetry?(): Promise<LiveTelemetry>;
-  /** Live-until ledgers of the 6 instances, 5 WASM codes and the live persistent data entries. */
+  /** Live-until ledgers of every contract instance, WASM code and live persistent data entry. */
   getTtlStatus?(): Promise<TtlStatus>;
+  /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */
+  getVaultBuckets?(vaultId: string): Promise<BucketSnapshot | null>;
+  /** Deploys a self-service normal-Wasm vault whose guardian signatures the visitor supplied. */
+  deployCustomVault?(params: CustomVaultDeployParams): Promise<CustomVaultDeployResult>;
+  /** Read-only view of a vault: guardian, nonce, policy, buckets and a simulated over-cap spend. */
+  inspectCustomVault?(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection>;
+}
+
+export interface CustomVaultDeployParams {
+  saltHex: string;
+  guardianPkHashHex: string;
+  guardianPublicKeyHex: string;
+  policy: {
+    agent: string;
+    dailyUsdCapE7: bigint;
+    perTxUsdCapE7: bigint;
+    allowlist: string[];
+    expiresAt: bigint;
+  };
+  setAgentSigHex: string;
+  registerTokenSigHex: string;
+  expectedContractId: string;
+}
+
+export interface CustomVaultDeployResult {
+  contractId: string;
+  explorerUrl: string;
+  executable: "contractExecutableWasm";
+  wasmHash: string;
+  txs: Array<{ label: string; txHash: string; explorerUrl: string }>;
+}
+
+export interface CustomVaultInspection {
+  contractId: string;
+  guardianPkHashHex: string | null;
+  paramSet: number | null;
+  pqNonce: string | null;
+  isLockdownImage: boolean | null;
+  tokenSymbolXlm: string | null;
+  policy: { perTxUsd: number; dailyUsd: number; allowlist: string[]; expiresAt: string; revoked: boolean } | null;
+  buckets: BucketSnapshot | null;
+  overCapSimulation: { amountXlm: number; allowed: boolean; errorCode: string; errorName: string } | null;
 }
 
 export interface LiveTelemetry {
@@ -573,14 +618,32 @@ export class LiveStellarRelay implements ParsecRelay {
     args: xdr.ScVal[],
     label: string
   ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
+    return this.submitOperationUnqueued(new Contract(contractId).call(method, ...args), method, label);
+  }
+
+  /** Queued sponsor-signed submission of any single Soroban operation. */
+  private submitOperation(
+    op: xdr.Operation,
+    what: string,
+    label: string
+  ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
+    const run = this.submitQueue.then(() => this.submitOperationUnqueued(op, what, label));
+    this.submitQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async submitOperationUnqueued(
+    op: xdr.Operation,
+    method: string,
+    label: string
+  ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
     const sponsor = await this.getSponsorKeypair();
     const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
-    const contract = new Contract(contractId);
     const tx = new TransactionBuilder(account, {
       fee: "100000",
       networkPassphrase: this.cfg.networkPassphrase,
     })
-      .addOperation(contract.call(method, ...args))
+      .addOperation(op)
       .setTimeout(60)
       .build();
 
@@ -682,9 +745,9 @@ export class LiveStellarRelay implements ParsecRelay {
       contracts.fleetManagerId
         ? this.rpcClient.getFleetStatus().catch(() => null)
         : Promise.resolve(null),
-      contracts.fleetManagerId
-        ? this.rpcClient.listFleetVaults().catch(() => contracts.treasuryVaults)
-        : Promise.resolve(contracts.treasuryVaults),
+      // Per-vault detail only for the funded showcase vaults (Alpha, Beta, Gamma); the rest of the
+      // fleet is summarized by `fleet_size` so a 25-vault fleet costs the same RPC reads as 3.
+      Promise.resolve(contracts.treasuryVaults),
       contracts.channelId
         ? this.rpcClient.getChannel(this.cfg.deployment.activeChannelId || "1").catch(() => null)
         : Promise.resolve(null),
@@ -725,6 +788,10 @@ export class LiveStellarRelay implements ParsecRelay {
       sampleMuxedAddress: this.cfg.deployment.sampleMuxedAddress,
       deployedAt: this.cfg.deployment.deployedAt ?? null,
       sponsorPublicKey: this.cfg.deployment.sponsorPublicKey ?? null,
+      merchantPublicKey: this.cfg.deployment.merchantPublicKey ?? null,
+      fleetSize: this.cfg.deployment.fleetSize ?? null,
+      fleetLockdownCpu: this.cfg.deployment.fleetLockdownCpu ?? null,
+      oracleQuorum: this.cfg.deployment.oracleQuorum ?? null,
       mldsaLockdownCpuInstructions: this.cfg.deployment.mldsaLockdownCpuInstructions ?? 0,
       ed25519BaselineCpu: ED25519_BASELINE_CPU,
       proofs: this.cfg.deployment.proofs ?? {},
@@ -1703,6 +1770,166 @@ export class LiveStellarRelay implements ParsecRelay {
         pqNonce: String((fleet as { pq_nonce?: bigint | number }).pq_nonce ?? 0),
       },
       guardian,
+    };
+  }
+
+  public async getVaultBuckets(vaultId: string): Promise<BucketSnapshot | null> {
+    const { xlmSacId } = this.cfg.deployment.contracts;
+    if (!xlmSacId) return null;
+    const bal = await this.rpcClient.getBucketBalances(vaultId, xlmSacId).catch(() => null);
+    return bal ? toBucketSnapshot(bal) : null;
+  }
+
+  /**
+   * Self-service vault: `createCustomContract` with the parsec-treasury WASM (normal Wasm
+   * executable, not a fleet ExternalRef), the visitor's ML-DSA-65 guardian commitment, the live
+   * dual-oracle price guard, 70/20/10 split and a 1-day TaxReserve lock; then the visitor-signed
+   * `pq_set_agent_policy` (nonce 0) and `pq_register_token(XLM)` (nonce 1). The sponsor only pays
+   * fees: it never holds the visitor's key and every governance action is guardian-signed.
+   */
+  public async deployCustomVault(p: CustomVaultDeployParams): Promise<CustomVaultDeployResult> {
+    const { priceGuardId, xlmSacId } = this.cfg.deployment.contracts;
+    const wasmHash = this.cfg.deployment.wasmHashes.treasury;
+    if (!priceGuardId || !xlmSacId || !/^[0-9a-f]{64}$/.test(wasmHash)) {
+      throw new Error("Deployment is missing the price guard, XLM SAC or treasury WASM hash");
+    }
+    const sponsor = await this.getSponsorKeypair();
+    const salt = hexToBytes(p.saltHex);
+    const contractId = computeDeployedContractId({
+      deployer: sponsor.publicKey(),
+      salt,
+      networkPassphrase: this.cfg.networkPassphrase,
+    });
+    if (contractId !== p.expectedContractId) {
+      throw new Error(`Signed contract ID ${p.expectedContractId} does not match the deployer-derived ${contractId}`);
+    }
+    const splitScVal = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("cold_bps"), val: xdr.ScVal.scvU32(DEFAULT_SPLIT.coldBps) }),
+      new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("hot_bps"), val: xdr.ScVal.scvU32(DEFAULT_SPLIT.hotBps) }),
+      new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("reserve_bps"), val: xdr.ScVal.scvU32(DEFAULT_SPLIT.reserveBps) }),
+    ]);
+    const taxUnlock = BigInt(Math.floor(Date.now() / 1000) + 86_400);
+    const create = Operation.createCustomContract({
+      address: Address.fromString(sponsor.publicKey()),
+      wasmHash: Buffer.from(wasmHash, "hex"),
+      salt: Buffer.from(salt),
+      constructorArgs: [
+        buildPqKeyCommitmentScValStruct("ml-dsa-65", hexToBytes(p.guardianPkHashHex)),
+        Address.fromString(priceGuardId).toScVal(),
+        splitScVal,
+        nativeToScVal(taxUnlock, { type: "u64" }),
+        xdr.ScVal.scvVoid(),
+      ],
+    });
+    const txs: CustomVaultDeployResult["txs"] = [];
+    const deployed = await this.submitOperation(create, "createCustomContract", `Self-service vault ${contractId}`);
+    txs.push({ label: "createCustomContract (parsec-treasury, normal Wasm)", txHash: deployed.txHash, explorerUrl: explorerTxUrl(deployed.txHash) });
+    const pk = hexToBytes(p.guardianPublicKeyHex);
+    const policyScVal = buildAgentPolicyScVal({
+      agent: p.policy.agent,
+      dailyUsdCapE7: p.policy.dailyUsdCapE7,
+      perTxUsdCapE7: p.policy.perTxUsdCapE7,
+      minIntervalSecs: 0n,
+      allowlist: p.policy.allowlist,
+      expiresAt: p.policy.expiresAt,
+      revoked: false,
+    });
+    const setAgent = await this.submitContractTx(
+      contractId,
+      "pq_set_agent_policy",
+      [policyScVal, nativeToScVal(0n, { type: "u64" }), buildPqSignatureScVal(pk, hexToBytes(p.setAgentSigHex))],
+      "Self-service pq_set_agent_policy (visitor ML-DSA-65)"
+    );
+    txs.push({ label: "pq_set_agent_policy (nonce 0, visitor ML-DSA-65)", txHash: setAgent.txHash, explorerUrl: explorerTxUrl(setAgent.txHash) });
+    const reg = await this.submitContractTx(
+      contractId,
+      "pq_register_token",
+      [
+        Address.fromString(xlmSacId).toScVal(),
+        nativeToScVal("XLM", { type: "symbol" }),
+        nativeToScVal(1n, { type: "u64" }),
+        buildPqSignatureScVal(pk, hexToBytes(p.registerTokenSigHex)),
+      ],
+      "Self-service pq_register_token XLM (visitor ML-DSA-65)"
+    );
+    txs.push({ label: "pq_register_token (XLM SAC -> \"XLM\", nonce 1)", txHash: reg.txHash, explorerUrl: explorerTxUrl(reg.txHash) });
+    return {
+      contractId,
+      explorerUrl: `https://stellar.expert/explorer/testnet/contract/${contractId}`,
+      executable: "contractExecutableWasm",
+      wasmHash,
+      txs,
+    };
+  }
+
+  public async inspectCustomVault(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection> {
+    const { contractId, agent, recipient } = params;
+    const { xlmSacId } = this.cfg.deployment.contracts;
+    const [guardian, nonce, lockdown, symbol, policy, buckets] = await Promise.all([
+      this.rpcClient.readContractView<{ param_set: number; pk_hash: Uint8Array | Buffer }>(contractId, "get_guardian").catch(() => null),
+      this.rpcClient.readContractView<bigint>(contractId, "get_nonce").catch(() => null),
+      this.rpcClient.readContractView<boolean>(contractId, "is_lockdown_image").catch(() => null),
+      xlmSacId
+        ? this.rpcClient.readContractView<string | null>(contractId, "get_token_symbol", [Address.fromString(xlmSacId).toScVal()]).catch(() => null)
+        : Promise.resolve(null),
+      this.rpcClient
+        .readContractView<{
+          per_tx_usd_cap_e7: bigint;
+          daily_usd_cap_e7: bigint;
+          allowlist: string[];
+          expires_at: bigint;
+          revoked: boolean;
+        } | null>(contractId, "get_agent_policy", [Address.fromString(agent).toScVal()])
+        .catch(() => null),
+      this.getVaultBuckets(contractId),
+    ]);
+    let overCapSimulation: CustomVaultInspection["overCapSimulation"] = null;
+    if (policy && xlmSacId) {
+      // Read-only: 20 XLM to an allowlisted recipient, simulated with the policy's agent as source.
+      const source = new Account(this.agentPublicKey(), "0");
+      const tx = new TransactionBuilder(source, { fee: "100000", networkPassphrase: this.cfg.networkPassphrase })
+        .addOperation(
+          new Contract(contractId).call(
+            "agent_spend",
+            Address.fromString(agent).toScVal(),
+            Address.fromString(xlmSacId).toScVal(),
+            Address.fromString(recipient).toScVal(),
+            nativeToScVal(200_000_000n, { type: "i128" }),
+            nativeToScVal("XLM", { type: "symbol" })
+          )
+        )
+        .setTimeout(30)
+        .build();
+      const sim = await this.rpcClient.server.simulateTransaction(tx).catch(() => null);
+      if (sim) {
+        const err = rpc.Api.isSimulationError(sim) ? String(sim.error) : null;
+        const code = err ? parseContractErrorCode(err) : undefined;
+        overCapSimulation = {
+          amountXlm: 20,
+          allowed: err === null,
+          errorCode: err === null ? "NONE" : code === undefined ? "SorobanHostError" : `ContractError #${code}`,
+          errorName: err === null ? "NONE" : code === undefined ? "SorobanHostError" : decodeContractError(code, "TreasuryError").qualifiedName,
+        };
+      }
+    }
+    return {
+      contractId,
+      guardianPkHashHex: guardian ? bytesToHex(new Uint8Array(guardian.pk_hash)) : null,
+      paramSet: guardian ? Number(guardian.param_set) : null,
+      pqNonce: nonce === null ? null : String(nonce),
+      isLockdownImage: lockdown,
+      tokenSymbolXlm: symbol ?? null,
+      policy: policy
+        ? {
+            perTxUsd: Number(policy.per_tx_usd_cap_e7) / 1e7,
+            dailyUsd: Number(policy.daily_usd_cap_e7) / 1e7,
+            allowlist: policy.allowlist.map(String),
+            expiresAt: String(policy.expires_at),
+            revoked: Boolean(policy.revoked),
+          }
+        : null,
+      buckets,
+      overCapSimulation,
     };
   }
 

@@ -25,11 +25,31 @@ export interface DeploymentInfo {
    * (`PARSEC_AGENT_SECRET`) stays in the local `.env`; the hosted API never needs it.
    */
   agentPublicKey?: string;
+  /**
+   * Independent Testnet merchant (public key only): the payee of the live agent spends and of the
+   * x402 `agent-service`. Distinct from the sponsor and the agent; its secret stays in `.env`.
+   */
+  merchantPublicKey?: string;
+  /** Number of CAP-85 vaults registered under `parsec-fleet-manager` (25 on the live deployment). */
+  fleetSize?: number;
+  /** Live `activate_fleet_lockdown` CPU at 3 vaults (simulated) and at the full fleet (submitted). */
+  fleetLockdownCpu?: { vaults3: number; vaults25: number };
+  /** Live price guard quorum: `min_quorum` and the oracle networks behind it. */
+  oracleQuorum?: { minQuorum: number; sources: string[] };
   contracts: {
     priceGuardId: string;
     fleetManagerId: string;
     channelId: string;
+    /** The funded showcase vaults: Vault Alpha, Beta and Gamma (the first 3 fleet vaults). */
     treasuryVaults: string[];
+    /** Every CAP-85 ExternalRef vault under the fleet manager, in deployment order. */
+    fleetVaults?: string[];
+    /** Normal-Wasm Parsec vault used for the live x402 payments (Proof #14) and as P30 Control A. */
+    x402VaultId?: string;
+    /** `parsec-redstone-adapter` (SEP-40 view over the RedStone multi-feed adapter). */
+    redstoneAdapterId?: string;
+    /** Live RedStone multi-feed adapter the parsec adapter reads. */
+    redstoneMultiFeedId?: string;
     xlmSacId: string;
     usdcSacId: string;
     reflectorOracleId: string;
@@ -40,6 +60,7 @@ export interface DeploymentInfo {
     lockdown: string;
     channel: string;
     fleetManager: string;
+    redstoneAdapter?: string;
   };
   sampleMuxedAddress: string;
   activeChannelId: string;

@@ -3,7 +3,7 @@ import type { DeploymentInfo } from "./config.js";
 
 /**
  * Ledger keys that keep the live deployment usable. Mirrors `scripts/lib/ttl-targets.mjs`
- * (used by `pnpm extend:ttl` and `pnpm verify:judge`); a unit test checks both produce
+ * (used by `pnpm extend:ttl` and `pnpm verify:live`); a unit test checks both produce
  * byte-identical keys.
  */
 export interface TtlTarget {
@@ -13,7 +13,7 @@ export interface TtlTarget {
   required: boolean;
 }
 
-/** Judge-facing TTL floor (about 7 days), the same as `scripts/verify-all.mjs`. */
+/** TTL floor (about 7 days), the same as `scripts/verify-all.mjs`. */
 export const TTL_FLOOR_LEDGERS = 120_960;
 
 function dataKey(name: string, ...args: xdr.ScVal[]): xdr.ScVal {

@@ -1,14 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   bytesToHex,
   ed25519PublicKeyFromSeed,
   formatVoucherAuthorization,
+  generateEphemeralEd25519Seed,
   generatePqKeypair,
   hexToBytes,
+  prepareVoucherMessage,
   signVoucherBatch,
   verifyPqAction,
+  verifyVoucher,
   buildPqActionMessage,
 } from "@parsec/sdk";
 import { hash as sha256 } from "@stellar/stellar-sdk";
@@ -18,7 +20,9 @@ import type { ParsecRelay } from "../src/relay.js";
 
 const CHANNEL = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const PASSPHRASE = "Test SDF Network ; September 2015";
-const DEMO_PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
+// Test-only channel signer seed (stands in for a private PARSEC_MPP_ED25519_SEED_HEX).
+const TEST_CHANNEL_SEED_HEX = "7e".repeat(32);
+const DEMO_PK_HEX = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(TEST_CHANNEL_SEED_HEX)));
 // Test-only server fleet guardian seed (stands in for a private PARSEC_FLEET_GUARDIAN_SEED_HEX).
 const SERVER_GUARDIAN_SEED_HEX = "5a".repeat(32);
 const SERVER_GUARDIAN = generatePqKeypair("ml-dsa-65", hexToBytes(SERVER_GUARDIAN_SEED_HEX));
@@ -95,7 +99,7 @@ function batch(count: number, startSeq = 10, startStroops = "100000") {
     startSeq,
     startStroops,
     count,
-    ed25519Seed32: hexToBytes(DEMO_MPP_ED25519_SEED_HEX),
+    ed25519Seed32: hexToBytes(TEST_CHANNEL_SEED_HEX),
   });
 }
 
@@ -123,9 +127,104 @@ describe("client-signed MPP stream (POST /api/mpp/stream)", () => {
       startStroops: "100000",
       rateStroopsPerToken: "10000",
       commitmentPkHex: DEMO_PK_HEX,
-      demoSignerMatchesChannel: true,
+      sessionRegistrationPath: "/api/mpp/session",
+      serverCountersign: false,
       xlmPriceUsd: 0.5,
     });
+    expect(JSON.stringify(res.body)).not.toMatch(/demoSigner/);
+  });
+
+  it("registers an ephemeral session key and verifies session-signed vouchers against it", async () => {
+    const app = createApp({ config: CONFIG, relay: relay(), streamIntervalMs: 1 });
+    const seed = generateEphemeralEd25519Seed();
+    const reg = await request(app)
+      .post("/api/mpp/session")
+      .send({ sessionPkHex: bytesToHex(ed25519PublicKeyFromSeed(seed)) });
+    expect(reg.status).toBe(201);
+    expect(reg.body.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    const vouchers = signVoucherBatch({
+      networkPassphrase: PASSPHRASE,
+      contractId: CHANNEL,
+      channelId: "1",
+      rateStroopsPerToken: 10_000n,
+      startSeq: 10,
+      startStroops: "100000",
+      count: 3,
+      ed25519Seed32: seed,
+    });
+    const res = await request(app)
+      .post("/api/mpp/stream")
+      .send({ channelId: "1", startSeq: 10, startStroops: "100000", sessionId: reg.body.sessionId, vouchers });
+    const events = sse(res.text);
+    expect(events.filter((e) => e.event === "message")).toHaveLength(3);
+    expect(events.some((e) => e.event === "rejected")).toBe(false);
+
+    // Channel-key vouchers do not verify against someone else's session key.
+    const other = await request(app)
+      .post("/api/mpp/session")
+      .send({ sessionPkHex: bytesToHex(ed25519PublicKeyFromSeed(generateEphemeralEd25519Seed())) });
+    const wrong = await request(app)
+      .post("/api/mpp/stream")
+      .send({ channelId: "1", startSeq: 13, startStroops: "130000", sessionId: other.body.sessionId, vouchers: batch(1, 13, "130000") });
+    expect(sse(wrong.text).find((e) => e.event === "rejected")!.data).toMatchObject({ reason: "signature" });
+
+    const bad = await request(app).post("/api/mpp/session").send({ sessionPkHex: "zz" });
+    expect(bad.status).toBe(400);
+    const unknown = await request(app)
+      .post("/api/mpp/stream")
+      .send({ channelId: "1", startSeq: 14, startStroops: "140000", sessionId: "00000000-0000-4000-8000-000000000000", vouchers: batch(1, 14, "140000") });
+    expect(unknown.status).toBe(404);
+  });
+
+  it("settles a session voucher only as the last verified one, countersigned by the channel key", async () => {
+    const settleVoucher = vi.fn(async (p: { signatureHex: string }) => ({ txHash: "ab".repeat(32), subAccountW: "M", deltaStroops: "20000", settledStroops: "120000", sig: p.signatureHex }));
+    const config = { ...CONFIG, mppEd25519SeedHex: TEST_CHANNEL_SEED_HEX };
+    const app = createApp({ config, relay: relay({ settleVoucher } as unknown as Partial<ParsecRelay>), streamIntervalMs: 1 });
+    const seed = generateEphemeralEd25519Seed();
+    const reg = await request(app).post("/api/mpp/session").send({ sessionPkHex: bytesToHex(ed25519PublicKeyFromSeed(seed)) });
+    expect(reg.body.serverCountersign).toBe(true);
+    const vouchers = signVoucherBatch({
+      networkPassphrase: PASSPHRASE,
+      contractId: CHANNEL,
+      channelId: "1",
+      rateStroopsPerToken: 10_000n,
+      startSeq: 10,
+      startStroops: "100000",
+      count: 2,
+      ed25519Seed32: seed,
+    });
+    await request(app)
+      .post("/api/mpp/stream")
+      .send({ channelId: "1", startSeq: 10, startStroops: "100000", sessionId: reg.body.sessionId, vouchers })
+      .expect(200);
+    const first = vouchers[0]!;
+    const notLast = await request(app)
+      .post("/api/mpp/settle")
+      .send({ channelId: "1", cumulativeStroops: first.cumulativeStroops, seq: first.seq, signatureHex: first.signatureHex, sessionId: reg.body.sessionId });
+    expect(notLast.status).toBe(409);
+    const last = vouchers[1]!;
+    const ok = await request(app)
+      .post("/api/mpp/settle")
+      .send({ channelId: "1", cumulativeStroops: last.cumulativeStroops, seq: last.seq, signatureHex: last.signatureHex, sessionId: reg.body.sessionId });
+    expect(ok.status).toBe(200);
+    expect(ok.body.countersignedBy).toMatch(/server channel key/);
+    const submitted = vi.mocked(settleVoucher).mock.calls[0]![0] as { signatureHex: string };
+    expect(submitted.signatureHex).not.toBe(last.signatureHex);
+    const msg = prepareVoucherMessage({ networkPassphrase: PASSPHRASE, contractId: CHANNEL, channelId: 1n, cumulativeAmount: 120000n, seq: 12 });
+    expect(verifyVoucher(hexToBytes(DEMO_PK_HEX), msg, hexToBytes(submitted.signatureHex))).toBe(true);
+
+    // Without the server channel key a session voucher cannot be settled.
+    const noKey = createApp({ config: CONFIG, relay: relay(), streamIntervalMs: 1 });
+    const reg2 = await request(noKey).post("/api/mpp/session").send({ sessionPkHex: bytesToHex(ed25519PublicKeyFromSeed(seed)) });
+    await request(noKey)
+      .post("/api/mpp/stream")
+      .send({ channelId: "1", startSeq: 10, startStroops: "100000", sessionId: reg2.body.sessionId, vouchers })
+      .expect(200);
+    const refused = await request(noKey)
+      .post("/api/mpp/settle")
+      .send({ channelId: "1", cumulativeStroops: last.cumulativeStroops, seq: last.seq, signatureHex: last.signatureHex, sessionId: reg2.body.sessionId });
+    expect(refused.status).toBe(503);
+    expect(refused.body.error).toContain("PARSEC_MPP_ED25519_SEED_HEX");
   });
 
   it("releases one token per verified client voucher and returns the last one for settlement", async () => {
@@ -173,7 +272,7 @@ describe("client-signed MPP stream (POST /api/mpp/stream)", () => {
     const otherKey = bytesToHex(ed25519PublicKeyFromSeed(new Uint8Array(32).fill(0x44)));
     const app = createApp({ config: CONFIG, relay: relay({}, otherKey), streamIntervalMs: 1 });
     const session = await request(app).get("/api/mpp/session");
-    expect(session.body.demoSignerMatchesChannel).toBe(false);
+    expect(session.body.commitmentPkHex).toBe(otherKey);
     const res = await request(app)
       .post("/api/mpp/stream")
       .send({ channelId: "1", startSeq: 10, startStroops: "100000", vouchers: batch(2) });
@@ -276,7 +375,7 @@ describe("HTTP 402 voucher gate (POST /api/mpp/inference)", () => {
       startSeq: 11,
       startStroops: "110000",
       count: 1,
-      ed25519Seed32: hexToBytes(DEMO_MPP_ED25519_SEED_HEX),
+      ed25519Seed32: hexToBytes(TEST_CHANNEL_SEED_HEX),
     })[0]!;
     const over = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(big)).send({});
     expect(over.status).toBe(402);
@@ -373,7 +472,14 @@ describe("server-held demo guardian (useDemoGuardian)", () => {
 describe("Q-Day demo auto-restore safeguard", () => {
   const lockBody = (publicKeyHex: string) => ({ publicKeyHex, signatureHex: "bb".repeat(3309), nonce: "4" });
 
+  // Deterministic timers: only setTimeout / clearTimeout are faked, so supertest's sockets and
+  // the HTTP server keep using the real event loop while the auto-restore delay is virtual.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("restores a server-guardian lockdown automatically with a guardian-signed restore", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const r = relay();
     const app = createApp({ config: CONFIG, relay: r, autoRestoreLockdownMs: 25 });
     const lock = await request(app).post("/api/demo/qday-lockdown").send(lockBody(DEMO_GUARDIAN_PK_HEX));
@@ -382,7 +488,12 @@ describe("Q-Day demo auto-restore safeguard", () => {
     const pending = await request(app).get("/api/demo/qday-auto-restore");
     expect(pending.body).toMatchObject({ enabled: true, delayMs: 25, scheduled: true });
 
-    await vi.waitFor(() => expect(r.qdayLockdown).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    // Nothing happens before the delay elapses...
+    await vi.advanceTimersByTimeAsync(24);
+    expect(r.qdayLockdown).toHaveBeenCalledTimes(1);
+    // ...and exactly one guardian-signed restore once it does.
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(r.qdayLockdown).toHaveBeenCalledTimes(2));
     const restoreCall = vi.mocked(r.qdayLockdown).mock.calls[1]![0];
     expect(restoreCall).toMatchObject({ restore: true, nonce: "5", publicKeyHex: DEMO_GUARDIAN_PK_HEX });
     expect(restoreCall.signatureHex).toHaveLength(3309 * 2);
@@ -393,12 +504,13 @@ describe("Q-Day demo auto-restore safeguard", () => {
   });
 
   it("cancels the timer when the fleet is restored manually", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const r = relay();
     const app = createApp({ config: CONFIG, relay: r, autoRestoreLockdownMs: 40 });
     await request(app).post("/api/demo/qday-lockdown").send(lockBody(DEMO_GUARDIAN_PK_HEX)).expect(200);
     await request(app).post("/api/demo/qday-restore").send({ ...lockBody(DEMO_GUARDIAN_PK_HEX), nonce: "5" }).expect(200);
     expect((await request(app).get("/api/demo/qday-auto-restore")).body.scheduled).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(r.qdayLockdown).toHaveBeenCalledTimes(2);
   });
 

@@ -3,25 +3,31 @@ import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import { z } from "zod";
-import { StrKey, hash as sha256 } from "@stellar/stellar-sdk";
+import { Keypair, StrKey, hash as sha256 } from "@stellar/stellar-sdk";
+import { randomUUID } from "node:crypto";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   MCP_HTTP_PROTOCOL_VERSIONS,
   type LiveGuardRun,
   type SignedVoucher,
   StreamSession,
   buildPqActionMessage,
+  buildCustomVaultGovernanceMessages,
   bytesToHex,
   checkStreamVoucher,
+  computeDeployedContractId,
   decodeSubAccountAddress,
   ed25519PublicKeyFromSeed,
   finalizeLiveGuardRun,
+  generateEphemeralEd25519Seed,
+  prepareVoucherMessage,
+  signVoucher,
   encodeSubAccountAddress,
   generatePqKeypair,
   hexToBytes,
   parseSubAccountAddress,
   parseVoucherAuthorization,
   signPqAction,
+  verifyPqAction,
   verifyVoucherSignature,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
@@ -82,6 +88,21 @@ import {
 import { resolveRequestOrigin, rewriteDocOrigin } from "./origin.js";
 import { SWR_CACHE_HEADER, SwrCache } from "./swr-cache.js";
 import { securityHeaders, setRecoveryHeaders } from "./security-headers.js";
+import {
+  PAYMENT_REQUIRED_HEADER,
+  PAYMENT_RESPONSE_HEADER,
+  type ParsecX402Facilitator,
+  X402_MAX_UNITS,
+  X402_NETWORK,
+  X402_UNIT_PRICE_STROOPS,
+  buildX402Requirements,
+  createParsecX402Facilitator,
+  decodePaymentSignatureHeader,
+  encodePaymentResponseHeader,
+  isStellarAddress,
+  paymentRequiredFor,
+  sameRequirements,
+} from "./x402.js";
 
 /** Reads the recovery HTML bundle once per file version (mtime + size); null when it is not built. */
 const recoveryHtmlCache = new Map<string, { key: string; html: string }>();
@@ -132,7 +153,22 @@ export interface CreateAppOptions {
    * Caller-signed lockdowns (self-hosted operators) are never subject to it.
    */
   demoLockdownCooldownMs?: number;
+  /**
+   * x402 facilitator for `POST /api/x402/agent-service`. Defaults to the `@x402/stellar`
+   * facilitator (with the CAP-71 extension) settling with `PARSEC_FEE_PAYER_SECRET`; `null`
+   * disables settlement (402 challenges still work).
+   */
+  x402Facilitator?: ParsecX402Facilitator | null;
+  /** Self-service vault deploy limits (`POST /api/vaults/deploy-custom`). */
+  customVaultLimits?: { perIpPerHour?: number; globalPerDay?: number };
 }
+
+/** Self-service vault caps a visitor may choose. */
+export const CUSTOM_VAULT_MAX_PER_TX_USD = 100;
+export const CUSTOM_VAULT_MAX_DAILY_USD = 1_000;
+export const CUSTOM_VAULT_MAX_ALLOWLIST = 5;
+const CUSTOM_VAULT_PER_IP_PER_HOUR = 3;
+const CUSTOM_VAULT_GLOBAL_PER_DAY = 40;
 
 /** Live-server default for {@link CreateAppOptions.autoRestoreLockdownMs}. */
 export const DEMO_AUTO_RESTORE_MS = 120_000;
@@ -140,7 +176,7 @@ export const DEMO_AUTO_RESTORE_MS = 120_000;
 export const DEMO_LOCKDOWN_COOLDOWN_MS = 180_000;
 /** Upper bound on client-signed vouchers (one per token) accepted by `POST /api/mpp/stream`. */
 const MAX_STREAM_TOKENS = 120;
-/** Honest label for the built-in token source: a deterministic corpus, not a hosted model. */
+/** Label for the built-in token source: a deterministic corpus, not a hosted model. */
 export const INFERENCE_MODE = "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)";
 const STREAM_RATE_STROOPS_PER_TOKEN = 10_000n;
 
@@ -577,7 +613,17 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
 
     const cursor = await loadStreamCursor();
-    const verifierPkHex = bytesToHex(voucherVerifierKey(cursor.commitmentPkHex));
+    // `X-MPP-Session: <sessionId>` selects a registered ephemeral session key (POST /api/mpp/session).
+    const sessionHeader = req.header("x-mpp-session");
+    const inferenceSession = sessionHeader ? getMppSession(sessionHeader) : null;
+    if (sessionHeader && !inferenceSession) {
+      return challenge(402, "Unknown or expired MPP session; POST /api/mpp/session again", "session");
+    }
+    const verifierKey = inferenceSession ? hexToBytes(inferenceSession.pkHex) : voucherVerifierKey(cursor.commitmentPkHex);
+    if (!verifierKey) {
+      return challenge(402, "No channel commitment key available; register an ephemeral key with POST /api/mpp/session and send X-MPP-Session", "session");
+    }
+    const verifierPkHex = bytesToHex(verifierKey);
     const valid = verifyVoucherSignature({
       networkPassphrase: opts.config.networkPassphrase,
       contractId: streamChannelContract(),
@@ -588,7 +634,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       sigHex: voucher.sigHex,
     });
     if (!valid) {
-      return challenge(401, "Invalid voucher signature for the channel commitment key", "signature", {
+      return challenge(401, inferenceSession ? "Invalid voucher signature for the registered session key" : "Invalid voucher signature for the channel commitment key", "signature", {
         commitmentPkHex: verifierPkHex,
       });
     }
@@ -615,6 +661,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
     // Accept: advance the process cursor so the same voucher can never buy tokens twice.
     streamSeqBase = Math.max(streamSeqBase, voucher.seq);
     if (cumulative > streamStroopsBase) streamStroopsBase = cumulative;
+    if (inferenceSession) {
+      inferenceSession.lastSeq = voucher.seq;
+      inferenceSession.lastCumulative = voucher.cumulativeStroops;
+      inferenceSession.lastSigHex = voucher.sigHex.toLowerCase();
+    }
     const count = Number(tokensPaid);
     const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.slice(0, 500) : "";
     const words = [...STREAM_WORDS, "Prompt:", ...(prompt.trim() || "Explain Parsec Protocol 30").split(/\s+/)];
@@ -671,42 +722,123 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return { cursorSource, startSeq: streamSeqBase, startStroops: streamStroopsBase, commitmentPkHex, depositStroops };
   }
 
-  /** Ed25519 key the client's vouchers must verify against: the on-chain channel commitment. */
-  function voucherVerifierKey(commitmentPkHex: string | null): Uint8Array {
-    if (commitmentPkHex && /^[0-9a-fA-F]{64}$/.test(commitmentPkHex)) return hexToBytes(commitmentPkHex);
-    // Memory mode (RPC unreachable): the configured channel signer, else the public demo signer.
-    const seedHex =
-      opts.config.mppEd25519SeedHex && opts.config.mppEd25519SeedHex.length === 64
-        ? opts.config.mppEd25519SeedHex
-        : DEMO_MPP_ED25519_SEED_HEX;
-    return ed25519PublicKeyFromSeed(hexToBytes(seedHex));
+  /** The configured channel signer seed (`PARSEC_MPP_ED25519_SEED_HEX`), or null when unset. */
+  function configuredChannelSeed(): Uint8Array | null {
+    const hex = opts.config.mppEd25519SeedHex;
+    return hex && /^[0-9a-fA-F]{64}$/.test(hex) ? hexToBytes(hex) : null;
   }
 
-  const demoSignerPkHex = bytesToHex(ed25519PublicKeyFromSeed(hexToBytes(DEMO_MPP_ED25519_SEED_HEX)));
+  /**
+   * Ed25519 key that channel-key vouchers must verify against: the on-chain channel commitment,
+   * else (RPC unreachable) the configured channel signer's key, else null. No key is hardcoded.
+   */
+  function voucherVerifierKey(commitmentPkHex: string | null): Uint8Array | null {
+    if (commitmentPkHex && /^[0-9a-fA-F]{64}$/.test(commitmentPkHex)) return hexToBytes(commitmentPkHex);
+    const seed = configuredChannelSeed();
+    return seed ? ed25519PublicKeyFromSeed(seed) : null;
+  }
+
+  /**
+   * The server's channel signer seed, only when its public key is the channel's on-chain
+   * `commitment_ed25519_pk`, so a countersigned voucher can actually settle.
+   */
+  function countersignSeed(commitmentPkHex: string | null): Uint8Array | null {
+    const seed = configuredChannelSeed();
+    if (!seed) return null;
+    const pkHex = bytesToHex(ed25519PublicKeyFromSeed(seed));
+    return !commitmentPkHex || commitmentPkHex.toLowerCase() === pkHex ? seed : null;
+  }
+
+  // Ephemeral MPP session keys. A browser (or `parsec pay`) generates a fresh Ed25519 key per
+  // session and registers only its public key; vouchers it signs are verified against that key.
+  // No voucher seed is published or shipped in any bundle. On settle, the server countersigns the
+  // last voucher it verified for the session with the private channel key, never more.
+  interface MppSession {
+    pkHex: string;
+    createdAt: number;
+    lastSeq: number | null;
+    lastCumulative: string | null;
+    lastSigHex: string | null;
+  }
+  const MPP_SESSION_TTL_MS = 30 * 60_000;
+  const MAX_MPP_SESSIONS = 1_000;
+  const mppSessions = new Map<string, MppSession>();
+  function getMppSession(id: string | undefined | null): MppSession | null {
+    if (!id) return null;
+    const s = mppSessions.get(id);
+    if (!s) return null;
+    if (Date.now() - s.createdAt > MPP_SESSION_TTL_MS) {
+      mppSessions.delete(id);
+      return null;
+    }
+    return s;
+  }
+  function registerMppSession(pkHex: string): string {
+    const now = Date.now();
+    for (const [id, s] of mppSessions) {
+      if (now - s.createdAt > MPP_SESSION_TTL_MS) mppSessions.delete(id);
+    }
+    while (mppSessions.size >= MAX_MPP_SESSIONS) {
+      const oldest = mppSessions.keys().next().value;
+      if (oldest === undefined) break;
+      mppSessions.delete(oldest);
+    }
+    const id = randomUUID();
+    mppSessions.set(id, { pkHex: pkHex.toLowerCase(), createdAt: now, lastSeq: null, lastCumulative: null, lastSigHex: null });
+    return id;
+  }
+
+  async function mppSessionInfo() {
+    const cursor = await loadStreamCursor();
+    const verifier = voucherVerifierKey(cursor.commitmentPkHex);
+    const xlmPriceUsd = await getMeteringPriceUsd();
+    return {
+      cursor,
+      body: {
+        protocol: "MPP-Stellar-Channel",
+        voucherSigner: "client",
+        verifier: "server (Ed25519 against your registered session key, or the on-chain commitment_ed25519_pk)",
+        networkPassphrase: opts.config.networkPassphrase,
+        channelContract: streamChannelContract(),
+        channelId: opts.config.deployment.activeChannelId || "1",
+        cursorSource: cursor.cursorSource,
+        startSeq: cursor.startSeq,
+        startStroops: cursor.startStroops.toString(),
+        rateStroopsPerToken: STREAM_RATE_STROOPS_PER_TOKEN.toString(),
+        xlmPriceUsd,
+        maxTokens: MAX_STREAM_TOKENS,
+        commitmentPkHex: verifier ? bytesToHex(verifier) : null,
+        sessionRegistrationPath: "/api/mpp/session",
+        sessionKey: "ephemeral Ed25519 generated by the client; POST {sessionPkHex} to register it",
+        serverCountersign: countersignSeed(cursor.commitmentPkHex) !== null,
+        streamPath: "/api/mpp/stream",
+        settlePath: "/api/mpp/settle",
+      },
+    };
+  }
 
   app.get("/api/mpp/session", async (_req, res) => {
-    const cursor = await loadStreamCursor();
-    const verifierPkHex = bytesToHex(voucherVerifierKey(cursor.commitmentPkHex));
-    const xlmPriceUsd = await getMeteringPriceUsd();
+    const { body } = await mppSessionInfo();
     res.setHeader("Cache-Control", "no-store");
-    res.status(200).json({
-      protocol: "MPP-Stellar-Channel",
-      voucherSigner: "client",
-      verifier: "server (Ed25519 against the on-chain commitment_ed25519_pk)",
-      networkPassphrase: opts.config.networkPassphrase,
-      channelContract: streamChannelContract(),
-      channelId: opts.config.deployment.activeChannelId || "1",
-      cursorSource: cursor.cursorSource,
-      startSeq: cursor.startSeq,
-      startStroops: cursor.startStroops.toString(),
-      rateStroopsPerToken: STREAM_RATE_STROOPS_PER_TOKEN.toString(),
-      xlmPriceUsd,
-      maxTokens: MAX_STREAM_TOKENS,
-      commitmentPkHex: verifierPkHex,
-      demoSignerPkHex,
-      demoSignerMatchesChannel: verifierPkHex === demoSignerPkHex,
-      streamPath: "/api/mpp/stream",
-      settlePath: "/api/mpp/settle",
+    res.status(200).json(body);
+  });
+
+  const SessionRegisterSchema = z.object({ sessionPkHex: z.string().regex(/^[0-9a-fA-F]{64}$/) });
+
+  /** Registers an ephemeral Ed25519 session public key for client-signed vouchers. */
+  app.post("/api/mpp/session", rateLimit, async (req, res) => {
+    const parsed = SessionRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "sessionPkHex must be a 32-byte Ed25519 public key (64 hex characters)" });
+    }
+    const sessionId = registerMppSession(parsed.data.sessionPkHex);
+    const { body } = await mppSessionInfo();
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(201).json({
+      ...body,
+      sessionId,
+      sessionPkHex: parsed.data.sessionPkHex.toLowerCase(),
+      sessionExpiresInSec: MPP_SESSION_TTL_MS / 1000,
     });
   });
 
@@ -715,6 +847,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     channelId: z.string().regex(/^\d+$/),
     startSeq: z.number().int().nonnegative(),
     startStroops: z.string().regex(/^\d+$/),
+    sessionId: z.string().uuid().optional(),
     vouchers: z
       .array(
         z.object({
@@ -755,7 +888,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
         startStroops: cursor.startStroops.toString(),
       });
     }
-    const verifierKey = voucherVerifierKey(cursor.commitmentPkHex);
+    const session = body.sessionId ? getMppSession(body.sessionId) : null;
+    if (body.sessionId && !session) {
+      return res.status(404).json({ error: "Unknown or expired MPP session; POST /api/mpp/session again" });
+    }
+    const verifierKey = session ? hexToBytes(session.pkHex) : voucherVerifierKey(cursor.commitmentPkHex);
+    if (!verifierKey) {
+      return res.status(503).json({ error: "Channel commitment key unavailable; register a session key with POST /api/mpp/session" });
+    }
     const vouchers: SignedVoucher[] = body.vouchers;
     // Reserve the whole range up front so a concurrent request cannot reuse it.
     const last = vouchers[vouchers.length - 1]!;
@@ -832,6 +972,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
         return;
       }
       lastVerified = voucher;
+      if (session) {
+        session.lastSeq = voucher.seq;
+        session.lastCumulative = voucher.cumulativeStroops;
+        session.lastSigHex = voucher.signatureHex.toLowerCase();
+      }
       const token = words[index % words.length] + " ";
       index += 1;
       res.write(
@@ -860,10 +1005,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
     const maxTokens = Math.min(Math.max(Number(req.query.maxTokens || 40), 1), 120);
     const intervalMs = opts.streamIntervalMs ?? 24;
 
-    const edSeed =
-      opts.config.mppEd25519SeedHex && opts.config.mppEd25519SeedHex.length === 64
-        ? hexToBytes(opts.config.mppEd25519SeedHex)
-        : new Uint8Array(32).fill(0x11);
+    // The configured channel signer; without one, a per-request ephemeral key (its vouchers are
+    // metering telemetry only and cannot settle on-chain).
+    const edSeed = configuredChannelSeed() ?? generateEphemeralEd25519Seed();
 
     const channelContract = streamChannelContract();
     const channelId = opts.config.deployment.activeChannelId || "1";
@@ -964,6 +1108,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     seq: z.number().int().positive(),
     signatureHex: z.string().regex(/^[0-9a-fA-F]{128}$/),
     muxedId: z.string().regex(/^\d+$/).optional(),
+    sessionId: z.string().uuid().optional(),
   });
 
   app.post("/api/mpp/settle", rateLimit, async (req, res) => {
@@ -971,8 +1116,48 @@ export function createApp(opts: CreateAppOptions): express.Express {
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
     }
+    const { sessionId, ...settleParams } = parsed.data;
+    let countersigned = false;
+    if (sessionId) {
+      // Session vouchers are signed with the client's ephemeral key: settle only the exact last
+      // voucher this server verified for the session, countersigned with the channel key.
+      const session = getMppSession(sessionId);
+      if (!session) {
+        return res.status(404).json({ error: "Unknown or expired MPP session" });
+      }
+      if (
+        session.lastSeq === null ||
+        session.lastSeq !== settleParams.seq ||
+        session.lastCumulative !== settleParams.cumulativeStroops ||
+        session.lastSigHex !== settleParams.signatureHex.toLowerCase()
+      ) {
+        return res.status(409).json({
+          error: "Only the last voucher verified for this session can be settled",
+          lastSeq: session.lastSeq,
+          lastCumulativeStroops: session.lastCumulative,
+        });
+      }
+      const cursor = await loadStreamCursor();
+      const seed = countersignSeed(cursor.commitmentPkHex);
+      if (!seed) {
+        return res.status(503).json({
+          error:
+            "Server countersign unavailable: PARSEC_MPP_ED25519_SEED_HEX is not configured or does not match the channel's on-chain commitment key",
+        });
+      }
+      const msg = prepareVoucherMessage({
+        networkPassphrase: opts.config.networkPassphrase,
+        contractId: streamChannelContract(),
+        channelId: BigInt(settleParams.channelId),
+        cumulativeAmount: BigInt(settleParams.cumulativeStroops),
+        seq: settleParams.seq,
+      });
+      settleParams.signatureHex = bytesToHex(signVoucher(seed, msg));
+      countersigned = true;
+    }
     try {
-      const result = await opts.relay.settleVoucher(parsed.data).finally(invalidateState);
+      const result = await opts.relay.settleVoucher(settleParams).finally(invalidateState);
+      if (sessionId) mppSessions.delete(sessionId);
       counters.settlements += 1;
       if (result.channelTopUp) {
         const t = result.channelTopUp;
@@ -1009,7 +1194,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
           detail: `delta_stroops=${result.deltaStroops}`,
         });
       }
-      return res.status(200).json(result);
+      return res.status(200).json(countersigned ? { ...result, countersignedBy: "server channel key (session voucher verified first)" } : result);
     } catch (err) {
       if (err instanceof ChannelTopUpError) {
         return res.status(409).json({ error: err.message, code: err.code });
@@ -1017,6 +1202,306 @@ export function createApp(opts: CreateAppOptions): express.Express {
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Settlement failed",
       });
+    }
+  });
+
+  // ------------------------------------------------------------------------------------------
+  // x402 v2 paid resource: an autonomous agent pays the independent merchant from the
+  // normal-Wasm Parsec x402 vault with a CAP-71 delegated SAC.transfer. The vault's own
+  // __check_auth enforces the merchant-only allowlist, the $1/tx and $5/day USD caps (dual-oracle
+  // price guard) and debits AgentHot; @x402/stellar verifies and settles on Testnet.
+  // ------------------------------------------------------------------------------------------
+  let x402Facilitator: ParsecX402Facilitator | null | undefined = opts.x402Facilitator;
+  function getX402Facilitator(): ParsecX402Facilitator | null {
+    if (x402Facilitator !== undefined) return x402Facilitator;
+    x402Facilitator = opts.config.feePayerSecret
+      ? createParsecX402Facilitator({
+          feePayerSecret: opts.config.feePayerSecret,
+          rpcUrl: opts.config.rpcUrl,
+          networkPassphrase: opts.config.networkPassphrase,
+        })
+      : null;
+    return x402Facilitator;
+  }
+
+  const X402Schema = z.object({
+    units: z.number().int().min(1).max(X402_MAX_UNITS).optional(),
+    prompt: z.string().max(500).optional(),
+  });
+
+  app.post("/api/x402/agent-service", rateLimit, async (req, res) => {
+    const parsed = X402Schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
+    }
+    const { xlmSacId, x402VaultId } = opts.config.deployment.contracts;
+    const merchant = opts.config.deployment.merchantPublicKey;
+    if (!isStellarAddress(merchant) || !xlmSacId) {
+      return res.status(503).json({ error: "x402 merchant or XLM SAC is not configured in deployments/testnet.json" });
+    }
+    const units = parsed.data.units ?? 1;
+    const facilitator = getX402Facilitator();
+    const requirements = await buildX402Requirements({
+      xlmSacId,
+      payTo: merchant,
+      units,
+      facilitatorExtra: facilitator?.getExtra(X402_NETWORK) ?? { areFeesSponsored: true },
+      vaultHint: x402VaultId,
+    });
+    const url = `${requestOrigin(req)}/api/x402/agent-service`;
+    const description = `Parsec agent service: ${units} unit(s) at ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM, x402 exact on ${X402_NETWORK}`;
+    const challenge402 = (error: string, extra: Record<string, unknown> = {}) => {
+      const pr = paymentRequiredFor({ url, description, requirements, error });
+      res.setHeader(PAYMENT_REQUIRED_HEADER, pr.header);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(402).json({ ...pr.body, ...extra });
+    };
+    const header = req.header("payment-signature") ?? req.header("x-payment");
+    if (!header) return challenge402("PAYMENT-SIGNATURE header is required");
+    let payload: ReturnType<typeof decodePaymentSignatureHeader>;
+    try {
+      payload = decodePaymentSignatureHeader(header);
+    } catch {
+      return challenge402("Malformed PAYMENT-SIGNATURE header");
+    }
+    if (!payload?.accepted || !sameRequirements(payload.accepted, requirements)) {
+      return challenge402("Payment payload does not match these payment requirements");
+    }
+    if (!facilitator) {
+      return res.status(503).json({ error: "x402 settlement is not configured on this API (PARSEC_FEE_PAYER_SECRET)" });
+    }
+    const verdict = await facilitator.verify(payload, requirements);
+    if (!verdict.isValid) {
+      const contractError =
+        verdict.invalidReason === "invalid_exact_stellar_payload_simulation_failed"
+          ? await facilitator.explainSimulationFailure(payload)
+          : null;
+      if (contractError) counters.spendBlocks += 1;
+      recordSession({
+        kind: "x402_blocked",
+        label: `x402 payment refused (${contractError?.qualifiedName ?? verdict.invalidReason})`,
+        function: "transfer",
+        contract: xlmSacId,
+        txHash: "",
+        ledger: null,
+        cpuInstructions: null,
+        detail: `payer=${verdict.payer ?? "?"}; amount_stroops=${requirements.amount}; reason=${verdict.invalidReason}`,
+      });
+      return challenge402(verdict.invalidReason ?? "verification_failed", {
+        verify: verdict,
+        contractError,
+        blockedOnChain: Boolean(contractError && contractError.code > 0),
+      });
+    }
+    const before = x402VaultId && opts.relay.getVaultBuckets ? await opts.relay.getVaultBuckets(x402VaultId).catch(() => null) : null;
+    const settle = await facilitator.settle(payload, requirements);
+    res.setHeader(PAYMENT_RESPONSE_HEADER, encodePaymentResponseHeader(settle));
+    if (!settle.success) {
+      return challenge402(settle.errorReason ?? "settlement_failed", { settle });
+    }
+    invalidateState();
+    const after = x402VaultId && opts.relay.getVaultBuckets ? await opts.relay.getVaultBuckets(x402VaultId).catch(() => null) : null;
+    recordSession({
+      kind: "x402_payment",
+      label: `x402 payment settled (${requirements.amount} stroops -> merchant)`,
+      function: "transfer",
+      contract: xlmSacId,
+      txHash: settle.transaction,
+      ledger: null,
+      cpuInstructions: null,
+      detail: `payer=${settle.payer ?? verdict.payer}; pay_to=${merchant}; amount_stroops=${requirements.amount}`,
+    });
+    const prompt = parsed.data.prompt?.trim() || "Summarize the Parsec agent spend firewall";
+    return res.status(200).json({
+      ok: true,
+      x402Version: payload.x402Version,
+      service: {
+        units,
+        result: `Paid answer (${units} unit${units === 1 ? "" : "s"}): ${prompt}. Parsec caps every agent payment on-chain before the token moves.`,
+      },
+      payment: {
+        payer: settle.payer ?? verdict.payer ?? null,
+        payTo: merchant,
+        asset: requirements.asset,
+        amountStroops: requirements.amount,
+        network: settle.network,
+        txHash: settle.transaction,
+        explorerUrl: `https://stellar.expert/explorer/testnet/tx/${settle.transaction}`,
+      },
+      buckets: { before, after },
+    });
+  });
+
+  // ------------------------------------------------------------------------------------------
+  // Self-service vault: the visitor's browser generates an ephemeral ML-DSA-65 guardian, picks
+  // USD caps, and signs pq_set_agent_policy + pq_register_token for the deterministic contract ID
+  // of its salt. The API checks every signature off-chain before it spends a stroop, then the
+  // sponsor deploys a normal-Wasm parsec-treasury instance and submits the signed calls.
+  // ------------------------------------------------------------------------------------------
+  /** The fee payer that deploys self-service vaults (contract IDs derive from it); null without a configured key. */
+  function customVaultDeployer(): string | null {
+    try {
+      return opts.config.feePayerSecret ? Keypair.fromSecret(opts.config.feePayerSecret).publicKey() : null;
+    } catch {
+      return null;
+    }
+  }
+  const customVaultHits = new Map<string, number[]>();
+  const customVaultGlobal: number[] = [];
+  const perIpPerHour = opts.customVaultLimits?.perIpPerHour ?? CUSTOM_VAULT_PER_IP_PER_HOUR;
+  const globalPerDay = opts.customVaultLimits?.globalPerDay ?? CUSTOM_VAULT_GLOBAL_PER_DAY;
+
+  app.get("/api/vaults/deploy-custom", (_req, res) => {
+    const dep = opts.config.deployment;
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({
+      deployer: customVaultDeployer(),
+      networkPassphrase: opts.config.networkPassphrase,
+      priceGuardId: dep.contracts.priceGuardId,
+      xlmSacId: dep.contracts.xlmSacId,
+      treasuryWasmHash: dep.wasmHashes.treasury,
+      split: { coldBps: 7000, reserveBps: 2000, hotBps: 1000 },
+      guardianAlgorithm: "ml-dsa-65",
+      limits: {
+        maxPerTxUsd: CUSTOM_VAULT_MAX_PER_TX_USD,
+        maxDailyUsd: CUSTOM_VAULT_MAX_DAILY_USD,
+        maxAllowlist: CUSTOM_VAULT_MAX_ALLOWLIST,
+        perIpPerHour,
+        globalPerDay,
+      },
+      sign: [
+        "pq_set_agent_policy(policy) at nonce 0, tag set_agent, payload sha256(AgentPolicy XDR)",
+        "pq_register_token(XLM SAC, \"XLM\") at nonce 1, tag reg_token",
+      ],
+      enabled: Boolean(opts.relay.deployCustomVault && customVaultDeployer() && dep.wasmHashes.treasury),
+    });
+  });
+
+  const usdNumber = z.number().positive().finite();
+  const CustomVaultSchema = z.object({
+    saltHex: z.string().regex(/^[0-9a-fA-F]{64}$/),
+    contractId: z.string().regex(/^C[A-Z2-7]{55}$/),
+    guardianPublicKeyHex: z.string().regex(/^[0-9a-fA-F]{3904}$/),
+    perTxUsd: usdNumber.max(CUSTOM_VAULT_MAX_PER_TX_USD),
+    dailyUsd: usdNumber.max(CUSTOM_VAULT_MAX_DAILY_USD),
+    agent: z.string().regex(/^G[A-Z2-7]{55}$/),
+    allowlist: z.array(z.string().regex(/^[GC][A-Z2-7]{55}$/)).min(1).max(CUSTOM_VAULT_MAX_ALLOWLIST),
+    expiresAt: z.string().regex(/^\d+$/),
+    setAgentSigHex: z.string().regex(/^[0-9a-fA-F]{6618}$/),
+    registerTokenSigHex: z.string().regex(/^[0-9a-fA-F]{6618}$/),
+  });
+
+  app.post("/api/vaults/deploy-custom", rateLimit, async (req, res) => {
+    const parsed = CustomVaultSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload", path: parsed.error.issues[0]?.path });
+    }
+    const body = parsed.data;
+    const dep = opts.config.deployment;
+    const deployer = customVaultDeployer();
+    if (!opts.relay.deployCustomVault || !deployer || !dep.contracts.xlmSacId) {
+      return res.status(503).json({ error: "Self-service vault deployment is not configured on this API" });
+    }
+    if (body.dailyUsd < body.perTxUsd) {
+      return res.status(400).json({ error: "dailyUsd must be at least perTxUsd" });
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiresAt = Number(body.expiresAt);
+    if (expiresAt <= nowSec || expiresAt > nowSec + 90 * 86_400) {
+      return res.status(400).json({ error: "expiresAt must be within the next 90 days" });
+    }
+    for (const a of [body.agent, ...body.allowlist]) {
+      if (!isStellarAddress(a)) return res.status(400).json({ error: `Invalid Stellar address ${a}` });
+    }
+    const expected = computeDeployedContractId({
+      deployer,
+      salt: hexToBytes(body.saltHex),
+      networkPassphrase: opts.config.networkPassphrase,
+    });
+    if (expected !== body.contractId) {
+      return res.status(400).json({ error: "contractId does not match the sponsor + salt derivation", expectedContractId: expected });
+    }
+    const policy = {
+      agent: body.agent,
+      dailyUsdCapE7: BigInt(Math.round(body.dailyUsd * 1e7)),
+      perTxUsdCapE7: BigInt(Math.round(body.perTxUsd * 1e7)),
+      minIntervalSecs: 0n,
+      allowlist: body.allowlist,
+      expiresAt: BigInt(expiresAt),
+      revoked: false,
+    };
+    const pk = hexToBytes(body.guardianPublicKeyHex);
+    const msgs = buildCustomVaultGovernanceMessages({
+      networkPassphrase: opts.config.networkPassphrase,
+      contractId: expected,
+      policy,
+      xlmSacId: dep.contracts.xlmSacId,
+    });
+    const sigOk =
+      verifyPqAction(hexToBytes(body.setAgentSigHex), pk, "ml-dsa-65", msgs.setAgentMessage) &&
+      verifyPqAction(hexToBytes(body.registerTokenSigHex), pk, "ml-dsa-65", msgs.registerTokenMessage);
+    if (!sigOk) {
+      return res.status(401).json({ error: "ML-DSA-65 signatures do not verify for this vault, policy and nonces" });
+    }
+    // Rate limits: per IP per hour and a global daily cap protect the sponsor's Testnet balance.
+    const now = Date.now();
+    const ip = req.ip || "local";
+    const ipHits = (customVaultHits.get(ip) ?? []).filter((t) => now - t < 3_600_000);
+    while (customVaultGlobal.length && now - customVaultGlobal[0]! >= 86_400_000) customVaultGlobal.shift();
+    if (ipHits.length >= perIpPerHour || customVaultGlobal.length >= globalPerDay) {
+      return res.status(429).json({ error: "Self-service vault deploy limit reached; try again later", perIpPerHour, globalPerDay });
+    }
+    ipHits.push(now);
+    customVaultHits.set(ip, ipHits);
+    customVaultGlobal.push(now);
+    try {
+      const result = await opts.relay.deployCustomVault({
+        saltHex: body.saltHex,
+        guardianPkHashHex: bytesToHex(new Uint8Array(sha256(Buffer.from(pk)))),
+        guardianPublicKeyHex: body.guardianPublicKeyHex,
+        policy: {
+          agent: policy.agent,
+          dailyUsdCapE7: policy.dailyUsdCapE7,
+          perTxUsdCapE7: policy.perTxUsdCapE7,
+          allowlist: policy.allowlist,
+          expiresAt: policy.expiresAt,
+        },
+        setAgentSigHex: body.setAgentSigHex,
+        registerTokenSigHex: body.registerTokenSigHex,
+        expectedContractId: expected,
+      });
+      for (const t of result.txs) {
+        recordSession({
+          kind: "custom_vault",
+          label: `${t.label} (${result.contractId})`,
+          function: t.label.split(" ")[0] ?? "",
+          contract: result.contractId,
+          txHash: t.txHash,
+          ledger: null,
+          cpuInstructions: null,
+          detail: `per_tx_usd=${body.perTxUsd}; daily_usd=${body.dailyUsd}`,
+        });
+      }
+      return res.status(201).json({ ...result, guardianPkHashHex: bytesToHex(new Uint8Array(sha256(Buffer.from(pk)))), perTxUsd: body.perTxUsd, dailyUsd: body.dailyUsd });
+    } catch (err) {
+      return res.status(502).json({ error: err instanceof Error ? err.message : "Vault deployment failed" });
+    }
+  });
+
+  app.get("/api/vaults/custom/:contractId", rateLimit, async (req, res) => {
+    const contractId = String(req.params.contractId ?? "");
+    const agent = String(req.query.agent ?? "");
+    const recipient = String(req.query.recipient ?? agent);
+    if (!/^C[A-Z2-7]{55}$/.test(contractId) || !isStellarAddress(agent) || !isStellarAddress(recipient)) {
+      return res.status(400).json({ error: "Expected /api/vaults/custom/<C...>?agent=<G...>&recipient=<G...>" });
+    }
+    if (!opts.relay.inspectCustomVault) {
+      return res.status(503).json({ error: "Vault inspection is not available on this API" });
+    }
+    try {
+      return res.status(200).json(await opts.relay.inspectCustomVault({ contractId, agent, recipient }));
+    } catch (err) {
+      return res.status(502).json({ error: err instanceof Error ? err.message : "Inspection failed" });
     }
   });
 

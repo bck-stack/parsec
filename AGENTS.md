@@ -86,7 +86,7 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | `cargo test --workspace` | 169 passed |
 | `stellar contract build` | 6 contracts in `target/wasm32v1-none/release/` |
 | `pnpm typecheck` | 0 errors |
-| `pnpm test` | 445 passed (sdk 124, cli 31, mcp 20, api 244, web 26) |
+| `pnpm test` | 446 passed (sdk 124, cli 31, mcp 20, api 245, web 26) |
 | `pnpm test:e2e` | 23/23, built API on an ephemeral port against live Testnet, read-only |
 | `pnpm verify:live` | 22/22, read-only, 0 XLM; exit 0 only when every check passes |
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |

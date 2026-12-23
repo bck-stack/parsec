@@ -230,7 +230,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 169 Rust tests (35 channel, 21 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 70 treasury, 10 types); `pnpm test` 445 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 244 `@parsec/api`, 26 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 22/22 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 169 Rust tests (35 channel, 21 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 70 treasury, 10 types); `pnpm test` 446 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 245 `@parsec/api`, 26 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 22/22 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

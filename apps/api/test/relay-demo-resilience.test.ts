@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Account, Keypair, Networks } from "@stellar/stellar-sdk";
+import { Account, Keypair, Networks, scValToNative } from "@stellar/stellar-sdk";
 import type { ApiConfig } from "../src/config.js";
 import {
   AGENT_HOT_REFILL_DEPOSIT_STROOPS,
@@ -220,5 +220,19 @@ describe("verifyP30Auth without the offline vault custody guardian", () => {
     expect(out.liveEnforcingSimulation).toBe("SKIPPED");
     expect(out.recordingModeBugConfirmed).toBe(false);
     expect(out.liveRpcVerified).toBe(false);
+  });
+});
+
+describe("runRedteam payee", () => {
+  it("sends the over-cap attack to the allowlisted merchant, so the dollar cap is what refuses it", async () => {
+    const merchant = Keypair.random().publicKey();
+    const cfg = config();
+    const relay = new LiveStellarRelay({ ...cfg, deployment: { ...cfg.deployment, merchantPublicKey: merchant } });
+    const r = relay as unknown as { simulateForRejection: ReturnType<typeof vi.fn> };
+    r.simulateForRejection = vi.fn(async () => ({ rejected: true }));
+    await relay.runRedteam("over_usd_cap");
+    const args = r.simulateForRejection.mock.calls[0]![3] as Parameters<typeof scValToNative>[0][];
+    expect(scValToNative(args[0]!)).toBe(SPONSOR.publicKey());
+    expect(scValToNative(args[2]!)).toBe(merchant);
   });
 });

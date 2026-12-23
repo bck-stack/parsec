@@ -300,7 +300,7 @@ async function main() {
   }
 
   console.log(
-    "SMOKE TEST PASSED: HEAD /, /api/health, discovery docs + audit CSV + verify-p30-auth, /api/state (CPU > 0, live XLM + USDC price guard, sponsorPublicKey, pq_withdraw parity), simulate-spend 2 XLM allowed / 20 XLM #13, signed cap_exceeded webhook, POST /mcp 9 tools, /api/stats SHA-256 + telegram status, 402 challenge, red-team #13/#10/#4, stream + settle + reconcile across an API restart."
+    "SMOKE TEST PASSED: HEAD /, /api/health, discovery docs + audit CSV + verify-p30-auth, /api/state (CPU > 0, live XLM + USDC price guard, sponsorPublicKey, pq_withdraw parity), simulate-spend 2 XLM allowed / 20 XLM #13, signed cap_exceeded webhook, POST /mcp 10 tools, /api/stats SHA-256 + telegram status, 402 challenge, red-team #13/#10/#4, stream + settle + reconcile across an API restart."
   );
 }
 

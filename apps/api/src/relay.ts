@@ -1116,6 +1116,8 @@ export class LiveStellarRelay implements ParsecRelay {
     const agentScVal = Address.fromString(this.agentPublicKey()).toScVal();
     const tokenScVal = Address.fromString(xlmSacId).toScVal();
     const xlmSymbol = nativeToScVal("XLM", { type: "symbol" });
+    // The allowlisted payee, so the cap or the lockdown is what refuses the spend, not the allowlist.
+    const payeeScVal = Address.fromString(this.cfg.deployment.merchantPublicKey ?? this.agentPublicKey()).toScVal();
 
     if (attack === "over_usd_cap") {
       return this.simulateForRejection(
@@ -1125,7 +1127,7 @@ export class LiveStellarRelay implements ParsecRelay {
         [
           agentScVal,
           tokenScVal,
-          agentScVal,
+          payeeScVal,
           nativeToScVal(100_000_000_000n, { type: "i128" }),
           xlmSymbol,
         ],
@@ -1202,7 +1204,7 @@ export class LiveStellarRelay implements ParsecRelay {
       attack,
       vaultId,
       "agent_spend",
-      [agentScVal, tokenScVal, agentScVal, nativeToScVal(100_000n, { type: "i128" }), xlmSymbol],
+      [agentScVal, tokenScVal, payeeScVal, nativeToScVal(100_000n, { type: "i128" }), xlmSymbol],
       "LockdownError",
       "The fleet ExternalRef now points at parsec_lockdown_wasm. Every classical and agent entry point on every fleet vault aborts unconditionally; only ML-DSA pq_withdraw and pq_detach_from_fleet remain."
     );

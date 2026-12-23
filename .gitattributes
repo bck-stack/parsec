@@ -4,3 +4,4 @@ recovery/*.html text eol=lf
 *.png binary
 *.jpg binary
 *.ico binary
+*.gif binary

@@ -487,6 +487,13 @@ describe("TelegramBotClient HTML and callbacks", () => {
     seen.length = 0;
     expect(await bot.syncProfile(new Uint8Array(3))).toEqual([]);
     expect(seen.every((m) => m.startsWith("get"))).toBe(true);
+
+    // Every address of the host timed out: the cause carries a code and no message.
+    const refused = Object.assign(new AggregateError([new Error("connect ETIMEDOUT")]), { code: "ETIMEDOUT" });
+    const offline = new TelegramBotClient("123:ABC", (async () => {
+      throw new TypeError("fetch failed", { cause: refused });
+    }) as unknown as typeof fetch);
+    await expect(offline.syncProfile()).rejects.toThrow("Telegram getMyDescription: fetch failed: ETIMEDOUT");
   });
 
   it("falls back to plain text for an HTML card over the limit instead of cutting a tag", () => {

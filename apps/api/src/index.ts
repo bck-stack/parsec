@@ -1,10 +1,15 @@
 import fs from "node:fs";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import path from "node:path";
 import { DEMO_AUTO_RESTORE_MS, createApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
 import { reportProcessErrors, reporterFromEnv } from "./monitoring.js";
 import { LiveStellarRelay } from "./relay.js";
 import { TelegramBotClient } from "./telegram.js";
+
+// Node gives each address of a host 250 ms to connect. A distant host that needs longer fails with
+// a bare "fetch failed" when the container has no IPv6 route to fall back on.
+setDefaultAutoSelectFamilyAttemptTimeout(2_500);
 
 const config = loadApiConfig();
 const reporter = reporterFromEnv(process.env, config);

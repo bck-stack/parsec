@@ -4,7 +4,7 @@ use parsec_fleet_manager::{
     MAX_LISTED_VAULTS,
 };
 use parsec_lockdown_wasm::ParsecLockdownVaultClient;
-use parsec_price_guard::ParsecPriceGuard;
+use parsec_price_guard::{OracleConfig, ParsecPriceGuard};
 use parsec_treasury::{ParsecTreasuryClient, TreasuryError};
 use parsec_types::{
     build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket,
@@ -60,6 +60,25 @@ impl MockOracle {
                 .unwrap_or(0),
         })
     }
+}
+
+/// `parsec-price-guard` over one mock oracle (300 s window), guarded by its own ML-DSA-65 key.
+fn register_guard(env: &Env, oracle: &Address) -> Address {
+    env.register(
+        ParsecPriceGuard,
+        (
+            &commitment_65(env, [0x31; 32]),
+            &vec![
+                env,
+                OracleConfig {
+                    oracle: oracle.clone(),
+                    max_staleness_secs: 300,
+                },
+            ],
+            1u32,
+            500u32,
+        ),
+    )
 }
 
 fn commitment_65(env: &Env, seed: [u8; 32]) -> PqKeyCommitment {
@@ -276,11 +295,7 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
 
     let oracle_id = env.register(MockOracle, ());
     MockOracleClient::new(&env, &oracle_id).set(&14, &25_000_000_000_000, &999_990);
-    let guard_admin = Address::generate(&env);
-    let guard_id = env.register(
-        ParsecPriceGuard,
-        (&guard_admin, &vec![&env, oracle_id], 1u32, 300u64, 500u32),
-    );
+    let guard_id = register_guard(&env, &oracle_id);
 
     let token_admin_addr = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(token_admin_addr);
@@ -530,19 +545,195 @@ fn lockdown_cost_with_vaults(n: u8) -> (u64, u32, u32, u32) {
 
 #[test]
 fn test_fleet_lockdown_cost_is_o1_in_fleet_size() {
-    let (cpu_2, reads_2, writes_2, size_2) = lockdown_cost_with_vaults(2);
-    let (cpu_8, reads_8, writes_8, size_8) = lockdown_cost_with_vaults(8);
-    assert_eq!(size_2, 2);
-    assert_eq!(size_8, 8);
+    // Same fleet sizes as the live Testnet proof: 3 funded vaults, then the full 25-vault fleet.
+    let (cpu_3, reads_3, writes_3, size_3) = lockdown_cost_with_vaults(3);
+    let (cpu_25, reads_25, writes_25, size_25) = lockdown_cost_with_vaults(25);
+    assert_eq!(size_3, 3);
+    assert_eq!(size_25, 25);
     // Lockdown reads only the instance FleetCount counter, never a per-vault entry or a vault
-    // list: 4x the vaults touches exactly the same ledger entries and writes the same bytes.
-    assert_eq!(reads_2, reads_8);
-    assert_eq!(writes_2, writes_8);
+    // list: 8x the vaults touches exactly the same ledger entries and writes the same bytes.
+    assert_eq!(reads_3, reads_25);
+    assert_eq!(writes_3, writes_25);
     // CPU stays flat too (within 1% for ML-DSA verification noise).
-    let diff = cpu_8.abs_diff(cpu_2);
+    let diff = cpu_25.abs_diff(cpu_3);
     assert!(
-        diff * 100 <= cpu_2,
-        "lockdown CPU grew with fleet size: 2 vaults = {cpu_2}, 8 vaults = {cpu_8}"
+        diff * 100 <= cpu_3,
+        "lockdown CPU grew with fleet size: 3 vaults = {cpu_3}, 25 vaults = {cpu_25}"
+    );
+}
+
+#[test]
+fn test_revoke_compromised_agent_and_rotate_guardian_during_lockdown_then_restore() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let treasury_wasm = load_wasm(&env, "parsec_treasury.wasm");
+    let lockdown_wasm = load_wasm(&env, "parsec_lockdown_wasm.wasm");
+    let oracle_id = env.register(MockOracle, ());
+    MockOracleClient::new(&env, &oracle_id).set(&14, &25_000_000_000_000, &999_990);
+    let guard_id = register_guard(&env, &oracle_id);
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_admin = StellarAssetClient::new(&env, &token_id);
+
+    let fleet_seed = [0x44; 32];
+    let fleet_id = env.register(
+        ParsecFleetManager,
+        (
+            &commitment_65(&env, fleet_seed),
+            &SorobanString::from_str(&env, "parsec-fleet-v1"),
+            &treasury_wasm,
+            &lockdown_wasm,
+            3_600u64,
+        ),
+    );
+    let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
+    let vault_seed = [0x55; 32];
+    let vault = deploy_signed(
+        &env,
+        &fleet,
+        &fleet_id,
+        fleet_seed,
+        1,
+        &commitment_65(&env, vault_seed),
+        &guard_id,
+        &split_70_20_10(),
+        1_005_000,
+    );
+    let tc = ParsecTreasuryClient::new(&env, &vault);
+    let depositor = Address::generate(&env);
+    token_admin.mint(&depositor, &100_000_000);
+    tc.deposit_muxed(
+        &depositor,
+        MuxedAddress::new(vault.clone(), 4021),
+        &token_id,
+        &100_000_000,
+    );
+    let xlm = symbol_short!("XLM");
+    let mut reg_raw = token_id.clone().to_xdr(&env);
+    reg_raw.append(&xlm.clone().to_xdr(&env));
+    tc.pq_register_token(
+        &token_id,
+        &xlm,
+        &0,
+        &sign_vault_action(&env, &vault, vault_seed, b"reg_token", 0, &reg_raw),
+    );
+    let leaked_agent = Address::generate(&env);
+    let rcpt = Address::generate(&env);
+    let policy = AgentPolicy {
+        agent: leaked_agent.clone(),
+        daily_usd_cap_e7: 50_000_000,
+        per_tx_usd_cap_e7: 10_000_000,
+        min_interval_secs: 0,
+        allowlist: vec![&env, rcpt.clone()],
+        expires_at: 2_000_000,
+        revoked: false,
+    };
+    tc.pq_set_agent_policy(
+        &policy,
+        &1,
+        &sign_vault_action(
+            &env,
+            &vault,
+            vault_seed,
+            b"set_agent",
+            1,
+            &policy.clone().to_xdr(&env),
+        ),
+    );
+    let to = MuxedAddress::from(rcpt.clone());
+    tc.agent_spend(&leaked_agent, &token_id, &to, &1_000_000, &xlm);
+
+    // The agent key leaks: the fleet guardian freezes the whole fleet (fleet nonce 1).
+    let lock_msg = build_pq_action_message(
+        &env,
+        &fleet_id,
+        &Bytes::from_slice(&env, b"fleet_lock"),
+        1,
+        &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_LOCKDOWN")),
+    );
+    fleet.activate_fleet_lockdown(&1, &sign_pq_65(&env, fleet_seed, &lock_msg));
+    let lc = ParsecLockdownVaultClient::new(&env, &vault);
+    assert!(lc.is_lockdown_image());
+
+    // While locked down the vault guardian revokes the leaked agent (vault nonce 2) and rotates
+    // to a fresh ML-DSA-65 guardian (vault nonce 3). Granting new policies stays blocked.
+    assert!(lc
+        .try_pq_set_agent_policy(
+            &policy,
+            &2,
+            &sign_pq_65(&env, vault_seed, &Bytes::from_slice(&env, b"x"))
+        )
+        .is_err());
+    lc.pq_revoke_agent(
+        &leaked_agent,
+        &2,
+        &sign_vault_action(
+            &env,
+            &vault,
+            vault_seed,
+            b"rev_agent",
+            2,
+            &leaked_agent.clone().to_xdr(&env),
+        ),
+    );
+    let new_seed = [0x56; 32];
+    let new_guardian = commitment_65(&env, new_seed);
+    lc.pq_rotate_guardian(
+        &new_guardian,
+        &3,
+        &sign_vault_action(
+            &env,
+            &vault,
+            vault_seed,
+            b"rot_guard",
+            3,
+            &new_guardian.clone().to_xdr(&env),
+        ),
+    );
+    assert!(lc.get_agent_policy(&leaked_agent).unwrap().revoked);
+    assert_eq!(lc.get_guardian(), new_guardian);
+
+    // Restore the fleet (fleet nonce 2): the revoked agent fails immediately.
+    let rest_msg = build_pq_action_message(
+        &env,
+        &fleet_id,
+        &Bytes::from_slice(&env, b"fleet_rest"),
+        2,
+        &hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_RESTORE")),
+    );
+    fleet.restore_fleet_normal(&2, &sign_pq_65(&env, fleet_seed, &rest_msg));
+    assert!(!tc.is_lockdown_image());
+    assert_eq!(
+        tc.try_agent_spend(&leaked_agent, &token_id, &to, &1_000_000, &xlm),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
+    assert_eq!(tc.get_nonce(), 4);
+
+    // The rotated guardian controls the restored vault; the old one does not.
+    let mut raw = to.clone().to_xdr(&env);
+    raw.append(&token_id.clone().to_xdr(&env));
+    raw.append(&Bucket::ColdPq.to_xdr(&env));
+    raw.append(&Bytes::from_array(&env, &1_000_000i128.to_be_bytes()));
+    assert_eq!(
+        tc.try_pq_withdraw(
+            &to,
+            &token_id,
+            &Bucket::ColdPq,
+            &1_000_000,
+            &4,
+            &sign_vault_action(&env, &vault, vault_seed, b"withdraw", 4, &raw)
+        ),
+        Err(Ok(TreasuryError::PqAuthFailed))
+    );
+    tc.pq_withdraw(
+        &to,
+        &token_id,
+        &Bucket::ColdPq,
+        &1_000_000,
+        &4,
+        &sign_vault_action(&env, &vault, new_seed, b"withdraw", 4, &raw),
     );
 }
 
@@ -833,11 +1024,7 @@ fn test_sovereign_detach_from_fleet_compiles_and_executes_with_real_wasm() {
     let treasury_wasm = load_wasm(&env, "parsec_treasury.wasm");
     let lockdown_wasm = load_wasm(&env, "parsec_lockdown_wasm.wasm");
     let oracle_id = env.register(MockOracle, ());
-    let guard_admin = Address::generate(&env);
-    let guard_id = env.register(
-        ParsecPriceGuard,
-        (&guard_admin, &vec![&env, oracle_id], 1u32, 300u64, 500u32),
-    );
+    let guard_id = register_guard(&env, &oracle_id);
     let fleet_seed = [0x44; 32];
     let vault_seed = [0x55; 32];
     let fleet_id = env.register(

@@ -1,7 +1,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use parsec_channel::{ChannelError, ChannelStatus, ParsecChannel, ParsecChannelClient};
-use parsec_price_guard::ParsecPriceGuard;
+use parsec_price_guard::{OracleConfig, ParsecPriceGuard};
 use parsec_types::{
     build_pq_action_message, compute_pk_hash, hash_bytes, Asset, PqKeyCommitment, PqParamSet,
     PqSignaturePayload, PriceData,
@@ -149,14 +149,18 @@ fn setup_chan<'a>() -> ChanFixture<'a> {
     let oracle_id = env.register(MockOracle, ());
     MockOracleClient::new(&env, &oracle_id).set(&14, &25_000_000_000_000, &999_990); // $0.25
 
-    let guard_admin = Address::generate(&env);
     let guard_id = env.register(
         ParsecPriceGuard,
         (
-            &guard_admin,
-            &vec![&env, oracle_id.clone()],
+            &commitment_65(&env, [0x31; 32]),
+            &vec![
+                &env,
+                OracleConfig {
+                    oracle: oracle_id.clone(),
+                    max_staleness_secs: 300,
+                },
+            ],
             1u32,
-            300u64,
             500u32,
         ),
     );

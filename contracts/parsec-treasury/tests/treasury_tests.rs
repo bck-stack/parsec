@@ -1,5 +1,5 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
-use parsec_price_guard::ParsecPriceGuard;
+use parsec_price_guard::{GuardError, OracleConfig, ParsecPriceGuard, ParsecPriceGuardClient};
 use parsec_treasury::{
     authorize_delegated_contexts, DataKey, ParsecTreasury, ParsecTreasuryClient, TreasuryError,
 };
@@ -66,6 +66,9 @@ impl MockOracle {
         })
     }
 }
+
+/// ML-DSA-65 seed of the price guard guardian in the fixture (the offline vault custody key on Testnet).
+const PRICE_GUARD_SEED: [u8; 32] = [0x31; 32];
 
 fn commitment_65(env: &Env, seed: [u8; 32]) -> PqKeyCommitment {
     let sk = ExpandedSigningKey::<MlDsa65>::from_seed(&seed.into());
@@ -155,14 +158,18 @@ fn setup_fixture<'a>() -> Fixture<'a> {
     // XLM = $0.25 (14 decimals)
     MockOracleClient::new(&env, &oracle_id).set(&14, &25_000_000_000_000, &999_990);
 
-    let guard_admin = Address::generate(&env);
     let guard_id = env.register(
         ParsecPriceGuard,
         (
-            &guard_admin,
-            &vec![&env, oracle_id.clone()],
+            &commitment_65(&env, PRICE_GUARD_SEED),
+            &vec![
+                &env,
+                OracleConfig {
+                    oracle: oracle_id.clone(),
+                    max_staleness_secs: 300,
+                },
+            ],
             1u32,
-            300u64,
             500u32,
         ),
     );
@@ -1525,12 +1532,16 @@ fn direct_transfer_as(
     ok
 }
 
-fn assert_buckets(f: &Fixture, cold: i128, reserve: i128, hot: i128) {
+fn assert_tracked(f: &Fixture, cold: i128, reserve: i128, hot: i128) {
     let b = f.treasury.get_bucket_balances(&f.token_id);
     assert_eq!(
         (b.cold_pq, b.tax_reserve, b.agent_hot, b.total_tracked),
         (cold, reserve, hot, cold + reserve + hot)
     );
+}
+
+fn assert_buckets(f: &Fixture, cold: i128, reserve: i128, hot: i128) {
+    assert_tracked(f, cold, reserve, hot);
     assert_eq!(f.token.balance(&f.treasury_id), cold + reserve + hot);
 }
 
@@ -2624,4 +2635,414 @@ fn test_pq_withdraw_mldsa44_works_after_rotation() {
     f.treasury
         .pq_withdraw(&to_w, &f.token_id, &Bucket::ColdPq, &15_000, &1, &sig_44);
     assert_eq!(f.token.balance(&rcpt), 15_000);
+}
+
+// ---------------------------------------------------------------------------------------------
+// PQ guardian path of `__check_auth`: time-locked TaxReserve + bucket accounting.
+// ---------------------------------------------------------------------------------------------
+
+fn pq_sig_over(f: &Fixture, payload: &BytesN<32>) -> Option<PqSignaturePayload> {
+    Some(sign_65(
+        &f.env,
+        f.guardian_seed,
+        &Bytes::from_array(&f.env, &payload.to_array()),
+    ))
+}
+
+/// Runs the vault's `__check_auth` with a valid guardian ML-DSA-65 signature over `contexts`.
+fn pq_check_auth(
+    f: &Fixture,
+    contexts: Vec<Context>,
+) -> Result<(), Result<TreasuryError, soroban_sdk::InvokeError>> {
+    let payload = BytesN::from_array(&f.env, &[0x42; 32]);
+    f.env.try_invoke_contract_check_auth::<TreasuryError>(
+        &f.treasury_id,
+        &payload,
+        pq_sig_over(f, &payload).into_val(&f.env),
+        &contexts,
+    )
+}
+
+fn approve_ctx(f: &Fixture, spender: &Address, amount: i128) -> Context {
+    Context::Contract(ContractContext {
+        contract: f.token_id.clone(),
+        fn_name: symbol_short!("approve"),
+        args: (f.treasury_id.clone(), spender.clone(), amount, 10_000u32).into_val(&f.env),
+    })
+}
+
+/// End to end: the guardian signs a real `SorobanAuthorizationEntry` for
+/// `SAC.transfer(vault, to, amount)` and the transfer is invoked on the SAC.
+fn pq_signed_transfer(f: &Fixture, to: &Address, amount: i128, auth_nonce: i64) -> bool {
+    use soroban_sdk::xdr::{
+        Hash as XdrHash, HashIdPreimage, HashIdPreimageSorobanAuthorization, Limits, WriteXdr,
+    };
+    let args: Vec<Val> = (
+        f.treasury_id.clone(),
+        MuxedAddress::from(to.clone()),
+        amount,
+    )
+        .into_val(&f.env);
+    let sc_args: std::vec::Vec<ScVal> = args
+        .iter()
+        .map(|v| ScVal::try_from_val(&f.env, &v).unwrap())
+        .collect();
+    let invocation = SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: f.token_id.clone().into(),
+            function_name: StringM::try_from("transfer").unwrap().into(),
+            args: sc_args.try_into().unwrap(),
+        }),
+        sub_invocations: VecM::default(),
+    };
+    let expiration = f.env.ledger().sequence() + 100;
+    let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+        network_id: XdrHash(f.env.ledger().network_id().to_array()),
+        nonce: auth_nonce,
+        signature_expiration_ledger: expiration,
+        invocation: invocation.clone(),
+    });
+    let preimage_bytes = WriteXdr::to_xdr(&preimage, Limits::none()).unwrap();
+    let digest: BytesN<32> = f
+        .env
+        .crypto()
+        .sha256(&Bytes::from_slice(&f.env, &preimage_bytes))
+        .into();
+    let sig_val: Val = pq_sig_over(f, &digest).into_val(&f.env);
+    let account: ScAddress = f.treasury_id.clone().into();
+    f.env.set_auths(&[SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: account,
+            nonce: auth_nonce,
+            signature_expiration_ledger: expiration,
+            signature: ScVal::try_from_val(&f.env, &sig_val).unwrap(),
+        }),
+        root_invocation: invocation,
+    }]);
+    let ok = f
+        .token
+        .try_transfer(&f.treasury_id, MuxedAddress::from(to.clone()), &amount)
+        .is_ok();
+    f.env.mock_all_auths();
+    ok
+}
+
+#[test]
+fn test_pq_check_auth_cannot_drain_tax_reserve_before_unlock_and_succeeds_after() {
+    let f = setup_fixture();
+    // 100 XLM -> ColdPq 70, TaxReserve 20, AgentHot 10; TaxReserve unlocks at 1_001_000.
+    deposit_for_agent(&f, 1_000_000_000, 4021);
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+    let to = Address::generate(&f.env);
+    let spender = Address::generate(&f.env);
+
+    // Before unlock: the full vault balance can be neither transferred nor approved.
+    assert_eq!(
+        pq_check_auth(
+            &f,
+            vec![
+                &f.env,
+                transfer_ctx(
+                    &f,
+                    &f.token_id,
+                    &MuxedAddress::from(to.clone()),
+                    1_000_000_000
+                )
+            ]
+        ),
+        Err(Ok(TreasuryError::TaxReserveLocked))
+    );
+    assert_eq!(
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 1_000_000_000)]),
+        Err(Ok(TreasuryError::TaxReserveLocked))
+    );
+    // End to end the real SAC.transfer of the full balance fails, and nothing moves.
+    assert!(!pq_signed_transfer(&f, &to, 1_000_000_000, 11));
+    assert_eq!(f.token.balance(&to), 0);
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+
+    // An approve plus a transfer in one authorization cannot add up past the unlocked buckets.
+    assert_eq!(
+        pq_check_auth(
+            &f,
+            vec![
+                &f.env,
+                approve_ctx(&f, &spender, 400_000_000),
+                transfer_ctx(
+                    &f,
+                    &f.token_id,
+                    &MuxedAddress::from(to.clone()),
+                    500_000_000
+                )
+            ]
+        ),
+        Err(Ok(TreasuryError::TaxReserveLocked))
+    );
+
+    // A real PQ-signed SAC.transfer of 75 XLM succeeds and is debited ColdPq first, then AgentHot.
+    assert!(pq_signed_transfer(&f, &to, 750_000_000, 12));
+    assert_eq!(f.token.balance(&to), 750_000_000);
+    assert_buckets(&f, 0, 200_000_000, 50_000_000);
+    // 6 XLM > the 5 XLM still unlocked: rejected, TaxReserve stays locked.
+    assert!(!pq_signed_transfer(&f, &to, 60_000_000, 13));
+    assert_buckets(&f, 0, 200_000_000, 50_000_000);
+
+    // At tax_unlock_timestamp the same guardian can move the remaining 25 XLM, TaxReserve included.
+    f.env.ledger().set_timestamp(1_001_000);
+    assert!(pq_signed_transfer(&f, &to, 250_000_000, 14));
+    assert_eq!(f.token.balance(&to), 1_000_000_000);
+    assert_buckets(&f, 0, 0, 0);
+}
+
+#[test]
+fn test_pq_check_auth_after_unlock_approve_and_transfer_can_use_full_balance() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 1_000_000_000, 4021);
+    f.env.ledger().set_timestamp(1_001_000);
+    let spender = Address::generate(&f.env);
+    assert_eq!(
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 400_000_000)]),
+        Ok(())
+    );
+    let to = MuxedAddress::from(Address::generate(&f.env));
+    assert_eq!(
+        pq_check_auth(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 600_000_000)]
+        ),
+        Ok(())
+    );
+    // Debited ColdPq, then AgentHot, then the unlocked TaxReserve.
+    let b = f.treasury.get_bucket_balances(&f.token_id);
+    assert_eq!(
+        (b.cold_pq, b.tax_reserve, b.agent_hot, b.total_tracked),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn test_pq_check_auth_untracked_tokens_and_foreign_transfers_unaffected() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 1_000_000_000, 4021);
+    // A token the vault does not track, and a transfer whose `from` is another account.
+    let other_token = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    let stranger = Address::generate(&f.env);
+    let untracked = Context::Contract(ContractContext {
+        contract: other_token,
+        fn_name: symbol_short!("transfer"),
+        args: (f.treasury_id.clone(), stranger.clone(), 5_000_000_000i128).into_val(&f.env),
+    });
+    let foreign = Context::Contract(ContractContext {
+        contract: f.token_id.clone(),
+        fn_name: symbol_short!("transfer"),
+        args: (stranger.clone(), f.treasury_id.clone(), 5_000_000_000i128).into_val(&f.env),
+    });
+    assert_eq!(pq_check_auth(&f, vec![&f.env, untracked, foreign]), Ok(()));
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+}
+
+#[test]
+fn test_compromised_agent_cannot_swap_price_guard_oracle_to_bypass_usd_cap() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 10_000_000_000, 4021); // 1,000 XLM -> AgentHot 100 XLM
+    let agent = Address::generate(&f.env);
+    let rcpt = Address::generate(&f.env);
+    let policy = AgentPolicy {
+        agent: agent.clone(),
+        daily_usd_cap_e7: 50_000_000,  // $5.00
+        per_tx_usd_cap_e7: 10_000_000, // $1.00
+        min_interval_secs: 0,
+        allowlist: vec![&f.env, rcpt.clone()],
+        expires_at: 2_000_000,
+        revoked: false,
+    };
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
+    f.treasury.pq_set_agent_policy(&policy, &0, &sig);
+    let to = MuxedAddress::from(rcpt.clone());
+    let xlm = symbol_short!("XLM");
+
+    // 20 XLM at $0.25 = $5.00 > $1.00 per-tx cap.
+    assert_eq!(
+        f.treasury
+            .try_agent_spend(&agent, &f.token_id, &to, &200_000_000, &xlm),
+        Err(Ok(TreasuryError::PerTxCapExceeded))
+    );
+
+    // The attacker holds the agent and sponsor keys (every classical require_auth passes under
+    // mock_all_auths) and deploys an oracle that prices XLM at $0.00001. The price guard has no
+    // Address admin; its own ML-DSA key fails the guardian commitment.
+    let rigged = f.env.register(MockOracle, ());
+    MockOracleClient::new(&f.env, &rigged).set(&14, &1_000_000_000, &999_990);
+    let guard = ParsecPriceGuardClient::new(&f.env, &f._guard_id);
+    let swap = vec![
+        &f.env,
+        OracleConfig {
+            oracle: rigged,
+            max_staleness_secs: 300,
+        },
+    ];
+    let msg = build_pq_action_message(
+        &f.env,
+        &f._guard_id,
+        &Bytes::from_slice(&f.env, b"set_oracles"),
+        0,
+        &hash_bytes(&f.env, &swap.clone().to_xdr(&f.env)),
+    );
+    let forged = sign_65(&f.env, [0x66; 32], &msg);
+    assert_eq!(
+        guard.try_pq_set_oracles(&swap, &0, &forged),
+        Err(Ok(GuardError::PqAuthFailed))
+    );
+    // Even the vault custody guardian cannot: the guard trusts only its own guardian commitment.
+    let vault_signed = sign_65(&f.env, f.guardian_seed, &msg);
+    assert_eq!(
+        guard.try_pq_set_oracles(&swap, &0, &vault_signed),
+        Err(Ok(GuardError::PqAuthFailed))
+    );
+    assert_eq!(guard.get_oracles().get(0).unwrap().oracle, f.oracle_id);
+
+    // The $1 cap still holds: 20 XLM is still blocked, 2 XLM ($0.50) still passes.
+    assert_eq!(
+        f.treasury
+            .try_agent_spend(&agent, &f.token_id, &to, &200_000_000, &xlm),
+        Err(Ok(TreasuryError::PerTxCapExceeded))
+    );
+    assert_eq!(
+        f.treasury
+            .agent_spend(&agent, &f.token_id, &to, &20_000_000, &xlm),
+        5_000_000
+    );
+}
+
+#[test]
+fn test_pq_allowance_is_debited_so_separate_signatures_cannot_reach_tax_reserve() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 100_000, 1);
+    let spender = Address::generate(&f.env);
+    let to = MuxedAddress::from(Address::generate(&f.env));
+
+    // First signature: an allowance over all of ColdPq + AgentHot uses those buckets up.
+    assert_eq!(
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 80_000)]),
+        Ok(())
+    );
+    assert_tracked(&f, 0, 20_000, 0);
+    // Second signature: nothing but the locked reserve is left to transfer, approve or burn.
+    let burn = |amount: i128| {
+        Context::Contract(ContractContext {
+            contract: f.token_id.clone(),
+            fn_name: symbol_short!("burn"),
+            args: (f.treasury_id.clone(), amount).into_val(&f.env),
+        })
+    };
+    for ctx in [
+        transfer_ctx(&f, &f.token_id, &to, 1),
+        approve_ctx(&f, &spender, 1),
+        burn(1),
+    ] {
+        assert_eq!(
+            pq_check_auth(&f, vec![&f.env, ctx]),
+            Err(Ok(TreasuryError::TaxReserveLocked))
+        );
+    }
+    // Revoking an allowance is always possible.
+    assert_eq!(
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 0)]),
+        Ok(())
+    );
+    assert_tracked(&f, 0, 20_000, 0);
+}
+
+#[test]
+fn test_pq_allowance_before_first_deposit_is_rejected() {
+    let f = setup_fixture();
+    let spender = Address::generate(&f.env);
+    assert_eq!(
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 1)]),
+        Err(Ok(TreasuryError::InsufficientBucketBalance))
+    );
+    // Covered by the buckets once a deposit has funded them.
+    deposit_for_agent(&f, 100_000, 1);
+    assert_eq!(
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 1)]),
+        Ok(())
+    );
+    assert_tracked(&f, 69_999, 20_000, 10_000);
+}
+
+#[test]
+fn test_reconcile_never_credits_funds_a_live_allowance_can_still_pull() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 100_000, 1);
+    let spender = Address::generate(&f.env);
+    let expires = f.env.ledger().sequence() + 50;
+    let ctx = Context::Contract(ContractContext {
+        contract: f.token_id.clone(),
+        fn_name: symbol_short!("approve"),
+        args: (f.treasury_id.clone(), spender.clone(), 80_000i128, expires).into_val(&f.env),
+    });
+    assert_eq!(pq_check_auth(&f, vec![&f.env, ctx]), Ok(()));
+    f.token.approve(&f.treasury_id, &spender, &80_000, &expires);
+    assert_tracked(&f, 0, 20_000, 0);
+
+    let recon = Address::generate(&f.env);
+    f.env.as_contract(&f.treasury_id, || {
+        f.env
+            .storage()
+            .instance()
+            .set(&parsec_treasury::DataKey::Reconciler, &recon);
+    });
+    let reconcile = |amount: i128, tag: u8| {
+        f.treasury.try_reconcile_direct_muxed_deposit(
+            &1,
+            &f.token_id,
+            &amount,
+            &BytesN::from_array(&f.env, &[tag; 32]),
+        )
+    };
+    // The 80,000 stroops are out of the buckets, yet the spender can still pull them.
+    assert_eq!(
+        reconcile(1, 1),
+        Err(Ok(TreasuryError::InsufficientUntrackedBalance))
+    );
+    f.token
+        .transfer_from(&spender, &f.treasury_id, &spender, &30_000);
+    assert_eq!(
+        reconcile(1, 2),
+        Err(Ok(TreasuryError::InsufficientUntrackedBalance))
+    );
+    // Once the allowance expires, exactly its unused part goes back into the buckets.
+    f.env.ledger().set_sequence_number(expires + 1);
+    assert_eq!(
+        reconcile(50_001, 3),
+        Err(Ok(TreasuryError::InsufficientUntrackedBalance))
+    );
+    assert_eq!(reconcile(50_000, 4), Ok(Ok(())));
+    assert_buckets(&f, 35_000, 30_000, 5_000);
+}
+
+#[test]
+fn test_pq_live_allowances_per_token_are_bounded() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 100_000, 1);
+    let approve = || {
+        let spender = Address::generate(&f.env);
+        pq_check_auth(&f, vec![&f.env, approve_ctx(&f, &spender, 1)])
+    };
+    for _ in 0..8 {
+        assert_eq!(approve(), Ok(()));
+    }
+    assert_eq!(approve(), Err(Ok(TreasuryError::TooManyAllowances)));
+    // Expired allowances (ledger 10,000) free their slots.
+    f.env.ledger().set_sequence_number(10_001);
+    let spender = Address::generate(&f.env);
+    let ctx = Context::Contract(ContractContext {
+        contract: f.token_id.clone(),
+        fn_name: symbol_short!("approve"),
+        args: (f.treasury_id.clone(), spender, 1i128, 20_000u32).into_val(&f.env),
+    });
+    assert_eq!(pq_check_auth(&f, vec![&f.env, ctx]), Ok(()));
 }

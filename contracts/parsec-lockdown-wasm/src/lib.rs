@@ -6,11 +6,11 @@ use parsec_types::{
 };
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
-    contract, contracterror, contractimpl, contracttype,
+    contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
     token,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, MuxedAddress, Symbol, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, Symbol, TryFromVal, Val, Vec,
 };
 
 #[contracttype]
@@ -34,6 +34,8 @@ pub enum DataKey {
     ReconciledTx(BytesN<32>),
     TokenSymbol(Address),
     Reconciler,
+    /// Spenders the guardian approved on a token, with each allowance's expiration ledger.
+    PqSpenders(Address),
 }
 
 #[contracttype]
@@ -56,10 +58,200 @@ pub enum LockdownError {
     InsufficientBucketBalance = 15,
     TaxReserveLocked = 16,
     ArithmeticOverflow = 19,
+    TooManyAllowances = 23,
+}
+
+/// Same event as `parsec-treasury::GuardianRotatedEvent`, so indexers see one shape.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianRotatedEvent {
+    pub new_pk_hash: BytesN<32>,
+    pub nonce: u64,
+}
+
+/// Emitted when the guardian revokes an agent while the fleet is locked down.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRevokedEvent {
+    #[topic]
+    pub agent: Address,
+    pub nonce: u64,
 }
 
 #[contract]
 pub struct ParsecLockdownVault;
+
+fn put_persistent<V>(env: &Env, key: &DataKey, val: &V)
+where
+    V: IntoVal<Env, Val>,
+{
+    env.storage().persistent().set(key, val);
+    bump_persistent_ttl(env, key);
+}
+
+fn bucket_balance(env: &Env, bucket: Bucket, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::BucketBalance(bucket, token.clone()))
+        .unwrap_or(0)
+}
+
+/// Same bound as `parsec-treasury`.
+const MAX_PQ_SPENDERS: u32 = 8;
+
+/// Records a guardian-signed allowance so `reconcile_direct_muxed_deposit` never credits funds a
+/// live allowance can still pull. Expired entries are dropped first.
+fn record_pq_spender(
+    env: &Env,
+    token: &Address,
+    spender: Address,
+    expiration_ledger: u32,
+) -> Result<(), LockdownError> {
+    let key = DataKey::PqSpenders(token.clone());
+    let known: Map<Address, u32> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Map::new(env));
+    let now = env.ledger().sequence();
+    let mut live: Map<Address, u32> = Map::new(env);
+    for (addr, expires) in known.iter() {
+        if expires >= now {
+            live.set(addr, expires);
+        }
+    }
+    live.set(spender, expiration_ledger);
+    if live.len() > MAX_PQ_SPENDERS {
+        return Err(LockdownError::TooManyAllowances);
+    }
+    put_persistent(env, &key, &live);
+    Ok(())
+}
+
+/// Mirror of `parsec-treasury`'s PQ bucket firewall, so a vault swapped to the lockdown image
+/// keeps the TaxReserve timelock and bucket accounting on its `__check_auth` PQ path: every
+/// PQ-signed `transfer`, `burn` or `approve` of this vault's balance is debited `ColdPq` first,
+/// then `AgentHot`, then the unlocked `TaxReserve`. Before `tax_unlock_timestamp` it must fit in
+/// `ColdPq + AgentHot`, and an `approve` must always be covered by spendable buckets.
+fn enforce_pq_bucket_firewall(
+    env: &Env,
+    auth_contexts: &Vec<Context>,
+) -> Result<(), LockdownError> {
+    let self_addr = env.current_contract_address();
+    let unlock_ts: u64 = env
+        .storage()
+        .instance()
+        .get(&DataKey::TaxUnlockTimestamp)
+        .unwrap_or(0);
+    let before_unlock = env.ledger().timestamp() < unlock_ts;
+    let transfer_fn = Symbol::new(env, "transfer");
+    let burn_fn = Symbol::new(env, "burn");
+    let approve_fn = Symbol::new(env, "approve");
+    for ctx in auth_contexts.iter() {
+        let call = match ctx {
+            Context::Contract(call) => call,
+            _ => continue,
+        };
+        if call.contract == self_addr {
+            continue;
+        }
+        let token = call.contract.clone();
+        let argc = call.args.len();
+        let (amount_idx, allowance) = if call.fn_name == transfer_fn && argc == 3 {
+            (2, false)
+        } else if call.fn_name == burn_fn && argc == 2 {
+            (1, false)
+        } else if call.fn_name == approve_fn && argc == 4 {
+            (2, true)
+        } else {
+            continue;
+        };
+        let from = call
+            .args
+            .get(0)
+            .and_then(|val| Address::try_from_val(env, &val).ok());
+        if from.as_ref() != Some(&self_addr) {
+            continue;
+        }
+        let amount = call
+            .args
+            .get(amount_idx)
+            .and_then(|val| i128::try_from_val(env, &val).ok())
+            .ok_or(LockdownError::InvalidAmount)?;
+        if amount <= 0 {
+            continue;
+        }
+        let reserve = bucket_balance(env, Bucket::TaxReserve, &token);
+        let reserve_locked = before_unlock && reserve > 0;
+        let mut spendable = bucket_balance(env, Bucket::ColdPq, &token)
+            .checked_add(bucket_balance(env, Bucket::AgentHot, &token))
+            .ok_or(LockdownError::ArithmeticOverflow)?;
+        if !reserve_locked {
+            spendable = spendable
+                .checked_add(reserve)
+                .ok_or(LockdownError::ArithmeticOverflow)?;
+        }
+        if amount > spendable {
+            if reserve_locked {
+                return Err(LockdownError::TaxReserveLocked);
+            }
+            if allowance {
+                return Err(LockdownError::InsufficientBucketBalance);
+            }
+        }
+        if allowance {
+            let spender = call
+                .args
+                .get(1)
+                .and_then(|val| Address::try_from_val(env, &val).ok())
+                .ok_or(LockdownError::InvalidAmount)?;
+            let expiration_ledger = call
+                .args
+                .get(3)
+                .and_then(|val| u32::try_from_val(env, &val).ok())
+                .ok_or(LockdownError::InvalidAmount)?;
+            record_pq_spender(env, &token, spender, expiration_ledger)?;
+        }
+        let mut remaining = amount;
+        let mut debited: i128 = 0;
+        let mut order: Vec<Bucket> = Vec::new(env);
+        order.push_back(Bucket::ColdPq);
+        order.push_back(Bucket::AgentHot);
+        if !reserve_locked {
+            order.push_back(Bucket::TaxReserve);
+        }
+        for bucket in order.iter() {
+            if remaining == 0 {
+                break;
+            }
+            let balance = bucket_balance(env, bucket, &token);
+            if balance <= 0 {
+                continue;
+            }
+            let take = balance.min(remaining);
+            put_persistent(
+                env,
+                &DataKey::BucketBalance(bucket, token.clone()),
+                &(balance - take),
+            );
+            remaining -= take;
+            debited += take;
+        }
+        if debited > 0 {
+            let tracked: i128 = env
+                .storage()
+                .persistent()
+                .get(&DataKey::TotalTracked(token.clone()))
+                .unwrap_or(0);
+            put_persistent(
+                env,
+                &DataKey::TotalTracked(token.clone()),
+                &tracked.saturating_sub(debited).max(0),
+            );
+        }
+    }
+    Ok(())
+}
 
 fn verify_and_advance_pq_nonce(
     env: &Env,
@@ -119,6 +311,8 @@ impl ParsecLockdownVault {
         Err(LockdownError::FleetEmergencyLockdown)
     }
 
+    /// Granting or widening an agent policy stays blocked during a fleet lockdown. To revoke a
+    /// compromised agent, use [`Self::pq_revoke_agent`], which works while locked down.
     pub fn pq_set_agent_policy(
         _env: Env,
         _policy: AgentPolicy,
@@ -126,6 +320,53 @@ impl ParsecLockdownVault {
         _pq_sig: PqSignaturePayload,
     ) -> Result<(), LockdownError> {
         Err(LockdownError::FleetEmergencyLockdown)
+    }
+
+    /// Emergency revocation during a fleet lockdown. Same tag (`rev_agent`), payload
+    /// (`sha256(agent XDR)`) and `PqNonce` as `parsec-treasury::pq_revoke_agent`: sets
+    /// `policy.revoked = true` and `DelegateSigner(agent) = false`, so the leaked agent key is
+    /// already dead (`AgentRevokedOrExpired`) the moment the fleet is restored.
+    pub fn pq_revoke_agent(
+        env: Env,
+        agent: Address,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), LockdownError> {
+        let payload_hash = hash_bytes(&env, &agent.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"rev_agent", nonce, &payload_hash, &pq_sig)?;
+        let policy_key = DataKey::AgentPolicyKey(agent.clone());
+        if let Some(mut policy) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, AgentPolicy>(&policy_key)
+        {
+            policy.revoked = true;
+            put_persistent(&env, &policy_key, &policy);
+        }
+        put_persistent(&env, &DataKey::DelegateSigner(agent.clone()), &false);
+        AgentRevokedEvent { agent, nonce }.publish(&env);
+        Ok(())
+    }
+
+    /// Guardian rotation during a fleet lockdown. Same tag (`rot_guard`), payload
+    /// (`sha256(new_guardian XDR)`) and `PqNonce` as `parsec-treasury::pq_rotate_guardian`.
+    pub fn pq_rotate_guardian(
+        env: Env,
+        new_guardian: PqKeyCommitment,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), LockdownError> {
+        let payload_hash = hash_bytes(&env, &new_guardian.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"rot_guard", nonce, &payload_hash, &pq_sig)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::Guardian, &new_guardian);
+        GuardianRotatedEvent {
+            new_pk_hash: new_guardian.pk_hash,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
     }
 
     pub fn agent_spend(
@@ -243,7 +484,7 @@ impl ParsecLockdownVault {
     }
 
     // Read-only views with the same signatures as `parsec-treasury`, so dashboards, guard
-    // checks and judges keep reading policies, sub-account totals and token bindings while the
+    // checks and visitors keep reading policies, sub-account totals and token bindings while the
     // fleet is locked down. None of them can move funds.
 
     pub fn get_subaccount_total(env: Env, muxed_id: u64, token: Address) -> i128 {
@@ -285,13 +526,14 @@ impl CustomAccountInterface for ParsecLockdownVault {
         env: Env,
         signature_payload: Hash<32>,
         signatures: Option<PqSignaturePayload>,
-        _auth_contexts: Vec<Context>,
+        auth_contexts: Vec<Context>,
     ) -> Result<(), LockdownError> {
         let pq_sig = signatures.ok_or(LockdownError::FleetEmergencyLockdown)?;
         let guardian: PqKeyCommitment = env.storage().instance().get(&DataKey::Guardian).unwrap();
         let msg = Bytes::from_array(&env, &signature_payload.to_array());
         verify_pq_commitment_and_sig(&env, &guardian, &msg, &pq_sig)
-            .map_err(|_| LockdownError::PqAuthFailed)
+            .map_err(|_| LockdownError::PqAuthFailed)?;
+        enforce_pq_bucket_firewall(&env, &auth_contexts)
     }
 }
 
@@ -639,5 +881,175 @@ mod tests {
             client.try_pq_detach_from_fleet(&h, &0, &bad_sig),
             Err(Ok(LockdownError::PqAuthFailed))
         );
+    }
+
+    fn sign_action(
+        env: &Env,
+        seed: [u8; 32],
+        id: &Address,
+        tag: &[u8],
+        nonce: u64,
+        raw: &Bytes,
+    ) -> PqSignaturePayload {
+        let msg = build_pq_action_message(
+            env,
+            id,
+            &Bytes::from_slice(env, tag),
+            nonce,
+            &hash_bytes(env, raw),
+        );
+        sign_65(env, seed, &msg).1
+    }
+
+    #[test]
+    fn test_lockdown_wasm_revokes_agent_and_rotates_guardian_while_locked() {
+        let env = Env::default();
+        let id = env.register(ParsecLockdownVault, ());
+        let client = ParsecLockdownVaultClient::new(&env, &id);
+        let seed = [7u8; 32];
+        let (guardian, _) = sign_65(&env, seed, &Bytes::from_slice(&env, b"init"));
+        let agent = Address::generate(&env);
+        let policy = AgentPolicy {
+            agent: agent.clone(),
+            daily_usd_cap_e7: 50_000_000,
+            per_tx_usd_cap_e7: 10_000_000,
+            min_interval_secs: 0,
+            allowlist: Vec::new(&env),
+            expires_at: 9_999_999,
+            revoked: false,
+        };
+        env.as_contract(&id, || {
+            env.storage().instance().set(&DataKey::Guardian, &guardian);
+            env.storage().instance().set(&DataKey::PqNonce, &3u64);
+            env.storage()
+                .persistent()
+                .set(&DataKey::AgentPolicyKey(agent.clone()), &policy);
+            env.storage()
+                .persistent()
+                .set(&DataKey::DelegateSigner(agent.clone()), &true);
+        });
+
+        // Wrong nonce and wrong key are rejected.
+        let agent_raw = agent.clone().to_xdr(&env);
+        let bad = sign_action(&env, [9u8; 32], &id, b"rev_agent", 3, &agent_raw);
+        assert_eq!(
+            client.try_pq_revoke_agent(&agent, &3, &bad),
+            Err(Ok(LockdownError::PqAuthFailed))
+        );
+        let good = sign_action(&env, seed, &id, b"rev_agent", 3, &agent_raw);
+        assert_eq!(
+            client.try_pq_revoke_agent(&agent, &2, &good),
+            Err(Ok(LockdownError::InvalidNonce))
+        );
+
+        client.pq_revoke_agent(&agent, &3, &good);
+        assert!(client.get_agent_policy(&agent).unwrap().revoked);
+        let delegate: bool = env.as_contract(&id, || {
+            env.storage()
+                .persistent()
+                .get(&DataKey::DelegateSigner(agent.clone()))
+                .unwrap()
+        });
+        assert!(!delegate);
+        assert_eq!(client.get_nonce(), 4);
+
+        // Rotate to a fresh ML-DSA-65 guardian; the old key loses control immediately.
+        let new_seed = [8u8; 32];
+        let (new_guardian, _) = sign_65(&env, new_seed, &Bytes::from_slice(&env, b"init"));
+        let rot = sign_action(
+            &env,
+            seed,
+            &id,
+            b"rot_guard",
+            4,
+            &new_guardian.clone().to_xdr(&env),
+        );
+        client.pq_rotate_guardian(&new_guardian, &4, &rot);
+        assert_eq!(client.get_guardian(), new_guardian);
+        let other = Address::generate(&env);
+        let other_raw = other.clone().to_xdr(&env);
+        let old_key = sign_action(&env, seed, &id, b"rev_agent", 5, &other_raw);
+        assert_eq!(
+            client.try_pq_revoke_agent(&other, &5, &old_key),
+            Err(Ok(LockdownError::PqAuthFailed))
+        );
+        let new_key = sign_action(&env, new_seed, &id, b"rev_agent", 5, &other_raw);
+        client.pq_revoke_agent(&other, &5, &new_key);
+        assert_eq!(client.get_nonce(), 6);
+    }
+
+    #[test]
+    fn test_lockdown_wasm_check_auth_keeps_tax_reserve_timelock() {
+        let env = Env::default();
+        env.ledger().set_timestamp(1_000_000);
+        let token_id = env
+            .register_stellar_asset_contract_v2(Address::generate(&env))
+            .address();
+        let id = env.register(ParsecLockdownVault, ());
+        let client = ParsecLockdownVaultClient::new(&env, &id);
+        let seed = [7u8; 32];
+        let (guardian, _) = sign_65(&env, seed, &Bytes::from_slice(&env, b"init"));
+        env.as_contract(&id, || {
+            env.storage().instance().set(&DataKey::Guardian, &guardian);
+            env.storage()
+                .instance()
+                .set(&DataKey::TaxUnlockTimestamp, &1_005_000u64);
+            for (bucket, amount) in [
+                (Bucket::ColdPq, 70_000i128),
+                (Bucket::TaxReserve, 20_000),
+                (Bucket::AgentHot, 10_000),
+            ] {
+                env.storage()
+                    .persistent()
+                    .set(&DataKey::BucketBalance(bucket, token_id.clone()), &amount);
+            }
+            env.storage()
+                .persistent()
+                .set(&DataKey::TotalTracked(token_id.clone()), &100_000i128);
+        });
+        let payload = BytesN::from_array(&env, &[0x11; 32]);
+        let check = |fn_name: &str, amount: i128| {
+            let to = Address::generate(&env);
+            let ctx = Context::Contract(soroban_sdk::auth::ContractContext {
+                contract: token_id.clone(),
+                fn_name: Symbol::new(&env, fn_name),
+                args: match fn_name {
+                    "approve" => (id.clone(), to, amount, 10_000u32).into_val(&env),
+                    "burn" => (id.clone(), amount).into_val(&env),
+                    _ => (id.clone(), to, amount).into_val(&env),
+                },
+            });
+            let (_, sig) = sign_65(&env, seed, &Bytes::from_array(&env, &[0x11; 32]));
+            let sig: Option<PqSignaturePayload> = Some(sig);
+            let mut ctxs = Vec::new(&env);
+            ctxs.push_back(ctx);
+            env.try_invoke_contract_check_auth::<LockdownError>(
+                &id,
+                &payload,
+                sig.into_val(&env),
+                &ctxs,
+            )
+        };
+        assert_eq!(
+            check("transfer", 100_000),
+            Err(Ok(LockdownError::TaxReserveLocked))
+        );
+        // An allowance uses the buckets up, so a second signature cannot reach the reserve.
+        assert!(check("approve", 50_000).is_ok());
+        for fn_name in ["transfer", "approve", "burn"] {
+            assert_eq!(
+                check(fn_name, 30_001),
+                Err(Ok(LockdownError::TaxReserveLocked))
+            );
+        }
+        assert!(check("transfer", 30_000).is_ok());
+        let b = client.get_bucket_balances(&token_id);
+        assert_eq!(
+            (b.cold_pq, b.tax_reserve, b.agent_hot, b.total_tracked),
+            (0, 20_000, 0, 20_000)
+        );
+        env.ledger().set_timestamp(1_005_000);
+        assert!(check("transfer", 20_000).is_ok());
+        assert_eq!(client.get_bucket_balances(&token_id).total_tracked, 0);
     }
 }

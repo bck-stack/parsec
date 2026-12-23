@@ -41,7 +41,7 @@ export type TelegramCommandName = (typeof TELEGRAM_COMMANDS)[number]["command"];
 export const TELEGRAM_CALLBACKS = ["cb:fleet", "cb:check:<amount>", "cb:stats", "cb:proofs", "cb:help"] as const;
 
 /** Mini App deep links: `?tab=` values understood by the web app (`apps/web/src/App.tsx`). */
-export const TELEGRAM_MINI_APP_TABS = ["vault", "redteam", "qday", "mpp", "proofs"] as const;
+export const TELEGRAM_MINI_APP_TABS = ["vault", "redteam", "qday", "deploy", "mpp", "proofs"] as const;
 export type TelegramMiniAppTab = (typeof TELEGRAM_MINI_APP_TABS)[number];
 
 export interface ParsedTelegramCommand {
@@ -358,20 +358,17 @@ function helpCard(deps: TelegramBotDeps): Card {
 function startCard(deps: TelegramBotDeps): Card {
   return {
     text: [
-      `<b>PARSEC</b> · treasury guard for AI agents on Stellar ${escapeHtml(deps.deployment.network || "testnet")}`,
+      "<b>PARSEC</b> · a treasury guard for AI agents",
       "",
-      "<b>CAP</b>    hard per-transaction USD cap on every agent spend, enforced on-chain",
-      "<b>SPLIT</b>  every deposit lands 70/20/10 in cold / tax / agent buckets",
-      "<b>FREEZE</b> the whole fleet locks down in 1 ledger (CAP-85, ML-DSA-65 guardian)",
+      "An AI agent holds the key to a wallet, and nobody told it what it may spend. Try to talk it into overspending.",
       "",
-      "<b>COMMANDS</b> · read-only, nothing is signed or submitted",
-      ...commandList(),
+      "The wallet on Stellar refuses whatever breaks its limits: $1 per payment, $5 per day, approved addresses only.",
       "",
-      "Interactive demos (Red-Team, Q-Day lockdown, client-signed MPP stream) run in the Mini App.",
+      `Stellar ${escapeHtml(deps.deployment.network || "testnet")}, test money. Or ask here: /check 20, /fleet, /stats, /proofs, /help`,
     ].join("\n"),
     replyMarkup: keyboard([
-      [miniAppButton(deps, "Open Parsec Mission Control")],
-      [miniAppButton(deps, "Red-Team Simulator", { tab: "redteam" }), miniAppButton(deps, "Live Proofs", { tab: "proofs" })],
+      [miniAppButton(deps, "Talk to the Agent")],
+      [miniAppButton(deps, "Deploy Your Own Vault", { tab: "deploy" }), miniAppButton(deps, "Live Proofs", { tab: "proofs" })],
       quickRow(),
     ]),
   };

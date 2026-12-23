@@ -220,14 +220,14 @@ describe("Telegram inline keyboards", () => {
     expect(telegramMiniAppUrl("https://parsec.test/")).toBe("https://parsec.test/?tg=1");
     expect(app({ tab: "redteam" })).toBe("https://parsec.test/?tg=1&tab=redteam");
     expect(app({ view: "stats" })).toBe("https://parsec.test/?tg=1&view=stats");
-    expect(TELEGRAM_MINI_APP_TABS).toEqual(["vault", "redteam", "qday", "mpp", "proofs"]);
+    expect(TELEGRAM_MINI_APP_TABS).toEqual(["vault", "redteam", "qday", "deploy", "mpp", "proofs"]);
   });
 
   it("attaches web_app buttons on an HTTPS origin, exactly as specified per command", async () => {
     expect(layout((await buildTelegramReply("/start", deps())).replyMarkup)).toEqual([
-      [["Open Parsec Mission Control", app()]],
+      [["Talk to the Agent", app()]],
       [
-        ["Red-Team Simulator", app({ tab: "redteam" })],
+        ["Deploy Your Own Vault", app({ tab: "deploy" })],
         ["Live Proofs", app({ tab: "proofs" })],
       ],
       [
@@ -293,7 +293,7 @@ describe("Telegram inline keyboards", () => {
   it("uses plain url buttons in group chats, where Telegram rejects web_app buttons", async () => {
     const r = await buildTelegramReply("/start", deps({ chatType: "supergroup" }));
     const links = buttons(r.replyMarkup).filter((b) => !b.callback_data);
-    expect(links.map((b) => b.url)).toEqual([`${HTTPS}/`, `${HTTPS}/?tab=redteam`, `${HTTPS}/?tab=proofs`]);
+    expect(links.map((b) => b.url)).toEqual([`${HTTPS}/`, `${HTTPS}/?tab=deploy`, `${HTTPS}/?tab=proofs`]);
     expect(links.some((b) => b.web_app)).toBe(false);
   });
 });
@@ -402,7 +402,7 @@ describe("GET /api/telegram/status Mini App metadata", () => {
       parseMode: "HTML",
       readOnly: true,
     });
-    expect(https.miniAppTabs).toEqual(["vault", "redteam", "qday", "mpp", "proofs"]);
+    expect(https.miniAppTabs).toEqual(["vault", "redteam", "qday", "deploy", "mpp", "proofs"]);
     expect(https.callbacks).toEqual([...TELEGRAM_CALLBACKS]);
     expect(https.commands).toHaveLength(6);
     const local = (await request(app).get("/api/telegram/status").set("Host", "127.0.0.1:8787")).body;

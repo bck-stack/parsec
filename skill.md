@@ -6,7 +6,7 @@ Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a tra
 
 Development timeline: Built locally before the first commit; the later commits are fixes and hardening.
 
-Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs` as HTML cards with inline buttons). Its Mini App opens Mission Control at `/?tg=1` with deep links `?tab=vault|redteam|qday|mpp|proofs` and `?view=stats`; `GET /api/telegram/status` returns the `menuButtonUrl`.
+Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs` as HTML cards with inline buttons). Its Mini App opens Mission Control at `/?tg=1` with deep links `?tab=vault|redteam|qday|deploy|mpp|proofs` and `?view=stats`; `GET /api/telegram/status` returns the `menuButtonUrl`.
 
 ## 0. Discover the deployment in one call
 

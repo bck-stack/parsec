@@ -427,12 +427,12 @@ describe("Telegram command replies (no live token)", () => {
     };
   }
 
-  it("/start explains Parsec and lists every command", async () => {
+  it("/start explains Parsec in plain words and names every other command", async () => {
     const r = await buildTelegramReply("/start", deps());
     expect(r.command).toBe("start");
     expect(r.text).toContain("treasury guard for AI agents");
     expect(r.parseMode).toBe("HTML");
-    for (const c of TELEGRAM_COMMANDS) expect(r.text).toContain(escapeHtml(c.usage));
+    for (const c of TELEGRAM_COMMANDS) if (c.command !== "start") expect(r.text).toContain(`/${c.command}`);
   });
 
   it("/help lists every command", async () => {

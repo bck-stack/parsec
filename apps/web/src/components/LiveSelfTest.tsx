@@ -67,7 +67,7 @@ function shortCode(errorCode: string): string {
  * Runs 5 read-only checks against the live Testnet deployment: Soroban simulations and a
  * local hash recomputation. Nothing is submitted, so 0 XLM is spent and the fleet stays NORMAL.
  */
-export function JudgeSelfTest({ mode }: { mode: UiMode }) {
+export function LiveSelfTest({ mode }: { mode: UiMode }) {
   const plain = mode === "plain";
   const labels = CHECK_LABELS[mode];
   const [rows, setRows] = useState<CheckRow[]>(idleRows);
@@ -173,7 +173,7 @@ export function JudgeSelfTest({ mode }: { mode: UiMode }) {
   const allPassed = summary !== null && summary.passed === CHECK_COUNT;
 
   return (
-    <section className="space-y-3 rounded-xl border border-[#F59E0B]/30 bg-[#111622] px-4 py-3" data-testid="judge-self-test">
+    <section className="space-y-3 rounded-xl border border-[#F59E0B]/30 bg-[#111622] px-4 py-3" data-testid="live-self-test">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-sm font-semibold text-[#F4F1EA]">5-second live self-test</div>

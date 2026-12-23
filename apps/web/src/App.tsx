@@ -1,24 +1,27 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   PARSEC_MLDSA_CONTEXT,
   buildPqActionMessage,
   buildPqWithdrawPayloadHash,
   bytesToHex,
+  ed25519PublicKeyFromSeed,
   encodeSubAccountAddress,
+  generateEphemeralEd25519Seed,
   hexToBytes,
   isValidMuxedContract,
   pqKeyCommitment,
   signVoucherBatch,
 } from "@parsec/sdk/browser";
+import { DeployOwnVault } from "./components/DeployOwnVault.js";
+import { X402Arena } from "./components/X402Arena.js";
 import { AgentQuickConnect } from "./components/AgentQuickConnect.js";
 import { CpuCostComparison } from "./components/CpuCostComparison.js";
 import { FleetCalculator } from "./components/FleetCalculator.js";
 import { StatsView } from "./components/StatsView.js";
-import { COPY, MODE_STORAGE_KEY, type MissionTab, type UiMode, initialMode } from "./copy.js";
+import { COPY, MISSION_TABS, MODE_STORAGE_KEY, type MissionTab, type UiMode, initialMode } from "./copy.js";
 import { FleetTopology } from "./components/FleetTopology.js";
-import { JudgeSelfTest } from "./components/JudgeSelfTest.js";
+import { LiveSelfTest } from "./components/LiveSelfTest.js";
 import { LockdownBanner } from "./components/LockdownBanner.js";
 import { MuxedAddressStudio } from "./components/MuxedAddressStudio.js";
 import { PolicyBuilder } from "./components/PolicyBuilder.js";
@@ -36,7 +39,7 @@ const ED25519_BASELINE_FALLBACK = 820_000;
 const TELEGRAM_BOT_URL = "https://t.me/parsec_treasury_bot";
 const STREAM_TOKENS = 40;
 
-/** `GET /api/mpp/session`: what a client-signed voucher batch must match. */
+/** `POST /api/mpp/session`: the registered ephemeral session and what its vouchers must match. */
 interface MppSessionInfo {
   networkPassphrase: string;
   channelContract: string;
@@ -45,7 +48,19 @@ interface MppSessionInfo {
   startStroops: string;
   rateStroopsPerToken: string;
   maxTokens: number;
-  demoSignerMatchesChannel: boolean;
+  sessionId: string;
+  serverCountersign: boolean;
+}
+
+/**
+ * Ephemeral Ed25519 voucher key for this browser session: generated from the platform CSPRNG on
+ * first use and kept only in memory. No voucher seed is shipped in this bundle; the API only ever
+ * sees the public key (`POST /api/mpp/session`).
+ */
+let browserSessionSeed: Uint8Array | null = null;
+function sessionVoucherSeed(): Uint8Array {
+  browserSessionSeed ??= generateEphemeralEd25519Seed();
+  return browserSessionSeed;
 }
 
 /** [attack id, label, expected verdict (technical), expected verdict (plain)] */
@@ -117,11 +132,15 @@ const DEEP_LINK_TABS: Record<string, MissionTab | "proofs"> = {
   redteam: "redteam",
   qday: "qday",
   lockdown: "qday",
-  vault: "muxed",
-  muxed: "muxed",
+  firewall: "redteam",
+  x402: "redteam",
+  deploy: "deploy",
+  vault: "stream",
+  muxed: "stream",
+  recovery: "stream",
   proofs: "proofs",
 };
-const TAB_DEEP_LINK: Record<MissionTab, string> = { stream: "mpp", redteam: "redteam", qday: "qday", muxed: "vault" };
+const TAB_DEEP_LINK: Record<MissionTab, string> = { redteam: "redteam", qday: "qday", deploy: "deploy", stream: "mpp" };
 
 /** Initial `?tab=` deep link: a lifecycle tab, or `proofs` to scroll to the Proof Ledger. */
 function readDeepLinkTab(): MissionTab | "proofs" | null {
@@ -361,7 +380,7 @@ export default function App() {
   const [deepLink] = useState(readDeepLinkTab);
   const [inTelegram] = useState(isTelegramMiniApp);
   const [activeTab, setActiveTabState] = useState<MissionTab>(() =>
-    deepLink && deepLink !== "proofs" ? deepLink : "stream"
+    deepLink && deepLink !== "proofs" ? deepLink : "redteam"
   );
   const [fleetDrawerOpen, setFleetDrawerOpen] = useState(deepLink === "qday");
   const [statsPayload, setStatsPayload] = useState<StatsPayload | null>(null);
@@ -383,6 +402,8 @@ export default function App() {
   const [streamError, setStreamError] = useState<string | null>(null);
   /** Who signed the vouchers of the last stream: this browser (client) or the legacy server path. */
   const [voucherSigner, setVoucherSigner] = useState<"client" | "server" | null>(null);
+  /** `POST /api/mpp/session` id of this browser's ephemeral voucher key (sent again on settle). */
+  const [mppSessionId, setMppSessionId] = useState<string | null>(null);
 
   // Tab 2: Red-team arena
   const [redteamBusy, setRedteamBusy] = useState<string | null>(null);
@@ -555,7 +576,7 @@ export default function App() {
     setVoucherSigHex(payload.voucherSigHex);
   };
 
-  /** Legacy server-signed stream, used only when the channel key is not the public demo signer. */
+  /** Legacy server-signed stream, used only when no session key can be registered. */
   const startServerSignedStream = () => {
     const url = `/api/mpp/stream?prompt=${encodeURIComponent(prompt)}&maxTokens=${STREAM_TOKENS}`;
     const es = new EventSource(url);
@@ -573,9 +594,9 @@ export default function App() {
   };
 
   /**
-   * Client-signed stream: this browser signs one Ed25519 voucher per token with the public demo
-   * channel key, and the server verifies each signature against the channel's on-chain
-   * commitment key before it releases the matching token. The server never holds the key.
+   * Client-signed stream: this browser signs one Ed25519 voucher per token with its own
+   * ephemeral session key, and the server verifies each signature against the registered public
+   * key before it releases the matching token. Settlement is countersigned by the channel key.
    */
   const startClientSignedStream = async (session: MppSessionInfo) => {
     const vouchers = signVoucherBatch({
@@ -586,7 +607,7 @@ export default function App() {
       startSeq: session.startSeq,
       startStroops: session.startStroops,
       count: Math.min(STREAM_TOKENS, session.maxTokens),
-      ed25519Seed32: hexToBytes(DEMO_MPP_ED25519_SEED_HEX),
+      ed25519Seed32: sessionVoucherSeed(),
     });
     const res = await fetch("/api/mpp/stream", {
       method: "POST",
@@ -596,6 +617,7 @@ export default function App() {
         channelId: session.channelId,
         startSeq: session.startSeq,
         startStroops: session.startStroops,
+        sessionId: session.sessionId,
         vouchers,
       }),
     });
@@ -638,9 +660,14 @@ export default function App() {
     setUsdCost(null);
     setStreaming(true);
     try {
-      const sessionRes = await fetch("/api/mpp/session");
-      const session = sessionRes.ok ? ((await sessionRes.json()) as MppSessionInfo) : null;
-      if (session?.demoSignerMatchesChannel) {
+      const sessionRes = await fetch("/api/mpp/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionPkHex: bytesToHex(ed25519PublicKeyFromSeed(sessionVoucherSeed())) }),
+      });
+      const session = sessionRes.status === 201 ? ((await sessionRes.json()) as MppSessionInfo) : null;
+      if (session?.sessionId) {
+        setMppSessionId(session.sessionId);
         setVoucherSigner("client");
         await startClientSignedStream(session);
         setStreaming(false);
@@ -667,12 +694,14 @@ export default function App() {
           cumulativeStroops,
           seq: streamSeq,
           signatureHex: voucherSigHex,
+          ...(voucherSigner === "client" && mppSessionId ? { sessionId: mppSessionId } : {}),
         }),
       });
       const body = await res.json();
       if (!res.ok) {
         throw new Error(body.error || "Settlement failed");
       }
+      setMppSessionId(null);
       setSettleResult(body as SettleResult);
       setVoucherSigHex("");
       await refreshState();
@@ -968,7 +997,7 @@ export default function App() {
           onRestore={() => void executeQdayAction(true)}
         />
 
-        <JudgeSelfTest mode={mode} />
+        <LiveSelfTest mode={mode} />
 
         <section
           data-testid="fleet-strip"
@@ -1094,7 +1123,7 @@ export default function App() {
             {copy.lifecycle}
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {(["stream", "redteam", "qday", "muxed"] as MissionTab[])
+            {MISSION_TABS
               .map((id) => [id, ...copy.tabs[id]] as [MissionTab, string, string])
               .map(([id, label, caption]) => (
               <button
@@ -1161,10 +1190,11 @@ export default function App() {
                 </div>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-400">
-                Client-signed monotonic Ed25519 voucher batch (verified per token before release). Your browser signs
-                one voucher per token with the public Testnet demo channel key; the API checks each signature against
-                the channel&apos;s on-chain commitment key before it releases that token, and never holds the key. The
-                tokens come from a deterministic text corpus, not a hosted language model.
+                Client-signed monotonic Ed25519 voucher batch (verified per token before release). Your browser
+                generates a fresh Ed25519 session key, registers only its public key, and signs one voucher per token;
+                the API checks each signature before it releases that token. On settle the API countersigns the last
+                verified voucher with the private channel key. No voucher seed is published or bundled. The tokens come
+                from a deterministic text corpus, not a hosted language model.
               </p>
               <div className="flex flex-wrap gap-3">
                 <button
@@ -1260,6 +1290,18 @@ export default function App() {
 
         {activeTab === "redteam" && (
           <section className="grid gap-6 lg:grid-cols-2">
+            <div className="min-w-0 lg:col-span-2">
+              <Panel
+                title={copy.panels.x402}
+                aside={
+                  <span className="whitespace-nowrap rounded bg-[#10B981]/15 px-2 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                    LIVE x402 v2
+                  </span>
+                }
+              >
+                <X402Arena state={state} mode={mode} />
+              </Panel>
+            </div>
             <div className="min-w-0 lg:col-span-2">
               <Panel
                 title={copy.panels.calculator}
@@ -1535,7 +1577,15 @@ export default function App() {
           </section>
         )}
 
-        {activeTab === "muxed" && (
+        {activeTab === "deploy" && (
+          <section className="grid gap-6">
+            <Panel title={copy.panels.deploy}>
+              <DeployOwnVault state={state} mode={mode} />
+            </Panel>
+          </section>
+        )}
+
+        {activeTab === "stream" && (
           <section className="grid gap-6 lg:grid-cols-2">
             <Panel title={copy.panels.deposit}>
               <label className="block text-xs text-slate-400">

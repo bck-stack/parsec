@@ -32,7 +32,9 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
   const vaults = state?.vaults ?? [];
   const nodes = [0, 1, 2].map((i) => vaults[i]);
   const xs = [110, 320, 530];
-  const fleetSize = state?.fleet?.fleetSize ?? 3;
+  const fleetSize = state?.fleet?.fleetSize ?? state?.fleetSize ?? 3;
+  const extraVaults = Math.max(0, fleetSize - 3);
+  const lockdownCpu = state?.fleetLockdownCpu ?? null;
 
   const pointerLabel = pending
     ? "Loading live Testnet state..."
@@ -87,7 +89,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
                 </>
               )}
               <span className="whitespace-nowrap text-slate-400">
-                {plain ? `· 1 step freezes all ${fleetSize}` : "· O(1) · 1 ledger"}
+                {plain ? `· 1 step freezes all ${fleetSize}` : `· O(1) · freezes all ${fleetSize} in one ledger`}
               </span>
             </>
           )}
@@ -103,7 +105,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
             ? "Fleet map loading live Testnet state"
             : plain
               ? `Shared safety controller for ${fleetSize} wallets`
-              : `Fleet manager pointing to ${wasmName} for 3 vaults`
+              : `Fleet manager pointing to ${wasmName} for ${fleetSize} vaults`
         }
       >
         {/* Manager -> ExternalRef */}
@@ -187,6 +189,23 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
           );
         })}
       </svg>
+      <div
+        className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#090C12] px-3 py-2 text-[11px]"
+        data-testid="fleet-25-proof"
+      >
+        <span className="font-semibold text-[#F4F1EA]">
+          {fleetSize} vaults frozen in 1 ledger
+          {extraVaults > 0 ? (
+            <span className="font-normal text-slate-400"> · Alpha, Beta, Gamma shown + {extraVaults} more on the same pointer</span>
+          ) : null}
+        </span>
+        {lockdownCpu ? (
+          <span className="mono-tabular text-slate-400">
+            live CPU: {lockdownCpu.vaults3.toLocaleString("en-US")} @ 3 vaults vs{" "}
+            {lockdownCpu.vaults25.toLocaleString("en-US")} @ {fleetSize} vaults (O(1))
+          </span>
+        ) : null}
+      </div>
     </section>
   );
 }

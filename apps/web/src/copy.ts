@@ -1,5 +1,7 @@
 export type UiMode = "plain" | "technical";
-export type MissionTab = "stream" | "redteam" | "qday" | "muxed";
+/** Mission Control tabs, in display order: firewall first, then fleet freeze, self-service, proofs. */
+export type MissionTab = "redteam" | "qday" | "deploy" | "stream";
+export const MISSION_TABS: readonly MissionTab[] = ["redteam", "qday", "deploy", "stream"];
 
 export const MODE_STORAGE_KEY = "parsec.mode";
 
@@ -29,6 +31,8 @@ interface ModeCopy {
     stream: string;
     meter: string;
     studio: string;
+    x402: string;
+    deploy: string;
     calculator: string;
     simulator: string;
     redteam: string;
@@ -50,18 +54,20 @@ export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
     heroTitle: "Cap what your AI agents spend.",
     heroSubtitle:
-      "Set hard dollar caps, split incoming funds automatically across cold, ops, and agent buckets, and freeze every wallet in 5 seconds if a key leaks.",
+      "Hard dollar caps priced by two independent oracles, automatic cold / tax / agent buckets, and one quantum-safe switch that freezes all 25 wallets in a single ledger if a key leaks.",
     lifecycle: "How Parsec protects your agents' money",
     tabs: {
-      stream: ["1. Fund & Pay", "Auto-split deposits, pay per token"],
-      redteam: ["2. Limits & Safety", "Risk calculator, caps, blocked attacks"],
-      qday: ["3. Emergency Freeze", "Freeze every wallet in one step"],
-      muxed: ["4. Withdraw Anytime", "Offline file, no server needed"],
+      redteam: ["1. Agent Spend Firewall", "Live caps + x402 attack arena"],
+      qday: ["2. 25-Wallet Freeze", "One quantum-safe switch, 1 ledger"],
+      deploy: ["3. Deploy Your Own Vault", "Your key, your caps, live Testnet"],
+      stream: ["4. Proofs, 402 & Recovery", "Pay per token, withdraw offline"],
     },
     panels: {
       stream: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
       meter: "Live payment meter",
       studio: "Unique Deposit Addresses (No Memos)",
+      x402: "x402 Attack Arena: a paid API asks your agent for money",
+      deploy: "Deploy Your Own Vault (self-service, live Testnet)",
       calculator: "How much could a leaked agent key cost you?",
       simulator: "Try a spend against the live limits",
       redteam: "Attack the wallet (live simulation, nothing sent)",
@@ -80,20 +86,22 @@ export const COPY: Record<UiMode, ModeCopy> = {
     },
   },
   technical: {
-    heroTitle: "Post-Quantum AI Agent Fleet Custody on Stellar Protocol 30.",
+    heroTitle: "Cap what your AI agents spend: post-quantum agent custody on Stellar Protocol 30.",
     heroSubtitle:
-      "CAP-87 ML-DSA-44/65/87 guardian auth, CAP-84 W... sub-account waterfall, CAP-71 delegated policies, SEP-40 Reflector guard, and 1-block CAP-85 ExternalRef fleet lockdown.",
+      "CAP-71 delegated USD caps priced by a Reflector + RedStone quorum of 2, CAP-87 ML-DSA-65 guardians (36-byte commitments), CAP-84 70/20/10 bucket firewall, and a CAP-85 ExternalRef lockdown of 25 vaults in 1 ledger.",
     lifecycle: "AI Agent Treasury Guard lifecycle",
     tabs: {
-      stream: ["1. Fund & Pay", "CAP-84 W... 70/20/10 + HTTP 402 MPP"],
-      redteam: ["2. Enforce Limits", "Exposure Calc + Simulator + Red-Team"],
-      qday: ["3. Emergency Freeze", "CAP-87 ML-DSA-65 + CAP-85 1-Block Lockdown"],
-      muxed: ["4. Sovereign Exit", "W... Studio + 0-CDN Recovery + Parity"],
+      redteam: ["1. AI Agent Spend Firewall", "CAP-71 caps + x402 Attack Arena"],
+      qday: ["2. 25-Vault PQ Lockdown", "ML-DSA-65 + CAP-85, O(1), 1 ledger"],
+      deploy: ["3. Deploy Your Own Vault", "Browser ML-DSA-65 + USD caps"],
+      stream: ["4. Proof Ledger + HTTP 402", "MPP channel + 0-CDN recovery"],
     },
     panels: {
       stream: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
       meter: "Live off-chain voucher telemetry",
       studio: "CAP-84 W... Sub-Account Studio (derive, QR, decode)",
+      x402: "x402 Attack Arena (@x402/stellar exact, live Testnet)",
+      deploy: "Deploy Your Own Vault (POST /api/vaults/deploy-custom)",
       calculator: "Fleet Exposure & Rent Savings Calculator (per-tx cap, CAP-85, CAP-87)",
       simulator: "Live Policy Simulator (Vault Alpha agent_spend)",
       redteam: "Red-Team presets (live Soroban simulation)",

@@ -223,6 +223,7 @@ const PROOF_ORDER: Array<[string, string]> = [
   ["agentSpend", "agent_spend"],
   ["delegatedAgentSpend", "agent_spend (CAP-71 delegate_auth)"],
   ["delegatedSacTransfer", "SAC.transfer (CAP-71 delegated)"],
+  ["x402AgentPayment", "x402 exact SAC.transfer (Proof #14)"],
   ["openChannel", "open_channel"],
   ["settleVoucher", "settle_voucher"],
   ["reconcile", "reconcile"],

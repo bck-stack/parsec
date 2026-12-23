@@ -295,7 +295,9 @@ export class TelegramBotClient implements TelegramSender {
       }
       return body.result;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      // `fetch` only says "fetch failed"; the network reason (reset, timeout, DNS) is in its cause.
+      const reason = err instanceof Error && err.cause instanceof Error ? `: ${err.cause.message}` : "";
+      const msg = err instanceof Error ? `${err.message.startsWith("Telegram ") ? "" : `Telegram ${method}: `}${err.message}${reason}` : String(err);
       throw new Error(msg.split(this.token).join("<token>"));
     } finally {
       clearTimeout(timer);

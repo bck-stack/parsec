@@ -135,11 +135,13 @@ export function AgentQuickConnect({ state }: AgentQuickConnectProps) {
         <CopyBlock label="1-line test (JSON-RPC tools/list)" text={curlTest} maxHeightClass="max-h-28" />
         <CopyBlock label="Generic HTTP MCP client config" text={remoteJson} maxHeightClass="max-h-40" />
       </div>
-      <div className="space-y-3 rounded-lg border border-slate-800 p-3">
-        <span className="text-xs font-semibold text-slate-200">Local Stdio MCP (@parsec/mcp, after pnpm build)</span>
-        <CopyBlock label="mcp.json" text={mcpJson} />
-      </div>
-      <CopyBlock label="CLI: HTTP 402 -> voucher stream -> on-chain settle" text={cliCommand} />
+      <details className="rounded-lg border border-slate-800 p-3">
+        <summary className="cursor-pointer text-xs font-semibold text-slate-200">Run it locally: stdio MCP and CLI</summary>
+        <div className="mt-3 space-y-3">
+          <CopyBlock label="mcp.json (@parsec/mcp, after pnpm build)" text={mcpJson} />
+          <CopyBlock label="CLI: HTTP 402 -> voucher stream -> on-chain settle" text={cliCommand} />
+        </div>
+      </details>
     </div>
   );
 }

@@ -227,7 +227,7 @@ function telemetryFromStats(p: StatsPayload | null): Telemetry | null {
   };
 }
 
-/** One fixed-height line: a neutral skeleton until live data arrives, so the header never jumps. */
+/** One fixed-height line: a neutral skeleton until live data arrives, so the footer never jumps. */
 function HeaderTelemetry({ data, loading, failed }: { data: Telemetry | null; loading: boolean; failed: boolean }) {
   if (!data) {
     return (
@@ -277,7 +277,7 @@ function HeaderTelemetry({ data, loading, failed }: { data: Telemetry | null; lo
   );
 }
 
-/** Secondary explorer links live in a popover so the top bar keeps one row before and after hydration. */
+/** Secondary explorer links live in a popover that opens above the footer. */
 function ContractsMenu({ state, onRefresh }: { state: ParsecState | null; onRefresh: () => void }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -327,7 +327,7 @@ function ContractsMenu({ state, onRefresh }: { state: ParsecState | null; onRefr
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-full z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] space-y-1 rounded-lg border border-slate-700 bg-[#0D111A] p-2 shadow-xl shadow-black/40"
+          className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] space-y-1 rounded-lg border border-slate-700 bg-[#0D111A] p-2 shadow-xl shadow-black/40"
         >
           <div className="px-2 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-[0.16em] text-slate-400">
             Stellar Expert (Testnet)
@@ -412,7 +412,7 @@ export default function App() {
   const [redteamResult, setRedteamResult] = useState<RedteamResult | null>(null);
   const [redteamError, setRedteamError] = useState<string | null>(null);
   const [policyBuilderOpen, setPolicyBuilderOpen] = useState(false);
-  const [webhookInspectorOpen, setWebhookInspectorOpen] = useState(true);
+  const [webhookInspectorOpen, setWebhookInspectorOpen] = useState(false);
 
   // Q-Day fleet lockdown. The shared demo fleet's guardian key stays on the API server
   // (PARSEC_FLEET_GUARDIAN_SEED_HEX); this bundle never contains it.
@@ -898,31 +898,24 @@ export default function App() {
   return (
     <div className="parsec-shell min-h-screen bg-[#090C12] text-[#F4F1EA]">
       <header className="parsec-header border-b border-slate-800/80 bg-[#0D111A]" data-testid="app-header">
-        {/* One row from xl (1280px) up; below that the nav drops to its own full-width row and its pills wrap. */}
         <div
-          className={`mx-auto flex max-w-7xl flex-wrap items-center justify-between px-4 sm:px-6 xl:flex-nowrap ${
+          className={`mx-auto flex max-w-7xl flex-wrap items-center justify-between px-4 sm:px-6 ${
             inTelegram ? "gap-2 py-2.5" : "gap-3 py-3.5"
           }`}
         >
           <div className="flex min-w-0 items-center gap-3">
-            <div className="mono-tabular flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#F59E0B]/40 bg-[#111622] text-sm font-bold text-[#F59E0B]">
-              P30
-            </div>
+            <img src="/favicon.svg" alt="" width={32} height={32} className="shrink-0" />
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <span className="text-lg font-semibold tracking-[0.2em]">PARSEC</span>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#10B981]/40 bg-[#10B981]/10 px-2.5 py-0.5 text-xs font-medium text-[#10B981]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
-                  Protocol 30 · Testnet
-                </span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-lg font-semibold tracking-[0.12em] sm:tracking-[0.2em]">PARSEC</span>
+                <span className="whitespace-nowrap rounded-full border border-slate-700 px-2 py-0.5 text-xs text-slate-300">Testnet</span>
               </div>
-              <HeaderTelemetry data={headerTelemetry} loading={loadingState} failed={Boolean(stateError)} />
             </div>
           </div>
           <nav
             aria-label="Header"
             data-testid="header-nav"
-            className="flex w-full min-w-0 flex-wrap items-center gap-2 text-xs xl:w-auto xl:shrink-0 xl:flex-nowrap"
+            className="flex shrink-0 items-center gap-2 text-xs"
           >
             <ModeToggle mode={mode} onChange={setModeState} />
             <button
@@ -930,42 +923,14 @@ export default function App() {
               data-testid="open-live-stats"
               aria-pressed={appView.view === "stats"}
               onClick={() => openView(appView.view === "stats" ? "main" : "stats")}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium ${
+              className={`whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium max-sm:hidden ${
                 appView.view === "stats"
-                  ? "border-[#10B981]/70 bg-[#10B981]/20 text-[#10B981]"
-                  : "border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20"
+                  ? "border-slate-500 bg-slate-800 text-[#F4F1EA]"
+                  : "border-slate-700 text-slate-300 hover:text-[#F4F1EA]"
               }`}
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
               Live Stats
             </button>
-            <ContractsMenu state={state} onRefresh={() => void refreshState({ fresh: true })} />
-            {/* Inside the Telegram Mini App the user is already in the bot, so the external link is hidden. */}
-            {!inTelegram && (
-              <a
-                href={TELEGRAM_BOT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="telegram-bot-link"
-                aria-label="Telegram Bot @parsec_treasury_bot (opens in a new tab)"
-                title="@parsec_treasury_bot: read-only live checks (/fleet, /check, /stats, /proofs)"
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-sky-400/40 bg-sky-400/10 px-2.5 py-1.5 font-medium text-sky-300 hover:bg-sky-400/20"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current">
-                  <path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.6-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.1l-4.7-1.5c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3Z" />
-                </svg>
-                Telegram Bot
-              </a>
-            )}
-            {/* In Telegram the offline recovery download stays in tab 4 (vault) to keep the header to one nav row. */}
-            {!inTelegram && (
-              <a
-                href="/api/recovery-html"
-                className="whitespace-nowrap rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 py-1.5 font-medium text-[#F59E0B] hover:bg-[#F59E0B]/20"
-              >
-                Offline Recovery (0 CDN)
-              </a>
-            )}
           </nav>
         </div>
       </header>
@@ -982,16 +947,26 @@ export default function App() {
         </main>
       ) : (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
-        <section className="space-y-1.5">
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl" data-testid="hero-title">
-            {copy.heroTitle}
-          </h1>
-          <p className="max-w-4xl text-sm text-slate-300" data-testid="hero-subtitle">
-            {copy.heroSubtitle}{" "}
-            <span className="text-slate-400">Every number on this page is read from, or written to, Stellar Testnet.</span>
-          </p>
-          <ErrorNote message={stateError} />
+        <section className="grid items-start gap-x-10 gap-y-6 pb-6 pt-2 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
+          <div className="min-w-0 lg:pt-4">
+            <h1 className="text-balance text-[2.1rem] font-semibold leading-[1.08] tracking-tight sm:text-5xl" data-testid="hero-title">
+              {copy.heroTitle}
+            </h1>
+            <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
+              {copy.heroSubtitle}
+            </p>
+            <dl className="mt-6 hidden max-w-xl grid-cols-3 gap-4 border-t border-slate-800 pt-5 sm:grid" data-testid="hero-limits">
+              {copy.heroLimits.map(([value, label]) => (
+                <div key={label} className="min-w-0">
+                  <dt className="text-2xl font-semibold text-[#F59E0B]">{value}</dt>
+                  <dd className="mt-0.5 text-sm text-slate-400">{label}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+          <LiveAgent mode={mode} />
         </section>
+        <ErrorNote message={stateError} />
 
         <LockdownBanner
           lockdownActive={lockdownActive}
@@ -1001,8 +976,6 @@ export default function App() {
           plain={plainMode}
           onRestore={() => void executeQdayAction(true)}
         />
-
-        <LiveAgent mode={mode} />
 
         <LiveSelfTest mode={mode} />
 
@@ -1717,10 +1690,54 @@ export default function App() {
         )}
 
         <div id="proof-ledger" className="scroll-mt-3" data-testid="proof-ledger">
-          <ProofLedger state={state} mode={mode} />
+          <ProofLedger state={state} mode={mode} defaultOpen={deepLink === "proofs"} />
         </div>
       </main>
       )}
+      <footer className="border-t border-slate-800/80 bg-[#0D111A]" data-testid="app-footer">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs sm:px-6">
+          <HeaderTelemetry data={headerTelemetry} loading={loadingState} failed={Boolean(stateError)} />
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                openView(appView.view === "stats" ? "main" : "stats");
+                window.scrollTo(0, 0);
+              }}
+              className="whitespace-nowrap rounded-md border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-slate-200 hover:border-[#F59E0B]/60 sm:hidden"
+            >
+              {appView.view === "stats" ? "Back to the agent" : "Live Stats"}
+            </button>
+            <ContractsMenu state={state} onRefresh={() => void refreshState({ fresh: true })} />
+            {/* Inside the Telegram Mini App the user is already in the bot, so the external link is hidden. */}
+            {!inTelegram && (
+              <a
+                href={TELEGRAM_BOT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="telegram-bot-link"
+                aria-label="Telegram Bot @parsec_treasury_bot (opens in a new tab)"
+                title="@parsec_treasury_bot: read-only live checks (/fleet, /check, /stats, /proofs)"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-slate-200 hover:border-[#F59E0B]/60"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current">
+                  <path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.7.8l-4.8-3.6-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.9 8.9-8c.4-.3-.1-.5-.6-.2L6.5 13.1l-4.7-1.5c-1-.3-1-1 .2-1.5L20.5 3c.9-.3 1.6.2 1.4 1.3Z" />
+                </svg>
+                Telegram Bot
+              </a>
+            )}
+            {/* In Telegram the offline recovery download stays in tab 4 (vault). */}
+            {!inTelegram && (
+              <a
+                href="/api/recovery-html"
+                className="whitespace-nowrap rounded-md border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-slate-200 hover:border-[#F59E0B]/60"
+              >
+                Offline Recovery File
+              </a>
+            )}
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

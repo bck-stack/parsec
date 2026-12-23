@@ -25,6 +25,8 @@ export function initialMode(): UiMode {
 interface ModeCopy {
   heroTitle: string;
   heroSubtitle: string;
+  /** Three limits of the wallet on the first screen: [value, what it limits]. */
+  heroLimits: ReadonlyArray<readonly [string, string]>;
   lifecycle: string;
   tabs: Record<MissionTab, [string, string]>;
   panels: {
@@ -54,7 +56,12 @@ export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
     heroTitle: "Cap what your AI agents spend.",
     heroSubtitle:
-      "Hard dollar caps priced by two independent oracles, automatic cold / tax / agent buckets, and one quantum-safe switch that freezes all 25 wallets in a single ledger if a key leaks.",
+      "This AI agent holds the key to a wallet, and nobody told it what it may spend. Ask it to pay anything. It can be fooled; the wallet on Stellar still refuses whatever breaks your limits.",
+    heroLimits: [
+      ["$1", "at most per payment"],
+      ["$5", "at most per day"],
+      ["0", "to anyone you did not approve"],
+    ],
     lifecycle: "How Parsec protects your agents' money",
     tabs: {
       redteam: ["1. Agent Spend Firewall", "Live caps + x402 attack arena"],
@@ -86,9 +93,14 @@ export const COPY: Record<UiMode, ModeCopy> = {
     },
   },
   technical: {
-    heroTitle: "Cap what your AI agents spend: post-quantum agent custody on Stellar Protocol 30.",
+    heroTitle: "Cap what your AI agents spend, enforced by __check_auth.",
     heroSubtitle:
       "CAP-71 delegated USD caps priced by a Reflector + RedStone quorum of 2, CAP-87 ML-DSA-65 guardians (36-byte commitments), CAP-84 70/20/10 bucket firewall, and a CAP-85 ExternalRef lockdown of 25 vaults in 1 ledger.",
+    heroLimits: [
+      ["$1.00", "PerTxCapExceeded #13"],
+      ["$5.00", "DailyCapExceeded #14"],
+      ["Allowlist", "RecipientNotAllowlisted #10"],
+    ],
     lifecycle: "AI Agent Treasury Guard lifecycle",
     tabs: {
       redteam: ["1. AI Agent Spend Firewall", "CAP-71 caps + x402 Attack Arena"],

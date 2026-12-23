@@ -256,11 +256,12 @@ const PROOF_ORDER: Array<[string, string]> = [
 interface ProofLedgerProps {
   state: ParsecState | null;
   mode?: UiMode;
+  defaultOpen?: boolean;
 }
 
-export function ProofLedger({ state, mode = "technical" }: ProofLedgerProps) {
+export function ProofLedger({ state, mode = "technical", defaultOpen = false }: ProofLedgerProps) {
   const [copied, setCopied] = useState<string | null>(null);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
   const proofs = state?.proofs ?? {};
   const rows = PROOF_ORDER.filter(([key]) => proofs[key]).map(([key, fn]) => ({
     key,
@@ -288,7 +289,7 @@ export function ProofLedger({ state, mode = "technical" }: ProofLedgerProps) {
         <span className="text-sm font-semibold tracking-wide text-[#F4F1EA]">
           Proof Ledger{" "}
           <span className="font-normal text-slate-400">
-            · live Stellar Testnet transactions
+            · {rows.length > 0 ? `${rows.length} ` : ""}Stellar Testnet transactions you can check
             {state?.deployedAt ? ` · deployed ${new Date(state.deployedAt).toUTCString()}` : ""}
           </span>
         </span>

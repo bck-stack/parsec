@@ -173,7 +173,7 @@ export function LiveSelfTest({ mode }: { mode: UiMode }) {
   const allPassed = summary !== null && summary.passed === CHECK_COUNT;
 
   return (
-    <section className="space-y-3 rounded-xl border border-[#F59E0B]/30 bg-[#111622] px-4 py-3" data-testid="live-self-test">
+    <section className="space-y-3 rounded-xl border border-slate-800 bg-[#0D111A] px-4 py-3" data-testid="live-self-test">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-sm font-semibold text-[#F4F1EA]">5-second live self-test</div>
@@ -198,7 +198,7 @@ export function LiveSelfTest({ mode }: { mode: UiMode }) {
             disabled={running}
             onClick={() => void run()}
             data-testid="run-self-test"
-            className="whitespace-nowrap rounded-lg bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#090C12] hover:bg-[#F59E0B]/90 disabled:opacity-50"
+            className="whitespace-nowrap rounded-lg border border-slate-600 px-4 py-2 text-xs font-semibold text-slate-100 hover:border-[#F59E0B] disabled:opacity-50"
           >
             {running ? "Running live checks..." : "Run Live Protocol 30 Check"}
           </button>

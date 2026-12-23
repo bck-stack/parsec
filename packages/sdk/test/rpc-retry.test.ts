@@ -2,7 +2,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { RPC_BUSY_CODE, retryWhenRpcBusy } from "../src/rpc-busy.js";
+import { RPC_BUSY_CODE, withRpcRetry } from "../src/rpc-retry.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
   .addOperation(Operation.bumpSequence({ bumpTo: "1" }))
@@ -13,10 +13,11 @@ const DONE = { result: { id: "1", latestLedger: 7, error: "HostError: Error(Cont
 
 let node: HttpServer;
 /** A local RPC node that plays back `answers`, then repeats the last one. */
-async function nodeAnswering(...answers: object[]) {
+async function nodeAnswering(...answers: Array<object | "drop">) {
   let calls = 0;
-  node = createServer((_req, res) => {
+  node = createServer((req, res) => {
     const body = answers[Math.min(calls++, answers.length - 1)];
+    if (body === "drop") return void req.socket.destroy();
     res.setHeader("content-type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }));
   });
   await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
@@ -24,25 +25,39 @@ async function nodeAnswering(...answers: object[]) {
 }
 afterEach(() => new Promise((r) => node.close(r)));
 
-describe("retryWhenRpcBusy", () => {
+describe("withRpcRetry", () => {
   it("asks again while the simulation queue is full, then returns the node's answer", async () => {
     const { url, calls } = await nodeAnswering(BUSY, BUSY, DONE);
-    const server = retryWhenRpcBusy(new rpc.Server(url, { allowHttp: true }), [1, 1, 1]);
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1, 1]);
     expect(await server.simulateTransaction(tx)).toMatchObject({ latestLedger: 7 });
     expect(calls()).toBe(3);
   });
 
   it("gives up after the last delay with the node's own error, also when applied twice", async () => {
     const { url, calls } = await nodeAnswering(BUSY);
-    const server = retryWhenRpcBusy(retryWhenRpcBusy(new rpc.Server(url, { allowHttp: true }), [1, 1]), [1, 1]);
+    const server = withRpcRetry(withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]), [1, 1]);
     await expect(server.simulateTransaction(tx)).rejects.toMatchObject({ code: RPC_BUSY_CODE });
     expect(calls()).toBe(3);
   });
 
   it("does not repeat other errors", async () => {
     const { url, calls } = await nodeAnswering({ error: { code: -32602, message: "invalid params" } });
-    const server = retryWhenRpcBusy(new rpc.Server(url, { allowHttp: true }), [1, 1]);
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
     await expect(server.simulateTransaction(tx)).rejects.toMatchObject({ code: -32602 });
+    expect(calls()).toBe(1);
+  });
+
+  it("keeps looking for a submitted transaction after the connection drops", async () => {
+    const { url, calls } = await nodeAnswering("drop", { result: { status: "NOT_FOUND", latestLedger: 7 } }, "drop", { result: { status: "NOT_FOUND", latestLedger: 8 } });
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
+    expect(await server.pollTransaction("ab".repeat(32), { attempts: 2, sleepStrategy: () => 1 })).toMatchObject({ status: "NOT_FOUND", latestLedger: 8 });
+    expect(calls()).toBe(4);
+  });
+
+  it("never sends a transaction twice by itself", async () => {
+    const { url, calls } = await nodeAnswering("drop");
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
+    await expect(server.sendTransaction(tx)).rejects.toThrow();
     expect(calls()).toBe(1);
   });
 });

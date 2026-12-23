@@ -19,7 +19,7 @@ import {
   buildRegisterTokenPayloadHash,
   bytesToHex,
 } from "./pq-payloads.js";
-import { retryWhenRpcBusy } from "./rpc-busy.js";
+import { withRpcRetry } from "./rpc-retry.js";
 
 export interface TwoPassSimulationResult {
   assembledTx: Transaction;
@@ -425,7 +425,7 @@ export class ParsecRpcClient {
 
   constructor(config: ParsecClientConfig) {
     this.config = config;
-    this.server = retryWhenRpcBusy(new rpc.Server(config.rpcUrl, { allowHttp: config.rpcUrl.startsWith("http://") }));
+    this.server = withRpcRetry(new rpc.Server(config.rpcUrl, { allowHttp: config.rpcUrl.startsWith("http://") }));
   }
 
   /**

@@ -27,6 +27,7 @@ import {
 import type { ApiConfig } from "./config.js";
 import {
   AgentKeyNotConfiguredError,
+  ChannelTopUpError,
   type ExecuteAgentSpendResult,
   type LiveTelemetry,
   type ParsecRelay,
@@ -124,10 +125,19 @@ export interface CreateAppOptions {
    * A manual restore cancels the pending timer.
    */
   autoRestoreLockdownMs?: number;
+  /**
+   * Cooldown after a fleet restore during which `{ useDemoGuardian: true }` cannot lock the shared
+   * demo again (HTTP 429 `LockdownCooldownActive`). Falls back to `config.demoLockdownCooldownMs`
+   * (`PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS`), then {@link DEMO_LOCKDOWN_COOLDOWN_MS}. `0` disables it.
+   * Caller-signed lockdowns (self-hosted operators) are never subject to it.
+   */
+  demoLockdownCooldownMs?: number;
 }
 
 /** Live-server default for {@link CreateAppOptions.autoRestoreLockdownMs}. */
 export const DEMO_AUTO_RESTORE_MS = 120_000;
+/** Default for {@link CreateAppOptions.demoLockdownCooldownMs}: 3 minutes. */
+export const DEMO_LOCKDOWN_COOLDOWN_MS = 180_000;
 /** Upper bound on client-signed vouchers (one per token) accepted by `POST /api/mpp/stream`. */
 const MAX_STREAM_TOKENS = 120;
 /** Honest label for the built-in token source: a deterministic corpus, not a hosted model. */
@@ -964,6 +974,19 @@ export function createApp(opts: CreateAppOptions): express.Express {
     try {
       const result = await opts.relay.settleVoucher(parsed.data).finally(invalidateState);
       counters.settlements += 1;
+      if (result.channelTopUp) {
+        const t = result.channelTopUp;
+        recordSession({
+          kind: "channel_top_up",
+          label: `top_up (channel #${t.channelId}, shared-demo refill)`,
+          function: "top_up",
+          contract: opts.config.deployment.contracts.channelId,
+          txHash: t.txHash,
+          ledger: null,
+          cpuInstructions: null,
+          detail: `amount_stroops=${t.amountStroops}; remaining_before_stroops=${t.remainingBeforeStroops}; deposit_after_stroops=${t.depositAfterStroops}`,
+        });
+      }
       recordSession({
         kind: "settle_voucher",
         label: `settle_voucher (seq ${parsed.data.seq}) -> ${result.subAccountW}`,
@@ -988,6 +1011,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
       }
       return res.status(200).json(result);
     } catch (err) {
+      if (err instanceof ChannelTopUpError) {
+        return res.status(409).json({ error: err.message, code: err.code });
+      }
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Settlement failed",
       });
@@ -1171,14 +1197,20 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return kp ? bytesToHex(kp.publicKey) : null;
   };
 
-  /** Signs `fleet_lock` / `fleet_rest` (and nothing else) with the server-held guardian key. */
-  async function signWithServerGuardian(restore: boolean): Promise<{ publicKeyHex: string; signatureHex: string; nonce: string }> {
+  /**
+   * Signs `fleet_lock` / `fleet_rest` (and nothing else) with the server-held guardian key. Pass
+   * an already-read `state` to reuse its fleet nonce instead of a second RPC read.
+   */
+  async function signWithServerGuardian(
+    restore: boolean,
+    state?: Record<string, unknown>
+  ): Promise<{ publicKeyHex: string; signatureHex: string; nonce: string }> {
     const kp = serverGuardian();
     const fleetManagerId = opts.config.deployment.contracts.fleetManagerId;
     if (!kp) throw new GuardianNotConfiguredError();
     if (!fleetManagerId) throw new Error("PARSEC_FLEET_MANAGER_ID not configured");
-    const state = await opts.relay.getState();
-    const fleet = state.fleet as { pqNonce?: string } | null | undefined;
+    const live = state ?? (await opts.relay.getState());
+    const fleet = live.fleet as { pqNonce?: string } | null | undefined;
     const nonce = BigInt(fleet?.pqNonce ?? "0");
     const msg = buildPqActionMessage({
       networkPassphrase: opts.config.networkPassphrase,
@@ -1198,13 +1230,39 @@ export function createApp(opts: CreateAppOptions): express.Express {
     autoRestore = null;
   }
 
+  // Shared-demo anti-griefing: a `{ useDemoGuardian: true }` lockdown is refused while the fleet
+  // is already locked (HTTP 409, the pending auto-restore is left untouched) and for
+  // `demoCooldownMs` after any restore completes (HTTP 429), so one visitor cannot keep the
+  // shared fleet frozen. Caller-signed lockdowns (self-hosted operators) skip both checks.
+  const demoCooldownMs = Math.max(
+    0,
+    opts.demoLockdownCooldownMs ?? opts.config.demoLockdownCooldownMs ?? DEMO_LOCKDOWN_COOLDOWN_MS
+  );
+  let lastRestoreCompletedAt: number | null = null;
+  let demoLockInFlight = false;
+
+  function markRestoreCompleted() {
+    lastRestoreCompletedAt = Date.now();
+  }
+
+  function demoCooldownRemainingMs(): number {
+    if (demoCooldownMs <= 0 || lastRestoreCompletedAt === null) return 0;
+    return Math.max(0, lastRestoreCompletedAt + demoCooldownMs - Date.now());
+  }
+
+  const pendingRestoreAt = () => (autoRestore ? new Date(autoRestore.restoreAt).toISOString() : null);
+
   function autoRestoreStatus() {
+    const cooldownMs = demoCooldownRemainingMs();
     return {
       enabled: autoRestoreMs > 0,
       delayMs: autoRestoreMs,
       scheduled: autoRestore !== null,
-      restoreAt: autoRestore ? new Date(autoRestore.restoreAt).toISOString() : null,
+      restoreAt: pendingRestoreAt(),
       lastRun: lastAutoRestore,
+      demoLockdownCooldownMs: demoCooldownMs,
+      cooldownActive: cooldownMs > 0,
+      cooldownUntil: cooldownMs > 0 ? new Date(Date.now() + cooldownMs).toISOString() : null,
     };
   }
 
@@ -1218,8 +1276,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
         lastAutoRestore = { at: new Date().toISOString(), txHash: null, error: null };
         return;
       }
-      const signed = await signWithServerGuardian(true);
+      const signed = await signWithServerGuardian(true, state);
       const result = await opts.relay.qdayLockdown({ ...signed, restore: true }).finally(invalidateState);
+      markRestoreCompleted();
       recordQday(result, true, true);
       lastAutoRestore = { at: new Date().toISOString(), txHash: result.txHash, error: null };
     } catch (err) {
@@ -1231,11 +1290,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
   }
 
-  /** Returns the ISO restore time when a server-guardian lockdown was scheduled for auto-restore. */
+  /**
+   * Returns the ISO restore time when a server-guardian lockdown is scheduled for auto-restore.
+   * An already pending timer is kept as is: a repeated lockdown never pushes `restoreAt` out.
+   */
   function maybeScheduleAutoRestore(publicKeyHex: string): string | null {
     const serverPk = serverGuardianPublicKeyHex();
     if (autoRestoreMs <= 0 || !serverPk || publicKeyHex.toLowerCase() !== serverPk) return null;
-    cancelAutoRestore();
+    if (autoRestore) return pendingRestoreAt();
     const restoreAt = Date.now() + autoRestoreMs;
     const timer = setTimeout(() => void runAutoRestore(), autoRestoreMs);
     // Never keep a process (or a test runner) alive just for the safeguard.
@@ -1244,11 +1306,16 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return new Date(restoreAt).toISOString();
   }
 
-  /** Resolves the signed guardian payload from the body, or a 400/503 error message. */
-  async function resolveQdayPayload(
-    body: unknown,
-    restore: boolean
-  ): Promise<{ ok: true; payload: { publicKeyHex: string; signatureHex: string; nonce: string }; serverSigned: boolean } | { ok: false; status: number; error: string }> {
+  type QdayPayload = { publicKeyHex: string; signatureHex: string; nonce: string };
+  type QdayResolved =
+    | { ok: true; payload: QdayPayload; serverSigned: boolean }
+    | { ok: false; status: number; error: string; extra?: Record<string, unknown> };
+
+  /**
+   * Resolves the signed guardian payload from the body, or a 400/409/429/503 error. For a demo
+   * lockdown it first enforces the cooldown and refuses an already locked fleet.
+   */
+  async function resolveQdayPayload(body: unknown, restore: boolean): Promise<QdayResolved> {
     if (QdayDemoSchema.safeParse(body).success) {
       if (!serverGuardian()) {
         return {
@@ -1257,7 +1324,29 @@ export function createApp(opts: CreateAppOptions): express.Express {
           error: "useDemoGuardian requires PARSEC_FLEET_GUARDIAN_SEED_HEX (or legacy PARSEC_GUARDIAN_SEED_HEX) on this API; send a caller-signed publicKeyHex, signatureHex and nonce instead",
         };
       }
-      return { ok: true, payload: await signWithServerGuardian(restore), serverSigned: true };
+      if (restore) return { ok: true, payload: await signWithServerGuardian(true), serverSigned: true };
+
+      const cooldownMs = demoCooldownRemainingMs();
+      if (cooldownMs > 0) {
+        const retryAfterSecs = Math.ceil(cooldownMs / 1000);
+        return {
+          ok: false,
+          status: 429,
+          error: `The shared demo fleet was restored recently; the demo lockdown can run again in ${retryAfterSecs}s`,
+          extra: { code: "LockdownCooldownActive", retryAfterSecs },
+        };
+      }
+      const state = await opts.relay.getState();
+      const fleet = state.fleet as { lockdownActive?: boolean } | null | undefined;
+      if (fleet?.lockdownActive) {
+        return {
+          ok: false,
+          status: 409,
+          error: "Fleet is already in lockdown",
+          extra: { code: "FleetAlreadyLocked", restoreAt: pendingRestoreAt() },
+        };
+      }
+      return { ok: true, payload: await signWithServerGuardian(false, state), serverSigned: true };
     }
     const parsed = QdaySignedSchema.safeParse(body);
     if (!parsed.success) {
@@ -1270,10 +1359,26 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return { ok: true, payload: parsed.data, serverSigned: false };
   }
 
+  function sendQdayError(res: Response, resolved: Extract<QdayResolved, { ok: false }>) {
+    const retryAfterSecs = resolved.extra?.retryAfterSecs;
+    if (typeof retryAfterSecs === "number") res.setHeader("Retry-After", String(retryAfterSecs));
+    return res.status(resolved.status).json({ error: resolved.error, ...resolved.extra });
+  }
+
   async function handleQdayLockdown(req: Request, res: Response) {
+    const demo = QdayDemoSchema.safeParse(req.body).success;
+    if (demo && demoLockInFlight) {
+      // A concurrent demo lockdown is being submitted right now; treat it as already locked.
+      return res.status(409).json({
+        error: "Fleet is already in lockdown",
+        code: "FleetAlreadyLocked",
+        restoreAt: pendingRestoreAt(),
+      });
+    }
+    if (demo) demoLockInFlight = true;
     try {
       const resolved = await resolveQdayPayload(req.body, false);
-      if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+      if (!resolved.ok) return sendQdayError(res, resolved);
       const result = await opts.relay.qdayLockdown({ ...resolved.payload, restore: false }).finally(invalidateState);
       recordQday(result, false);
       const autoRestoreAt = maybeScheduleAutoRestore(resolved.payload.publicKeyHex);
@@ -1282,17 +1387,24 @@ export function createApp(opts: CreateAppOptions): express.Express {
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Q-Day lockdown failed",
       });
+    } finally {
+      if (demo) demoLockInFlight = false;
     }
   }
 
   async function handleQdayRestore(req: Request, res: Response) {
     try {
       const resolved = await resolveQdayPayload(req.body, true);
-      if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+      if (!resolved.ok) return sendQdayError(res, resolved);
       const result = await opts.relay.qdayLockdown({ ...resolved.payload, restore: true }).finally(invalidateState);
       cancelAutoRestore();
+      markRestoreCompleted();
       recordQday(result, true);
-      return res.status(200).json({ ...result, signedBy: resolved.serverSigned ? "server-guardian" : "caller" });
+      return res.status(200).json({
+        ...result,
+        signedBy: resolved.serverSigned ? "server-guardian" : "caller",
+        demoLockdownCooldownSecs: Math.ceil(demoCooldownRemainingMs() / 1000),
+      });
     } catch (err) {
       return res.status(502).json({
         error: err instanceof Error ? err.message : "Q-Day restore failed",
@@ -1333,6 +1445,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       scope: ["activate_fleet_lockdown", "restore_fleet_normal"],
       neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade"],
       autoRestoreMs,
+      demoLockdownCooldownMs: demoCooldownMs,
     });
   });
   app.get("/api/demo/qday-auto-restore", (_req, res) => {

@@ -14,6 +14,7 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   ParsecRpcClient,
+  type ChannelCursor,
   type ParsecErrorDomain,
   authorizeEntry,
   buildPqSignatureScVal,
@@ -81,6 +82,10 @@ export interface SettleVoucherResult {
   subAccountW: string;
   waterfallSplit: { coldBps: number; reserveBps: number; hotBps: number };
   updatedBuckets: BucketSnapshot | null;
+  /** Sponsor `top_up` submitted first because the demo channel was nearly drained, else null. */
+  channelTopUp?: ChannelTopUp | null;
+  /** Why a needed demo-channel top-up was skipped while the voucher still fit the deposit. */
+  channelTopUpWarning?: string | null;
 }
 
 export interface RedteamResult {
@@ -152,6 +157,118 @@ export const AGENT_HOT_REFILL_THRESHOLD_STROOPS = 10_000_000n;
 export const AGENT_HOT_REFILL_DEPOSIT_STROOPS = 100_000_000n;
 /** `TreasuryError::InsufficientBucketBalance`. */
 const INSUFFICIENT_BUCKET_BALANCE = "ContractError #15";
+
+/** Top up the shared demo MPP channel when its remaining `deposit - settled` drops below 1 XLM. */
+export const CHANNEL_REFILL_THRESHOLD_STROOPS = 10_000_000n;
+/** Size of one sponsor `parsec-channel.top_up` of the demo channel: 5 XLM. */
+export const CHANNEL_TOP_UP_STROOPS = 50_000_000n;
+/** Margin kept below the channel's USD cap when sizing a top-up, for price moves (1%). */
+const CHANNEL_CAP_MARGIN_BPS = 100n;
+/** `ChannelStatus::Open`. */
+const CHANNEL_STATUS_OPEN = 0;
+
+/** Sponsor `parsec-channel.top_up` submitted before a demo-channel settlement. */
+export interface ChannelTopUp {
+  channelId: string;
+  txHash: string;
+  explorerUrl: string;
+  amountStroops: string;
+  depositBeforeStroops: string;
+  depositAfterStroops: string;
+  remainingBeforeStroops: string;
+}
+
+/** Why the demo channel cannot be topped up automatically. */
+export type ChannelTopUpBlock =
+  | "ChannelNotOpen"
+  | "SponsorNotFunder"
+  | "VoucherExceedsRefill"
+  | "UsdCapReached"
+  | "TopUpFailed";
+
+export type ChannelTopUpPlan =
+  | { action: "none"; remainingStroops: bigint }
+  | { action: "top_up"; amountStroops: bigint; remainingStroops: bigint }
+  | { action: "blocked"; code: ChannelTopUpBlock; reason: string; remainingStroops: bigint };
+
+/** Thrown by `settleVoucher` when the demo channel cannot cover the voucher and cannot be refilled. */
+export class ChannelTopUpError extends Error {
+  constructor(
+    public readonly code: ChannelTopUpBlock,
+    message: string
+  ) {
+    super(message);
+    this.name = "ChannelTopUpError";
+  }
+}
+
+const xlm = (stroops: bigint) => (Number(stroops) / 1e7).toString();
+
+/**
+ * Decides whether the shared demo channel needs a sponsor `top_up` before settling a voucher for
+ * `requestedCumulativeStroops`. It tops up `CHANNEL_TOP_UP_STROOPS` (5 XLM) when the remaining
+ * balance is below `CHANNEL_REFILL_THRESHOLD_STROOPS` (1 XLM) or the deposit cannot cover the
+ * voucher, shrinking the amount to stay 1% under the on-chain USD cap on the total deposit. A
+ * voucher that exceeds the deposit by more than one top-up is never refilled, so one oversized
+ * voucher cannot pull an unbounded amount from the sponsor.
+ */
+export function planChannelTopUp(input: {
+  channelId: string;
+  depositStroops: bigint;
+  settledStroops: bigint;
+  requestedCumulativeStroops: bigint;
+  status: number;
+  funder: string | null;
+  sponsor: string | null;
+  maxUsdCapE7: bigint | null;
+  priceE7: bigint | null;
+}): ChannelTopUpPlan {
+  const remainingStroops = input.depositStroops - input.settledStroops;
+  const shortfall = input.requestedCumulativeStroops - input.depositStroops;
+  if (remainingStroops >= CHANNEL_REFILL_THRESHOLD_STROOPS && shortfall <= 0n) {
+    return { action: "none", remainingStroops };
+  }
+  const id = input.channelId;
+  const blocked = (code: ChannelTopUpBlock, reason: string): ChannelTopUpPlan => ({
+    action: "blocked",
+    code,
+    reason,
+    remainingStroops,
+  });
+  if (input.status !== CHANNEL_STATUS_OPEN) {
+    return blocked(
+      "ChannelNotOpen",
+      `Demo channel #${id} is not Open (status ${input.status}: closing, frozen or closed), so top_up is refused on-chain. Open a new channel with open_channel and point activeChannelId (PARSEC_ACTIVE_CHANNEL_ID) at it.`
+    );
+  }
+  if (!input.sponsor || !input.funder || input.funder !== input.sponsor) {
+    return blocked(
+      "SponsorNotFunder",
+      `Only the channel #${id} funder ${input.funder ?? "(unknown)"} can top_up; configure PARSEC_FEE_PAYER_SECRET with that funded sponsor key on this API.`
+    );
+  }
+  if (shortfall > CHANNEL_TOP_UP_STROOPS) {
+    return blocked(
+      "VoucherExceedsRefill",
+      `Voucher cumulative ${xlm(input.requestedCumulativeStroops)} XLM exceeds the channel #${id} deposit of ${xlm(input.depositStroops)} XLM by more than one ${xlm(CHANNEL_TOP_UP_STROOPS)} XLM demo refill; sign a smaller voucher from GET /api/mpp/session.`
+    );
+  }
+  let amount = CHANNEL_TOP_UP_STROOPS;
+  if (input.maxUsdCapE7 !== null && input.priceE7 !== null && input.priceE7 > 0n) {
+    // usd_e7 = deposit * price_e7 / 1e7 must stay <= max_usd_cap_e7 (checked on the new total).
+    const maxDeposit = (input.maxUsdCapE7 * 10_000_000n * (10_000n - CHANNEL_CAP_MARGIN_BPS)) / (input.priceE7 * 10_000n);
+    const headroom = maxDeposit - input.depositStroops;
+    if (headroom < amount) amount = headroom;
+    const needed = shortfall > 0n ? shortfall : 1n;
+    if (amount < needed) {
+      return blocked(
+        "UsdCapReached",
+        `Demo channel #${id} total deposit (${xlm(input.depositStroops)} XLM) is at its $${(Number(input.maxUsdCapE7) / 1e7).toFixed(2)} USD cap, so top_up would fail with ChannelError::UsdCapExceeded (#10). Open a new channel with open_channel and point activeChannelId (PARSEC_ACTIVE_CHANNEL_ID) at it.`
+      );
+    }
+  }
+  return { action: "top_up", amountStroops: amount, remainingStroops };
+}
 
 /** Thrown when the API does not hold the registered agent key, so it cannot sign agent_spend. */
 export class AgentKeyNotConfiguredError extends Error {
@@ -681,6 +798,10 @@ export class LiveStellarRelay implements ParsecRelay {
     // The channel recipient (vault + W... muxed ID) is fixed on-chain at open_channel time.
     const before = await this.rpcClient.getChannel(params.channelId).catch(() => null);
 
+    // Shared-demo resilience: the demo voucher key is public, so one voucher can drain the demo
+    // channel. Refill it from the funded sponsor first so the next visitor can still settle.
+    const refill = await this.ensureDemoChannelFunded(params.channelId, before, BigInt(params.cumulativeStroops));
+
     const args = [
       nativeToScVal(BigInt(params.channelId), { type: "u64" }),
       nativeToScVal(BigInt(params.cumulativeStroops), { type: "i128" }),
@@ -744,7 +865,104 @@ export class LiveStellarRelay implements ParsecRelay {
       subAccountW,
       waterfallSplit: DEFAULT_SPLIT,
       updatedBuckets: updated ? toBucketSnapshot(updated) : null,
+      channelTopUp: refill.topUp,
+      channelTopUpWarning: refill.warning,
     };
+  }
+
+  /**
+   * Sponsor `parsec-channel.top_up(channel_id, funder, amount)`. The channel only accepts a top-up
+   * from its recorded funder, so this needs `PARSEC_FEE_PAYER_SECRET` (an ephemeral Friendbot
+   * payer is never the funder).
+   */
+  public async topUpChannel(channelId: string, amountStroops: bigint): Promise<{ txHash: string; explorerUrl: string }> {
+    const chanContract = this.cfg.deployment.contracts.channelId;
+    if (!chanContract) throw new Error("PARSEC_CHANNEL_ID not configured");
+    if (!this.cfg.feePayerSecret) {
+      throw new ChannelTopUpError(
+        "SponsorNotFunder",
+        "PARSEC_FEE_PAYER_SECRET (the channel funder) is required to top_up the demo channel"
+      );
+    }
+    if (amountStroops <= 0n) throw new Error("top_up amount must be positive");
+    const sponsor = Keypair.fromSecret(this.cfg.feePayerSecret);
+    const { txHash } = await this.submitContractTx(
+      chanContract,
+      "top_up",
+      [
+        nativeToScVal(BigInt(channelId), { type: "u64" }),
+        Address.fromString(sponsor.publicKey()).toScVal(),
+        nativeToScVal(amountStroops, { type: "i128" }),
+      ],
+      `top_up (channel #${channelId}, ${xlm(amountStroops)} XLM shared-demo refill)`
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  /**
+   * Refill guard run before every settlement of the active demo channel (see `planChannelTopUp`).
+   * When a needed top-up is impossible or fails but the voucher still fits the current deposit,
+   * the settlement goes ahead with a warning; otherwise it throws a `ChannelTopUpError` that says
+   * what to do instead of letting `settle_voucher` fail with `InsufficientDeposit` (#8).
+   */
+  private async ensureDemoChannelFunded(
+    channelId: string,
+    before: ChannelCursor | null,
+    requestedCumulativeStroops: bigint
+  ): Promise<{ topUp: ChannelTopUp | null; warning: string | null }> {
+    const none = { topUp: null, warning: null };
+    if (!before || channelId !== (this.cfg.deployment.activeChannelId || "1")) return none;
+    const base = {
+      channelId,
+      depositStroops: before.deposit,
+      settledStroops: before.settledAmount,
+      requestedCumulativeStroops,
+      status: before.status,
+      funder: before.funder ?? null,
+      sponsor: this.cfg.feePayerSecret ? Keypair.fromSecret(this.cfg.feePayerSecret).publicKey() : null,
+      maxUsdCapE7: before.maxUsdCapE7 ?? null,
+    };
+    let plan = planChannelTopUp({ ...base, priceE7: null });
+    if (plan.action === "none") return none;
+    if (plan.action === "top_up" && base.maxUsdCapE7 !== null && this.cfg.deployment.contracts.priceGuardId) {
+      const price = await this.rpcClient.getGuardedPriceE7("XLM").catch(() => null);
+      plan = planChannelTopUp({ ...base, priceE7: price ? BigInt(price.price_e7) : null });
+    }
+    const fits = requestedCumulativeStroops <= before.deposit;
+    const giveUp = (code: ChannelTopUpBlock, reason: string) => {
+      if (!fits) throw new ChannelTopUpError(code, reason);
+      console.warn(`[parsec-api] demo channel #${channelId} top-up skipped: ${reason}`);
+      return { topUp: null, warning: reason };
+    };
+    if (plan.action === "blocked") return giveUp(plan.code, plan.reason);
+    if (plan.action !== "top_up") return none;
+
+    try {
+      const { txHash, explorerUrl } = await this.topUpChannel(channelId, plan.amountStroops);
+      const after = before.deposit + plan.amountStroops;
+      console.log(
+        `[parsec-api] demo channel #${channelId} topped up by ${xlm(plan.amountStroops)} XLM (remaining was ${xlm(plan.remainingStroops)} XLM): ${txHash}`
+      );
+      return {
+        topUp: {
+          channelId,
+          txHash,
+          explorerUrl,
+          amountStroops: plan.amountStroops.toString(),
+          depositBeforeStroops: before.deposit.toString(),
+          depositAfterStroops: after.toString(),
+          remainingBeforeStroops: plan.remainingStroops.toString(),
+        },
+        warning: null,
+      };
+    } catch (err) {
+      if (err instanceof ChannelTopUpError) return giveUp(err.code, err.message);
+      const message = err instanceof Error ? err.message : String(err);
+      return giveUp(
+        "TopUpFailed",
+        `Demo channel #${channelId} top_up failed (${message}). If parsec-channel reports #10 (UsdCapExceeded), the total deposit is at its USD cap: open a new channel with open_channel and point activeChannelId (PARSEC_ACTIVE_CHANNEL_ID) at it; otherwise check the sponsor's XLM balance and retry.`
+      );
+    }
   }
 
   public async depositMuxed(params: { muxedId: string; amountStroops: string }) {

@@ -104,6 +104,17 @@ export interface ApiConfig {
    * `web_app` buttons on HTTPS origins.
    */
   publicOrigin?: string;
+  /**
+   * Shared-demo re-lock cooldown after a fleet restore (`PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS`,
+   * default 180000). Applies to `{ useDemoGuardian: true }` lockdowns only; `0` disables it.
+   */
+  demoLockdownCooldownMs?: number;
+}
+
+/** Non-negative integer milliseconds, or undefined when unset or malformed. */
+function parseMs(value: string | undefined): number | undefined {
+  const v = value?.trim();
+  return v && /^\d+$/.test(v) ? Number(v) : undefined;
 }
 
 function findRootFile(relPath: string): string {
@@ -197,5 +208,6 @@ export function loadApiConfig(): ApiConfig {
     telegramBotToken: process.env.PARSEC_TELEGRAM_BOT_TOKEN?.trim() || undefined,
     telegramWebhookSecret: process.env.PARSEC_TELEGRAM_WEBHOOK_SECRET?.trim() || undefined,
     publicOrigin: process.env.PARSEC_PUBLIC_ORIGIN?.trim() || undefined,
+    demoLockdownCooldownMs: parseMs(process.env.PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS),
   };
 }

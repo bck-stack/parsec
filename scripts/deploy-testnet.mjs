@@ -655,7 +655,7 @@ async function main() {
     const usdE7 = String(scValToNative(delegated.res.returnValue));
     record(
       "delegatedAgentSpend",
-      "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> separate agent key, 0.01 XLM)",
+      "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted sponsor recipient, authorized by separate CAP-71 agent key, 0.01 XLM)",
       delegated.txHash,
       { usdE7, cpuInstructions: delegated.cpuInsns, delegate: agent }
     );

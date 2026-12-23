@@ -70,7 +70,7 @@
       "usdE7": "11248"
     },
     "delegatedAgentSpend": {
-      "label": "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> separate agent key, 0.01 XLM)",
+      "label": "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted sponsor recipient, authorized by separate CAP-71 agent key, 0.01 XLM)",
       "txHash": "1221ca70291b50dcf5f7e026f537f74735e352b77c35a3f43008c095fd4a1f42",
       "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1221ca70291b50dcf5f7e026f537f74735e352b77c35a3f43008c095fd4a1f42",
       "timestamp": "2026-12-23T05:47:55.957Z",
@@ -243,7 +243,7 @@
       "taxReserveStroops": "60000000"
     },
     {
-      "label": "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> separate agent key, 0.01 XLM)",
+      "label": "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted sponsor recipient, authorized by separate CAP-71 agent key, 0.01 XLM)",
       "txHash": "1221ca70291b50dcf5f7e026f537f74735e352b77c35a3f43008c095fd4a1f42",
       "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1221ca70291b50dcf5f7e026f537f74735e352b77c35a3f43008c095fd4a1f42",
       "timestamp": "2026-12-23T05:47:55.957Z",

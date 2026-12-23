@@ -325,6 +325,10 @@ export interface ChannelCursor {
   status: number;
   /** Hex of the 32-byte Ed25519 key every voucher for this channel must be signed with. */
   commitmentPkHex: string | null;
+  /** `G...` / `C...` account that funded the channel; only it can `top_up`. */
+  funder?: string | null;
+  /** USD cap (7 decimals) on the total locked deposit, checked at `open_channel` and `top_up`. */
+  maxUsdCapE7?: bigint | null;
 }
 
 export class ParsecRpcClient {
@@ -472,6 +476,8 @@ export class ParsecRpcClient {
     const statusVal = field("status");
     const recipientVal = field("recipient_addr");
     const commitmentVal = field("commitment_ed25519_pk");
+    const funderVal = field("funder");
+    const capVal = field("max_usd_cap_e7");
     return {
       channelId: BigInt(channelId).toString(),
       lastSeq: Number(asBig(field("last_seq"))),
@@ -485,6 +491,8 @@ export class ParsecRpcClient {
         commitmentVal && commitmentVal.type === "scvBytes"
           ? bytesToHex(new Uint8Array(scValToNative(commitmentVal) as Uint8Array))
           : null,
+      funder: funderVal ? String(scValToNative(funderVal)) : null,
+      maxUsdCapE7: capVal ? asBig(capVal) : null,
     };
   }
 

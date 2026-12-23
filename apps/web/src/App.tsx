@@ -19,6 +19,7 @@ import { StatsView } from "./components/StatsView.js";
 import { COPY, MODE_STORAGE_KEY, type MissionTab, type UiMode, initialMode } from "./copy.js";
 import { FleetTopology } from "./components/FleetTopology.js";
 import { JudgeSelfTest } from "./components/JudgeSelfTest.js";
+import { LockdownBanner } from "./components/LockdownBanner.js";
 import { MuxedAddressStudio } from "./components/MuxedAddressStudio.js";
 import { PolicyBuilder } from "./components/PolicyBuilder.js";
 import { PolicySimulator } from "./components/PolicySimulator.js";
@@ -87,65 +88,6 @@ function Panel({ title, children, aside }: { title: string; children: ReactNode;
   );
 }
 
-/**
- * Calm, page-wide notice while the shared fleet is locked down, so a visitor who arrives after
- * someone else pressed the kill switch reads `#100` as the demo working, not as a broken app.
- */
-function LockdownBanner({
-  autoRestoreAt,
-  busy,
-  error,
-  plain,
-  onRestore,
-}: {
-  autoRestoreAt: string | null;
-  busy: boolean;
-  error: string | null;
-  plain: boolean;
-  onRestore: () => void;
-}) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-  const secs = autoRestoreAt ? Math.max(0, Math.ceil((Date.parse(autoRestoreAt) - now) / 1000)) : null;
-  const restoreText =
-    secs === null
-      ? "Click Restore Normal Fleet to return all 3 vaults to the treasury image."
-      : secs > 0
-        ? `It auto-restores in ~${secs}s, or click Restore Normal Fleet.`
-        : "The auto-restore is being submitted now; you can also click Restore Normal Fleet.";
-  return (
-    <section
-      data-testid="lockdown-banner"
-      role="status"
-      aria-live="polite"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F59E0B]/50 bg-[#F59E0B]/[0.08] px-4 py-3 text-xs"
-    >
-      <div className="min-w-0 space-y-0.5">
-        <div className="font-semibold text-[#F59E0B]">
-          {plain ? "All wallets are frozen for a moment" : "Fleet is currently in 1-ledger Q-Day lockdown"}
-        </div>
-        <p className="max-w-4xl text-slate-300">
-          {plain
-            ? "Someone pressed the emergency freeze. Agent payments are refused on purpose until it is lifted; nothing is broken. "
-            : "Someone triggered the shared kill switch, so every vault answers agent calls with LockdownError #100 by design; nothing is broken. "}
-          {restoreText}
-        </p>
-        {error && <p className="text-[#EF4444]">{error}</p>}
-      </div>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onRestore}
-        className="whitespace-nowrap rounded-lg border border-[#10B981]/60 bg-[#10B981]/10 px-3 py-1.5 font-semibold text-[#10B981] hover:bg-[#10B981]/20 disabled:opacity-50"
-      >
-        {busy ? "Restoring..." : "Restore Normal Fleet"}
-      </button>
-    </section>
-  );
-}
 function ErrorNote({ message }: { message: string | null }) {
   if (!message) return null;
   return (
@@ -781,6 +723,17 @@ export default function App() {
         body: JSON.stringify({ useDemoGuardian: true }),
       });
       const body = await res.json();
+      if (!restore && res.status === 409 && body.code === "FleetAlreadyLocked") {
+        // Someone else already locked the shared fleet: show its pending restore, not an error.
+        setAutoRestoreAt(typeof body.restoreAt === "string" ? body.restoreAt : null);
+        await refreshState();
+        return;
+      }
+      if (!restore && res.status === 429 && body.code === "LockdownCooldownActive") {
+        throw new Error(
+          `The shared fleet was restored moments ago; the demo lockdown is available again in ${body.retryAfterSecs ?? "a few"}s.`
+        );
+      }
       if (!res.ok) {
         throw new Error(body.error || "Q-Day transaction failed");
       }
@@ -1006,15 +959,14 @@ export default function App() {
           <ErrorNote message={stateError} />
         </section>
 
-        {lockdownActive && (
-          <LockdownBanner
-            autoRestoreAt={autoRestoreAt}
-            busy={qdayBusy}
-            error={qdayError}
-            plain={plainMode}
-            onRestore={() => void executeQdayAction(true)}
-          />
-        )}
+        <LockdownBanner
+          lockdownActive={lockdownActive}
+          autoRestoreAt={autoRestoreAt}
+          busy={qdayBusy}
+          error={qdayError}
+          plain={plainMode}
+          onRestore={() => void executeQdayAction(true)}
+        />
 
         <JudgeSelfTest mode={mode} />
 

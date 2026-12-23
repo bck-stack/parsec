@@ -4,7 +4,7 @@ This playbook shows an autonomous agent or treasury client how to use Parsec on 
 
 Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account. The payment channel is a Stellar-native HTTP 402 voucher channel inspired by MPP; it is not wire-compatible with `@stellar/mpp`.
 
-Development timeline: Built locally before the initial commit; later commits are independent audit and hardening rounds.
+Development timeline: Built locally before the initial commit; later commits are internal review and hardening rounds.
 
 Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs` as HTML cards with inline buttons). Its Mini App opens Mission Control at `/?tg=1` with deep links `?tab=vault|redteam|qday|mpp|proofs` and `?view=stats`; `GET /api/telegram/status` returns the `menuButtonUrl`.
 
@@ -125,6 +125,7 @@ parsec pay http://127.0.0.1:8787/api/mpp/inference --max-usd 0.50 --max-tokens 1
 2. The CLI refuses to pay when `estimatedUsd` is missing or above `--max-usd`.
 3. The CLI reads `GET /api/mpp/session`, signs one Ed25519 voucher per token itself (the public Testnet demo channel key unless `--signer-seed` or `PARSEC_MPP_SIGNER_SEED_HEX` is set), and sends them to `POST /api/mpp/stream`. Each voucher covers the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token. The server verifies every signature against the channel's on-chain commitment key before it streams that token. When the channel key is not this signer, the CLI falls back to the legacy server-signed `GET /api/mpp/stream` and says so in `signerNote`.
 4. With `--settle`, the final voucher goes to `POST /api/mpp/settle`, which runs `settle_voucher` on `parsec-channel` and then `reconcile_direct_muxed_deposit`, so the delta lands in the 70/20/10 buckets of `W... #4021` on Vault Alpha.
+5. Shared-demo channel refill: when the active demo channel (`#1`) has less than 1 XLM left (`deposit - settled`) or cannot cover the voucher, the API first submits a sponsor `parsec-channel.top_up` of up to 5 XLM, sized to stay under the channel's USD cap, and returns it as `channelTopUp`. A voucher that exceeds the deposit by more than one refill, a channel that is not `Open`, or a channel at its USD cap answers HTTP 409 with a `code` (`VoucherExceedsRefill`, `ChannelNotOpen`, `UsdCapReached`, `SponsorNotFunder`, `TopUpFailed`) and an actionable `error`.
 
 Without `--settle` the stream runs and nothing is submitted on-chain.
 
@@ -139,6 +140,8 @@ Check that the decoded base contract is one of the three vaults (Vault Alpha, Va
 
 A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `ColdPq`, 20% Time-Locked Reserve (`Bucket::TaxReserve`, wire field `tax_reserve`), 10% `AgentHot`, with the rounding remainder in `AgentHot`. For `10 XLM` that is `7.0000000`, `2.0000000` and `1.0000000` XLM.
 
+The buckets are vault-wide: `BucketBalance(Bucket, Address)` is shared by every `W...` sub-account of a vault, while `SubAccountTotal(muxed_id, token)` tracks the cumulative deposits of each sub-account ID for attribution. Sub-accounts attribute deposits without per-customer contracts; they do not isolate one tenant's buckets from another's.
+
 ## 6. Re-verify the Protocol 30 custom-account proof
 
 ```bash
@@ -152,6 +155,13 @@ The control experiments behind this finding are in `deployments/p30-bug-controls
 ## 6b. Pay from the vault as a CAP-71 smart account (x402 / MPP shape)
 
 A client holding a registered delegate key can authorize `XLM_SAC.transfer(vault, to, amount)` directly with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `f752fca7f664f40b197d86520f716708cad0f22f381c6955153218e48552f89b` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
+
+This matches the authorization shape x402 and `@stellar/mpp` smart-account clients use, but it has not been integration-tested against the `@x402/stellar` or `@stellar/mpp` client packages yet. On today's `ExternalRef` vaults, a client that relies on recording-mode simulation hits the Protocol 30 host bug in section 6; build the entry explicitly and simulate in enforcing mode instead (the same WASM deployed as a normal `Wasm` executable records fine, Control A).
+
+## 6c. Shared demo Q-Day lockdown limits
+
+`POST /api/qday/lockdown` with `{ "useDemoGuardian": true }` is guarded for the shared demo: while the fleet is already locked it answers HTTP 409 `{ "code": "FleetAlreadyLocked", "restoreAt": ... }` and leaves the pending auto-restore time unchanged, and for 3 minutes after any restore (`PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS`) it answers HTTP 429 `{ "code": "LockdownCooldownActive", "retryAfterSecs": ... }` with a `Retry-After` header. `GET /api/demo/qday-auto-restore` reports `restoreAt`, `cooldownActive` and `cooldownUntil`. Caller-signed lockdowns are not subject to the cooldown.
+
 ## 7. Export the audit trail
 
 ```bash
@@ -191,4 +201,10 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 | `GuardError::InsufficientQuorum (#4)` | No fresh oracle price | Wait and re-check prices |
 | `LockdownError::FleetEmergencyLockdown (#100)` | Fleet runs the lockdown image | Stop; only ML-DSA guardian recovery works |
 | HTTP 402 | Payment required | Pay with vouchers under your USD cap |
+| HTTP 409 `FleetAlreadyLocked` | Demo lockdown requested while the fleet is locked | Wait for `restoreAt` or restore |
+| HTTP 429 `LockdownCooldownActive` | Demo re-lock within the cooldown after a restore | Retry after `retryAfterSecs` |
 | HTTP 429 | API rate limit | Back off and retry later |
+
+## Verification status
+
+`cargo test --workspace` runs 152 Rust tests and `pnpm test` runs 406 TypeScript tests (123 `@parsec/sdk`, 30 `@parsec/cli`, 20 `@parsec/mcp`, 215 `@parsec/api`, 18 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (23/23 checks) and `pnpm verify:judge` (20/20 checks) run read-only against the Round-4 Testnet deployment.

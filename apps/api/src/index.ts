@@ -1,7 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import { DEMO_AUTO_RESTORE_MS, createApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
 import { reportProcessErrors, reporterFromEnv } from "./monitoring.js";
 import { LiveStellarRelay } from "./relay.js";
+import { TelegramBotClient } from "./telegram.js";
 
 const config = loadApiConfig();
 const reporter = reporterFromEnv(process.env, config);
@@ -19,4 +22,11 @@ app.listen(config.port, () => {
       ? "Serving Mission Control UI from apps/web/dist (single-process mode)"
       : "Web UI not built; run `pnpm build` to serve it from this process"
   );
+  if (config.telegramBotToken) {
+    const picture = config.webDistDir ? path.join(config.webDistDir, "bot-picture.jpg") : "";
+    new TelegramBotClient(config.telegramBotToken)
+      .syncProfile(fs.existsSync(picture) ? fs.readFileSync(picture) : undefined)
+      .then((changed) => console.log(`Telegram bot profile: ${changed.length ? `updated ${changed.join(", ")}` : "up to date"}`))
+      .catch((err: unknown) => console.warn("Telegram bot profile not updated:", err));
+  }
 });

@@ -14,6 +14,7 @@ import {
   TELEGRAM_COMMANDS,
   TELEGRAM_MAX_MESSAGE_CHARS,
   TELEGRAM_MINI_APP_TABS,
+  TELEGRAM_PROFILE,
   TelegramBotClient,
   type TelegramBotDeps,
   type TelegramInlineButton,
@@ -457,13 +458,35 @@ describe("TelegramBotClient HTML and callbacks", () => {
     expect(calls[1]!.body.reply_markup).toBeUndefined();
   });
 
-  it("posts answerCallbackQuery with the id and a capped toast", async () => {
+  it("posts answerCallbackQuery with a capped toast, and writes the bot profile only where it differs", async () => {
     const { calls, client } = capture();
     await client.answerCallbackQuery("cbq-1", "x".repeat(300));
     await client.answerCallbackQuery("cbq-2");
     expect(calls[0]!.url).toBe("https://api.telegram.org/bot123:ABC/answerCallbackQuery");
     expect(calls[0]!.body).toEqual({ callback_query_id: "cbq-1", text: "x".repeat(200) });
     expect(calls[1]!.body).toEqual({ callback_query_id: "cbq-2" });
+
+    expect(TELEGRAM_PROFILE.description.length).toBeLessThanOrEqual(512);
+    expect(TELEGRAM_PROFILE.shortDescription.length).toBeLessThanOrEqual(120);
+    const profile = { getMyDescription: { description: "old" }, getMyShortDescription: { short_description: "" }, getMe: { id: 7 }, getUserProfilePhotos: { total_count: 0 } } as Record<string, unknown>;
+    const seen: string[] = [];
+    const bot = new TelegramBotClient("123:ABC", (async (url: string, init: RequestInit) => {
+      const method = url.split("/").pop()!;
+      seen.push(method);
+      if (method === "setMyDescription") profile.getMyDescription = JSON.parse(String(init.body));
+      if (method === "setMyShortDescription") profile.getMyShortDescription = JSON.parse(String(init.body));
+      if (method === "setMyProfilePhoto") {
+        const form = init.body as FormData;
+        expect(JSON.parse(String(form.get("photo")))).toEqual({ type: "static", photo: "attach://picture" });
+        expect((form.get("picture") as File).size).toBe(3);
+        profile.getUserProfilePhotos = { total_count: 1 };
+      }
+      return new Response(JSON.stringify({ ok: true, result: profile[method] ?? true }), { status: 200 });
+    }) as unknown as typeof fetch);
+    expect(await bot.syncProfile(new Uint8Array(3))).toEqual(["description", "short description", "picture"]);
+    seen.length = 0;
+    expect(await bot.syncProfile(new Uint8Array(3))).toEqual([]);
+    expect(seen.every((m) => m.startsWith("get"))).toBe(true);
   });
 
   it("falls back to plain text for an HTML card over the limit instead of cutting a tag", () => {

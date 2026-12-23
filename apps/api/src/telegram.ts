@@ -216,7 +216,15 @@ export function prepareTelegramText(text: string, parseMode?: "HTML"): { text: s
   return { text: truncateTelegramText(htmlToPlainText(text)) };
 }
 
-/** Minimal Telegram Bot API client (`sendMessage`, `answerCallbackQuery`). The token never appears in errors. */
+/** The bot's own profile: what an empty chat and the profile page say. Telegram allows 512 and 120 characters. */
+export const TELEGRAM_PROFILE = {
+  description:
+    "An AI agent holds the key to a wallet, and nobody told it what it may spend. Try to talk it into overspending.\n\n" +
+    "The wallet on Stellar refuses whatever breaks its limits: $1 per payment, $5 per day, approved addresses only. Test network, test money.",
+  shortDescription: "Cap what your AI agents spend. Try to talk a live agent into overspending. Stellar Testnet.",
+} as const;
+
+/** Minimal Telegram Bot API client (messages, button answers, the bot's own profile). The token never appears in errors. */
 export class TelegramBotClient implements TelegramSender {
   constructor(
     private readonly token: string,
@@ -245,20 +253,47 @@ export class TelegramBotClient implements TelegramSender {
     await this.call("answerCallbackQuery", body);
   }
 
-  private async call(method: string, payload: Record<string, unknown>): Promise<void> {
+  /** Writes the profile texts when they differ and uploads `pictureJpg` when the bot has no picture yet. */
+  async syncProfile(pictureJpg?: Uint8Array): Promise<string[]> {
+    const changed: string[] = [];
+    const now = (await this.call("getMyDescription", {})) as { description?: string };
+    if (now.description !== TELEGRAM_PROFILE.description) {
+      await this.call("setMyDescription", { description: TELEGRAM_PROFILE.description });
+      changed.push("description");
+    }
+    const short = (await this.call("getMyShortDescription", {})) as { short_description?: string };
+    if (short.short_description !== TELEGRAM_PROFILE.shortDescription) {
+      await this.call("setMyShortDescription", { short_description: TELEGRAM_PROFILE.shortDescription });
+      changed.push("short description");
+    }
+    if (pictureJpg) {
+      const me = (await this.call("getMe", {})) as { id: number };
+      const photos = (await this.call("getUserProfilePhotos", { user_id: me.id, limit: 1 })) as { total_count?: number };
+      if (photos.total_count === 0) {
+        const form = new FormData();
+        form.set("photo", JSON.stringify({ type: "static", photo: "attach://picture" }));
+        form.set("picture", new Blob([new Uint8Array(pictureJpg)], { type: "image/jpeg" }), "picture.jpg");
+        await this.call("setMyProfilePhoto", form);
+        changed.push("picture");
+      }
+    }
+    return changed;
+  }
+
+  private async call(method: string, payload: Record<string, unknown> | FormData): Promise<unknown> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
+        ...(payload instanceof FormData ? { body: payload } : { headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }),
         signal: controller.signal,
       });
-      const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string; result?: unknown } | null;
       if (!res.ok || body?.ok !== true) {
         throw new Error(`Telegram ${method} failed: HTTP ${res.status}${body?.description ? ` ${body.description}` : ""}`);
       }
+      return body.result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(msg.split(this.token).join("<token>"));

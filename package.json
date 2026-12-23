@@ -8,6 +8,7 @@
     "test:contracts": "cargo test",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
+    "start": "node apps/api/dist/index.js",
     "test:e2e": "node scripts/e2e-test.mjs",
     "build": "pnpm --filter @parsec/sdk build && pnpm --filter @parsec/cli build && pnpm --filter @parsec/mcp build && pnpm --filter @parsec/api build && pnpm --filter @parsec/web build && node scripts/build-recovery.mjs",
     "deploy:testnet": "node scripts/deploy-testnet.mjs",

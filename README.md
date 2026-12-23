@@ -187,6 +187,12 @@ Supporting transactions (also in `recentTxs`): Vault Beta and Gamma `deposit_mux
 
 ## How to Run
 
+```bash
+pnpm install && pnpm build && pnpm start
+```
+
+Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed: the app reads the deployed Testnet contracts. The Rust and Stellar tools below are only for building the contracts yourself.
+
 ### Prerequisites
 - `rustc 1.100.1` (`wasm32v1-none` target)
 - `stellar 30.1.0`

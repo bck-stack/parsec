@@ -85,7 +85,7 @@ Treat USDC as healthy only inside `$0.98` to `$1.02` (`depegHealthy: true` in `G
 
 ## 3. Simulate a spend before submitting it
 
-The live Vault Alpha policy is guardian-signed: `$1.00` per transaction, `$5.00` per day, and the sponsor account is the only allowlisted recipient. Simulate first:
+The live Vault Alpha policy is guardian-signed: `$1.00` per transaction, `$5.00` per day, and one independent merchant account is the only allowlisted recipient. Simulate first:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/demo/simulate-spend \
@@ -123,7 +123,7 @@ parsec pay http://127.0.0.1:8787/api/mpp/inference --max-usd 0.50 --max-tokens 1
 
 1. `POST /api/mpp/inference` answers `402 Payment Required` with a `WWW-Authenticate: Stellar-MPP method="stellar", ...` challenge and an `estimatedUsd` priced from the live Reflector XLM/USD median. Sending one voucher as `Authorization: Stellar-Voucher <base64 JSON {channelId, cumulativeStroops, seq, sigHex}>` returns the tokens it pays for after the server verifies the Ed25519 signature against the channel's on-chain key (a forged signature gets `401`, a replayed or over-deposit voucher `402`). The tokens are a deterministic text corpus ("Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)"), not output from a hosted language model.
 2. The CLI refuses to pay when `estimatedUsd` is missing or above `--max-usd`.
-3. The CLI reads `GET /api/mpp/session`, signs one Ed25519 voucher per token itself (the public Testnet demo channel key unless `--signer-seed` or `PARSEC_MPP_SIGNER_SEED_HEX` is set), and sends them to `POST /api/mpp/stream`. Each voucher covers the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token. The server verifies every signature against the channel's on-chain commitment key before it streams that token. When the channel key is not this signer, the CLI falls back to the legacy server-signed `GET /api/mpp/stream` and says so in `signerNote`.
+3. The CLI reads `GET /api/mpp/session`, signs one Ed25519 voucher per token itself (with an ephemeral session key it registers through `POST /api/mpp/session`, unless `--signer-seed` or `PARSEC_MPP_SIGNER_SEED_HEX` is set), and sends them to `POST /api/mpp/stream`. Each voucher covers the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token. The server verifies every signature against that session key (or the channel's on-chain commitment key) before it streams that token. When neither key matches, the CLI falls back to the legacy server-signed `GET /api/mpp/stream` and says so in `signerNote`.
 4. With `--settle`, the final voucher goes to `POST /api/mpp/settle`, which runs `settle_voucher` on `parsec-channel` and then `reconcile_direct_muxed_deposit`, so the delta lands in the 70/20/10 buckets of `W... #4021` on Vault Alpha.
 5. Shared-demo channel refill: when the active demo channel (`#1`) has less than 1 XLM left (`deposit - settled`) or cannot cover the voucher, the API first submits a sponsor `parsec-channel.top_up` of up to 5 XLM, sized to stay under the channel's USD cap, and returns it as `channelTopUp`. A voucher that exceeds the deposit by more than one refill, a channel that is not `Open`, or a channel at its USD cap answers HTTP 409 with a `code` (`VoucherExceedsRefill`, `ChannelNotOpen`, `UsdCapReached`, `SponsorNotFunder`, `TopUpFailed`) and an actionable `error`.
 
@@ -132,11 +132,11 @@ Without `--settle` the stream runs and nothing is submitted on-chain.
 ## 5. Verify a CAP-84 `W...` deposit address before funding it
 
 ```bash
-parsec muxed CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I 4021
-parsec decode WBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMQAAAAAAAAAAPWVRFC
+parsec muxed CA43RUO4HT2VXWQNNVINP7L7VRNQ7Z5RCXY2ZRWF6UDWXCXO7ZTDPPE3 4021
+parsec decode WA43RUO4HT2VXWQNNVINP7L7VRNQ7Z5RCXY2ZRWF6UDWXCXO7ZTDOAAAAAAAAAAPWVVMI
 ```
 
-Check that the decoded base contract is one of the three vaults (Vault Alpha, Vault Beta, Vault Gamma) listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
+Check that the decoded base contract is one of the vaults listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
 
 A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `ColdPq`, 20% Time-Locked Reserve (`Bucket::TaxReserve`, wire field `tax_reserve`), 10% `AgentHot`, with the rounding remainder in `AgentHot`. For `10 XLM` that is `7.0000000`, `2.0000000` and `1.0000000` XLM.
 
@@ -148,15 +148,21 @@ The buckets are vault-wide: `BucketBalance(Bucket, Address)` is shared by every 
 curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
 ```
 
-The endpoint confirms transaction `1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (expected to fail with `host.0.storage.try_borrow_mut`). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) the recording-mode bug reproduced live. Nothing is submitted and 0 XLM is spent.
+The endpoint confirms transaction `72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (expected to fail with `host.0.storage.try_borrow_mut`). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) the recording-mode bug reproduced live. Nothing is submitted and 0 XLM is spent.
 
 The control experiments behind this finding are in `deployments/p30-bug-controls.json` (`node scripts/prove-p30-bug-controls.mjs`): the same call recorded against a normal `Wasm` treasury succeeds, and the `ExternalRef` vault itself records `deposit_muxed` and `get_state` fine, so the bug needs an `ExternalRef` contract authorizing itself as a CustomAccount.
 
-## 6b. Pay from the vault as a CAP-71 smart account (x402 / MPP shape)
+## 6b. Pay x402 resources from a vault
 
-A client holding a registered delegate key can authorize `XLM_SAC.transfer(vault, to, amount)` directly with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `f752fca7f664f40b197d86520f716708cad0f22f381c6955153218e48552f89b` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
+A client holding a registered delegate key can authorize `XLM_SAC.transfer(vault, to, amount)` directly with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `975d6c645ab924e39eb71d46bb4bb8461e4d6676c83c82f5a5de72e1ab5dd41f` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
 
-This matches the authorization shape x402 and `@stellar/mpp` smart-account clients use, but it has not been integration-tested against the `@x402/stellar` or `@stellar/mpp` client packages yet. On today's `ExternalRef` vaults, a client that relies on recording-mode simulation hits the Protocol 30 host bug in section 6; build the entry explicitly and simulate in enforcing mode instead (the same WASM deployed as a normal `Wasm` executable records fine, Control A).
+x402 v2 (`exact`, `stellar:testnet`) uses this call. Deploy the vault as a normal `Wasm` executable, because `@x402/stellar` simulates in recording mode and `ExternalRef` vaults hit the Protocol 30 host bug in section 6. Proof #14 `a267da3c5fc7d95c4a77775a57f89dacb04c70b8445b7969a6edfff59f92e93d` is a payment to `POST /api/x402/agent-service` settled by the `@x402/stellar` facilitator. `scripts/prove-x402-agent.mjs --dry-run` runs the whole flow without submitting.
+
+```bash
+curl -s -i -X POST http://127.0.0.1:8787/api/x402/agent-service -H 'content-type: application/json' -d '{"units":1}'
+```
+
+The answer is `402` with the requirements in the `PAYMENT-REQUIRED` header. Sign them and repeat the request with `PAYMENT-SIGNATURE`. A payment the vault refuses comes back as `402` with `contractError`, for example `#13` for 400 units (20 XLM). `@stellar/mpp` 0.7.1 accepts only keypair payers, so a vault cannot pay MPP servers.
 
 ## 6c. Shared demo Q-Day lockdown limits
 
@@ -169,7 +175,7 @@ curl -s http://127.0.0.1:8787/api/audit-log
 curl -s -o parsec-audit-log.csv http://127.0.0.1:8787/api/audit-log.csv
 ```
 
-The log combines the 12 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
+The log combines the 14 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
 
 ## 8. Subscribe to signed policy and kill-switch alerts
 
@@ -207,4 +213,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 152 Rust tests and `pnpm test` runs 406 TypeScript tests (123 `@parsec/sdk`, 30 `@parsec/cli`, 20 `@parsec/mcp`, 215 `@parsec/api`, 18 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (23/23 checks) and `pnpm verify:live` (20/20 checks) run read-only against the Testnet deployment.
+`cargo test --workspace` runs 169 Rust tests and `pnpm test` runs 443 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 243 `@parsec/api`, 25 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (23/23 checks) and `pnpm verify:live` (22/22 checks) run read-only against the Testnet deployment.

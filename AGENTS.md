@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Factual build, test, and verification commands for the Parsec workspace.
+How to build, run and test Parsec, and where each part lives.
 
 ## Prerequisites
 - `rustc 1.100.1` with target `wasm32v1-none`
@@ -12,7 +12,7 @@ Factual build, test, and verification commands for the Parsec workspace.
 cargo fmt --all -- --check
 stellar contract build
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test
+cargo test --workspace
 ```
 
 ## TypeScript Packages, API, Web & Recovery HTML
@@ -29,6 +29,7 @@ pnpm test:e2e                        # node scripts/e2e-test.mjs: API on an ephe
 pnpm deploy:testnet
 node scripts/prove-custom-account-auth.mjs   # CAP-87 __check_auth proof (needs PARSEC_VAULT_GUARDIAN_SEED_HEX in the local .env)
 node scripts/prove-p30-bug-controls.mjs      # P30 recording-mode control experiments -> deployments/p30-bug-controls.json
+node scripts/prove-x402-agent.mjs            # x402 payment and two refusals (--dry-run submits nothing)
 pnpm demo
 ```
 
@@ -66,5 +67,57 @@ curl -s http://127.0.0.1:8787/api/webhooks/events
 ## Contract TTL Maintenance
 ```bash
 pnpm extend:ttl -- --dry-run         # inspect live-until ledgers, estimated rent and sponsor balance only
-pnpm extend:ttl                      # extend 6 instances + 5 WASM codes + live persistent data to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
+pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 67 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
 ```
+
+## Live Agent (running API, optional)
+```bash
+# Needs PARSEC_LLM_API_KEY, PARSEC_AGENT_SECRET and PARSEC_FEE_PAYER_SECRET. Allowed payments up to 0.2 XLM are submitted.
+curl -s http://127.0.0.1:8787/api/agent
+curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Buy one API call from our supplier for 0.05 XLM."}'
+```
+
+## Expected Results
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | no diff |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
+| `cargo test --workspace` | 169 passed |
+| `stellar contract build` | 6 contracts in `target/wasm32v1-none/release/` |
+| `pnpm typecheck` | 0 errors |
+| `pnpm test` | 443 passed (sdk 124, cli 31, mcp 20, api 243, web 25) |
+| `pnpm test:e2e` | 23/23, built API on an ephemeral port against live Testnet, read-only |
+| `pnpm verify:live` | 22/22, read-only, 0 XLM; exit 0 only when every check passes |
+| `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |
+| `node scripts/check-hygiene.mjs` | 0 secrets, 0 local paths, zero-CDN recovery page |
+| `node scripts/prove-x402-agent.mjs --dry-run` | builds and simulates the payment and both refusals, submits nothing |
+| `pnpm deploy:testnet` | new contracts, 25 fleet vaults, proofs written to `deployments/testnet.json` |
+
+## Where Things Are
+
+| Path | What it holds |
+| --- | --- |
+| `contracts/parsec-treasury` | the vault: `__check_auth` (ML-DSA guardian or CAP-71 agent), 70/20/10 buckets, agent policy |
+| `contracts/parsec-fleet-manager` | CAP-85 owner of the shared executable: deploy, lockdown, restore, timelocked upgrade |
+| `contracts/parsec-lockdown-wasm` | the frozen image every vault runs during a lockdown |
+| `contracts/parsec-price-guard`, `parsec-redstone-adapter` | Reflector + RedStone quorum behind every USD cap |
+| `contracts/parsec-channel` | MPP payment channel settled with one voucher |
+| `contracts/parsec-types` | errors, payloads and helpers shared by the contracts |
+| `packages/sdk`, `packages/cli`, `packages/mcp` | `@parsec/sdk`, the `parsec` command and the MCP server |
+| `apps/api` | Express API, x402 facilitator (`src/x402.ts`), live agent (`src/agent.ts`), remote MCP, static host |
+| `apps/web` | React app; Plain and Technical copy in `src/copy.ts` |
+| `deployments/testnet.json` | source of truth for contract ids and proof transactions |
+
+## Rules
+
+- Never commit `.env` or a secret seed. The vault guardian seed stays offline; a hosted API may hold the fleet guardian seed only.
+- Contract arithmetic is checked, and every rejection returns a named error code.
+- Every path that moves the vault's own tokens must debit a bucket. The reserve opens only after `tax_unlock_timestamp`.
+- Oracles, quorum and the channel token registry change only through ML-DSA guardian signatures.
+- After a contract change: `stellar contract build`, `cargo test --workspace`, `pnpm deploy:testnet`, the three `prove-*` scripts, `pnpm extend:ttl`, then update the ids in the documents.
+- Keep the build order in `pnpm build`: SDK first, the recovery page last.
+- Run live tests that submit transactions one at a time; they share the sponsor's sequence number.
+- ASCII punctuation only in code and documents.
+
+More detail: `ARCHITECTURE.md`, `SECURITY.md`, `AUDIT_REPORT.md`, `DIFFICULTIES.md`.

@@ -13,20 +13,20 @@ host.0.storage.try_borrow_mut failed
 
 The failure happens in recording mode, which is the default `simulateTransaction` path that discovers auth entries. The contract code is not involved: the same call never reaches `__check_auth`. The host message sits in the diagnostic events (`fn_return approve error ... host.0.storage.try_borrow_mut failed`), not in the RPC `error` string, which reads only `HostError: Error(Context, InternalError)`.
 
-**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,396,290).** To isolate the cause I compared four recording-mode simulations on Testnet:
+**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,401,202).** To isolate the cause I compared four recording-mode simulations on Testnet:
 
 | Run | Contract executable | Who authorizes | Result |
 |---|---|---|---|
 | Baseline: `XLM_SAC.approve(Vault Alpha, sponsor, ...)` | Vault Alpha, `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`) | Vault Alpha as a CustomAccount | FAILED, `try_borrow_mut` |
-| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CCHH6PSG...PN5A5Q`, `contractExecutableWasm`, same treasury WASM `55b0308d...` | The control vault as a CustomAccount | SUCCESS, 1,512,919 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
-| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,811,557 CPU |
-| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 955,829 CPU |
+| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CAEIPMKS...DWK44Q`, `contractExecutableWasm`, same treasury WASM `ff2e7b40...` | The control vault as a CustomAccount | SUCCESS, 1,604,031 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
+| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,870,575 CPU |
+| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,006,789 CPU |
 
 The same WASM works as a custom account when it is a normal `Wasm` executable, and the `ExternalRef` vault runs fine in recording mode as long as it is not the address being authorized. The failure therefore needs both: an `ExternalRef` executable and that contract authorizing itself through `__check_auth`. My reading is that the host holds a storage borrow while it resolves the `ExternalRef` executable of the account being recorded and then tries to borrow storage mutably again to record auth. `pnpm verify:live` re-runs Control A live on every run.
 
-**Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
+**Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) on the fleet vaults use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
 
-**Result.** Transaction `1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b` is `SUCCESS` on Testnet, metered at `4,032,919` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode still fails with `try_borrow_mut`. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
+**Result.** Transaction `72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369` is `SUCCESS` on Testnet, metered at `4,806,187` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode still fails with `try_borrow_mut`. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
 ## 2. Two-pass simulation is mandatory for ML-DSA auth
@@ -35,13 +35,13 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Cause.** Recording-mode simulation does not run `__check_auth`, because there is no signature yet. The CPU cost of `ml_dsa_65_verify` (about 2.7M instructions on its own) is therefore missing from the resource estimate, and the ledger rejects a transaction that then does far more work than it declared.
 
-**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,959,145` CPU for `activate_fleet_lockdown` and `4,032,919` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
+**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,960,936` CPU for `activate_fleet_lockdown` and `4,806,187` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
 
 ## 3. Post-quantum keys are large, so I store commitments
 
 Raw ML-DSA public keys are 1,312 B (ML-DSA-44), 1,952 B (ML-DSA-65) and 2,592 B (ML-DSA-87). Contract storage rent grows with entry size, so keeping a raw key per vault and per policy would be expensive.
 
-Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-byte `sha256(public_key)`. The caller supplies the full public key with each signed action, and the contract checks its hash against the commitment before it calls `env.crypto().ml_dsa_*_verify`. Storage drops by 97.3% (44), 98.2% (65) and 98.6% (87). Tab 3 of Mission Control shows the same table and benchmarks real signing in the browser.
+Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-byte `sha256(public_key)`. The caller supplies the full public key with each signed action, and the contract checks its hash against the commitment before it calls `env.crypto().ml_dsa_*_verify`. Storage drops by 97.3% (44), 98.2% (65) and 98.6% (87). Mission Control shows the same table and benchmarks real signing in the browser.
 
 ## 4. CAP-84 `MuxedAddress` cannot be a storage key, and reconcile must use the default split
 

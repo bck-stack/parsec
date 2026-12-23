@@ -214,10 +214,11 @@ export function createToolHandlers(
 
   return {
     async parsec_network_status() {
-      const latestLedger = await rpcClient.server.getLatestLedger().catch(() => null);
-      const fleet = config.contracts.fleetManagerId
-        ? await rpcClient.getFleetStatus().catch(() => null)
-        : null;
+      // Side by side: with the node down, both wait out the same few seconds of retries.
+      const [latestLedger, fleet] = await Promise.all([
+        rpcClient.server.getLatestLedger().catch(() => null),
+        config.contracts.fleetManagerId ? rpcClient.getFleetStatus().catch(() => null) : null,
+      ]);
       return {
         protocolVersion: 30,
         network: "Stellar Testnet",

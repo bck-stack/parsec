@@ -133,7 +133,8 @@ describe("@parsec/mcp tool handlers", () => {
     expect(status.protocolVersion).toBe(30);
     expect(status.network).toBe("Stellar Testnet");
     expect(status.contracts.priceGuardId).toBe(SAMPLE_CONTRACT);
-  });
+    // The reads keep trying for about 5.5 s (6.9 s with jitter) before they give up, both at once.
+  }, 9_000);
 
   it("rejects stream call if stream endpoint returns non-200", async () => {
     const mockFetch = vi

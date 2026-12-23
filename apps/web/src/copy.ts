@@ -63,7 +63,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       stream: ["4. Proofs, 402 & Recovery", "Pay per token, withdraw offline"],
     },
     panels: {
-      stream: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
+      stream: "Metered Token Stream (HTTP 402 Pay-Per-Token)",
       meter: "Live payment meter",
       studio: "Unique Deposit Addresses (No Memos)",
       x402: "x402 Attack Arena: a paid API asks your agent for money",
@@ -97,7 +97,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       stream: ["4. Proof Ledger + HTTP 402", "MPP channel + 0-CDN recovery"],
     },
     panels: {
-      stream: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
+      stream: "Metered Token Stream (HTTP 402 Pay-Per-Token)",
       meter: "Live off-chain voucher telemetry",
       studio: "CAP-84 W... Sub-Account Studio (derive, QR, decode)",
       x402: "x402 Attack Arena (@x402/stellar exact, live Testnet)",

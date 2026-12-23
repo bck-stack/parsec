@@ -24,7 +24,9 @@ import {
   parseContractErrorCode,
   signPqAction,
 } from "../packages/sdk/dist/index.js";
+import { registerAgent } from "./lib/hosted-keys.mjs";
 import { loadRecoveryPayloadModule } from "./lib/load-recovery-payload.mjs";
+import { deriveServerKeypair, deriveServerSeed } from "../apps/api/dist/server-keys.js";
 
 const {
   Address,
@@ -407,13 +409,12 @@ async function main() {
   if (fleetGuardianSeedHex === vaultGuardianSeedHex) {
     throw new Error("The fleet and vault guardian seeds must differ (key separation)");
   }
-  // Private voucher signer of channel #1. The API countersigns a visitor's session vouchers with it
-  // at settlement. The all-0x0d seed of earlier deployments was public and is never reused.
-  const publishedSeed = "0d".repeat(32);
-  const localMppSeed = localEnv.PARSEC_MPP_ED25519_SEED_HEX?.toLowerCase();
-  const mppSeedHex =
-    process.env.PARSEC_MPP_ED25519_SEED_HEX ||
-    (localMppSeed && localMppSeed !== publishedSeed ? localMppSeed : randomSeedHex());
+  // Private voucher signer of channel #1, derived from the fee payer secret the API already holds.
+  // The API countersigns a visitor's session vouchers with it at settlement.
+  const mppSeedHex = bytesToHex(deriveServerSeed(secret, "mpp-channel"));
+  const hostedAgent = deriveServerKeypair(secret, "x402-agent").publicKey();
+  // The account must exist: the host checks its signers when it signs as a delegate.
+  await fundWithFriendbot(server, hostedAgent);
   const fleetKp = generatePqKeypair("ml-dsa-65", hexToBytes(fleetGuardianSeedHex));
   const vaultKp = generatePqKeypair("ml-dsa-65", hexToBytes(vaultGuardianSeedHex));
   const mppEdKp = Keypair.fromRawEd25519Seed(Buffer.from(hexToBytes(mppSeedHex)));
@@ -660,6 +661,17 @@ async function main() {
       signGovernance(vaultKp, x402VaultId, "set_agent", nonce, new Uint8Array(sha256(Buffer.from(policy.toXDR())))),
     ]);
     record(null, "pq_set_agent_policy (x402 vault, $1/tx, $5/day, allowlist = merchant)", set.txHash);
+    const hosted = await registerAgent({
+      sdk: StellarSdk,
+      invoke: (contractId, method, args) => invoke(server, kp, contractId, method, args),
+      client,
+      vaultKp,
+      networkPassphrase: NETWORK_PASSPHRASE,
+      vaultId: x402VaultId,
+      agent: hostedAgent,
+      payee: merchant,
+    });
+    record(null, "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant)", hosted.txHash);
   }
 
   // 7. ML-DSA-65 signed pq_set_agent_policy + one bounded agent_spend proof
@@ -1166,6 +1178,8 @@ async function main() {
     sponsorPublicKey: sponsor,
     // Separate CAP-71 delegated agent key (public key only); its secret stays in the local .env.
     agentPublicKey: agent,
+    hostedAgentPublicKey: hostedAgent,
+    mppCommitmentPkHex: bytesToHex(mppEdPkBytes),
     // Independent payee of the agent payments (public key only).
     merchantPublicKey: merchant,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
@@ -1227,7 +1241,6 @@ async function main() {
     `PARSEC_AGENT_SECRET=${agentSecret}`,
     // Independent merchant that receives the agent payments. Local only.
     `PARSEC_MERCHANT_SECRET=${merchantSecret}`,
-    `PARSEC_MPP_ED25519_SEED_HEX=${mppSeedHex}`,
     // Fleet lockdown guardian: the only guardian seed the hosted API may hold.
     `PARSEC_FLEET_GUARDIAN_SEED_HEX=${fleetGuardianSeedHex}`,
     // Vault custody guardian: local only (prove-custom-account-auth.mjs). Never deploy it.

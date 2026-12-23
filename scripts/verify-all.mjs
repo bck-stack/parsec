@@ -140,7 +140,7 @@ async function main() {
     const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
     const { latest, ttl } = await readLiveUntil(server, candidates);
     const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
-    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "x402Vault AgentHot XLM", "channel #1 state"]) {
+    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "x402Vault AgentHot XLM", `channel #${deploy.activeChannelId} state`]) {
       assert(live.some((r) => r.name === critical), `critical entry ${critical} not found on-chain`);
     }
     const registered = live.filter((r) => r.name.startsWith("fleetManager FleetVaultAt #")).length;
@@ -148,7 +148,7 @@ async function main() {
     const low = live.filter((r) => r.remaining < MIN_TTL_LEDGERS);
     assert(low.length === 0, `below horizon: ${low.map((r) => `${r.name} (${r.remaining})`).join(", ")}; run pnpm extend:ttl`);
     const min = Math.min(...live.map((r) => r.remaining));
-    return `${live.length} live data entries (vault buckets, policy, channel #1, fleet registry), min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
+    return `${live.length} live data entries (vault buckets, policies, channel #${deploy.activeChannelId}, fleet registry), min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
   });
 
   await check("3. Reflector + RedStone agree on XLM and USDC via parsec-price-guard", async () => {

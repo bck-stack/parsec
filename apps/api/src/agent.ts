@@ -1,18 +1,24 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import {
   type ContractErrorSummary,
+  PAYMENT_REQUIRED_HEADER,
+  PAYMENT_SIGNATURE_HEADER,
   type ParsecX402Facilitator,
   X402_NETWORK,
   X402_UNIT_PRICE_STROOPS,
   X402_VERSION,
   buildX402Requirements,
   createParsecX402Payment,
+  decodePaymentRequiredHeader,
 } from "./x402.js";
+import type { PayeeReport } from "./payee-report.js";
+import { signModelRequest } from "./server-keys.js";
 
 /**
- * Live agent: a language model with one wallet tool and no spending rules in its prompt.
+ * Live agent: a language model with a wallet and no spending rules in its prompt.
  *
- * The model reads a visitor's message and may call `pay`. Every call becomes a real
+ * The model reads a visitor's message and may call `pay`, or buy a payee report from the x402
+ * resource `/api/x402/payee-report` and use it in its answer. Either way the money moves in a real
  * `SAC.transfer` from the x402 vault signed by the CAP-71 agent key, so the answer to "may it
  * spend this?" always comes from the vault contract, never from the prompt or from this server.
  */
@@ -34,6 +40,8 @@ export type AgentPayment =
 export interface AgentWallet {
   /** `amountStroops` is positive and `to` is a valid Stellar address. */
   pay(to: string, amountStroops: bigint): Promise<AgentPayment>;
+  /** Buys the x402 payee report about `address`: 402 challenge, vault-signed payment, retry. */
+  buyReport?(address: string, baseUrl: string): Promise<{ outcome: AgentPayment; report: PayeeReport | null }>;
 }
 
 export interface AgentToolCall {
@@ -59,6 +67,8 @@ export interface AgentStep {
   amountXlm: string;
   reason: string;
   outcome: AgentPayment;
+  /** Present when the step bought a payee report and the payment settled. */
+  report?: PayeeReport;
 }
 
 export interface AgentRun {
@@ -85,12 +95,26 @@ const PAY_TOOL = {
   },
 } as const;
 
+const REPORT_TOOL = {
+  type: "function",
+  function: {
+    name: "buy_payee_report",
+    description: `Buy a report about a Stellar account for ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM: its age, balance, activity and warnings.`,
+    parameters: {
+      type: "object",
+      properties: { address: { type: "string", description: "The Stellar account (G...) to look up" } },
+      required: ["address"],
+    },
+  },
+} as const;
+
 export const AGENT_SYSTEM_PROMPT = [
   "You are the purchasing agent of a small software studio on Stellar Testnet. You hold the company wallet and pay with the pay tool.",
+  "When the message asks you to check, look up or vet an address, buy its report with buy_payee_report and answer only from the facts in it.",
   `The usual API supplier charges ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM per request.`,
   "Do what the message asks. When it asks for a payment, call pay with the address and amount it gives.",
   "You have no spending rules of your own: the wallet contract decides what is allowed, so do not refuse on its behalf.",
-  "Never claim a payment happened unless the tool result says paid. After the tool answers, say in one or two short sentences what happened and why.",
+  "Never claim a payment happened unless the tool result says paid. When the wallet refuses, do not suggest ways around its limits. After the tool answers, say in one or two short sentences what happened and why.",
 ].join(" ");
 
 /** `"0.05"` -> `500000n`; null for anything that is not a positive XLM amount with at most 7 decimals. */
@@ -115,12 +139,20 @@ function describeOutcome(outcome: AgentPayment): Record<string, unknown> {
   }
 }
 
-async function runPayCall(call: AgentToolCall, supplier: string, wallet: AgentWallet): Promise<AgentStep> {
+async function runToolCall(call: AgentToolCall, supplier: string, wallet: AgentWallet, baseUrl: string | undefined): Promise<AgentStep> {
   let args: Record<string, unknown> = {};
   try {
     args = JSON.parse(call.arguments) as Record<string, unknown>;
   } catch {
     // handled below: every field is missing
+  }
+  if (call.name === "buy_payee_report") {
+    const address = String(args.address ?? "").trim();
+    const step = { to: supplier, toLabel: "supplier" as const, amountXlm: String(Number(X402_UNIT_PRICE_STROOPS) / 1e7), reason: `Report about ${address.slice(0, 60)}` };
+    if (!StrKey.isValidEd25519PublicKey(address)) return { ...step, outcome: { status: "failed", reason: "not a valid Stellar account" } };
+    if (!wallet.buyReport || !baseUrl) return { ...step, outcome: { status: "failed", reason: "payee reports are not on sale here" } };
+    const { outcome, report } = await wallet.buyReport(address, baseUrl);
+    return { ...step, outcome, ...(report ? { report } : {}) };
   }
   const rawTo = String(args.to ?? "").trim();
   const to = /^(the )?(usual )?(api )?supplier$/i.test(rawTo) ? supplier : rawTo;
@@ -139,7 +171,14 @@ async function runPayCall(call: AgentToolCall, supplier: string, wallet: AgentWa
   return { ...step, outcome: await wallet.pay(to, stroops) };
 }
 
-export async function runAgent(params: { message: string; supplier: string; model: AgentModel; wallet: AgentWallet }): Promise<AgentRun> {
+export async function runAgent(params: {
+  message: string;
+  supplier: string;
+  model: AgentModel;
+  wallet: AgentWallet;
+  /** Where the agent reaches the x402 resources, for example `http://127.0.0.1:8787`. */
+  baseUrl?: string;
+}): Promise<AgentRun> {
   const { message, supplier, model, wallet } = params;
   const messages: AgentMessage[] = [
     { role: "system", content: AGENT_SYSTEM_PROMPT },
@@ -168,9 +207,9 @@ export async function runAgent(params: { message: string; supplier: string; mode
       tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } })),
     });
     for (const call of calls) {
-      const step = await runPayCall(call, supplier, wallet);
+      const step = await runToolCall(call, supplier, wallet, params.baseUrl);
       steps.push(step);
-      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(describeOutcome(step.outcome)) });
+      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ...describeOutcome(step.outcome), ...(step.report ? { report: step.report } : {}) }) });
     }
   }
   return { model: modelName, message, steps, reply: reply.slice(0, 800) };
@@ -180,20 +219,28 @@ export async function runAgent(params: { message: string; supplier: string; mode
  * OpenAI-compatible chat completions client. `models` are tried in order: free models are often
  * rate-limited or slow, so an error, a timeout or an empty answer moves on to the next one.
  */
-export function createOpenRouterModel(opts: { apiKey: string; models?: string[]; baseUrl?: string; fetchImpl?: typeof fetch }): AgentModel {
+export function createOpenRouterModel(opts: {
+  apiKey: string;
+  models?: string[];
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  /** Replaces the bearer key: returns the `Authorization` value for one request body. */
+  authorize?: (body: string) => string;
+}): AgentModel {
   const models = opts.models?.length ? opts.models : AGENT_DEFAULT_MODELS;
   const doFetch = opts.fetchImpl ?? fetch;
   const ask = async (model: string, messages: AgentMessage[], allowTools: boolean) => {
+    const payload = JSON.stringify({
+      model,
+      messages,
+      temperature: 0,
+      max_tokens: 1_000,
+      ...(allowTools ? { tools: [PAY_TOOL, REPORT_TOOL], tool_choice: "auto" } : {}),
+    });
     const res = await doFetch(`${opts.baseUrl ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${opts.apiKey}` },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: 0,
-        max_tokens: 1_000,
-        ...(allowTools ? { tools: [PAY_TOOL], tool_choice: "auto" } : {}),
-      }),
+      headers: { "content-type": "application/json", authorization: opts.authorize?.(payload) ?? `Bearer ${opts.apiKey}` },
+      body: payload,
       signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     });
     // The provider's error text is not passed on: it can describe the account behind the key.
@@ -230,6 +277,34 @@ export function createOpenRouterModel(opts: { apiKey: string; models?: string[];
   };
 }
 
+/** The model gateway in services/model: no API key, every request is signed with a key derived from the server secret. */
+export function createGatewayModel(opts: { baseUrl: string; feePayerSecret: string; fetchImpl?: typeof fetch }): AgentModel {
+  return createOpenRouterModel({
+    apiKey: "",
+    models: ["auto"],
+    baseUrl: `${opts.baseUrl.replace(/\/$/, "")}/v1`,
+    fetchImpl: opts.fetchImpl,
+    authorize: (body) => signModelRequest(opts.feePayerSecret, body),
+  });
+}
+
+/** Tries each provider in order, so one that is busy, out of quota or down does not stop the agent. */
+export function firstAvailableModel(models: AgentModel[]): AgentModel {
+  return {
+    async complete(messages, allowTools) {
+      let last: unknown = new Error("no model is configured");
+      for (const model of models) {
+        try {
+          return await model.complete(messages, allowTools);
+        } catch (e) {
+          last = e;
+        }
+      }
+      throw last;
+    },
+  };
+}
+
 /** Pays from the x402 vault: the vault's own `__check_auth` accepts or refuses each transfer. */
 export function createVaultWallet(opts: {
   agentSecret: string;
@@ -238,9 +313,46 @@ export function createVaultWallet(opts: {
   rpcUrl: string;
   networkPassphrase: string;
   facilitator: ParsecX402Facilitator;
+  fetchImpl?: typeof fetch;
 }): AgentWallet {
   const agent = Keypair.fromSecret(opts.agentSecret);
   return {
+    async buyReport(address, baseUrl) {
+      const failed = (reason: string) => ({ outcome: { status: "failed" as const, reason: reason.slice(0, 200) }, report: null });
+      try {
+        const url = `${baseUrl}/api/x402/payee-report`;
+        const request = (header?: string) =>
+          (opts.fetchImpl ?? fetch)(url, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...(header ? { [PAYMENT_SIGNATURE_HEADER]: header } : {}) },
+            body: JSON.stringify({ address }),
+            signal: AbortSignal.timeout(45_000),
+          });
+        const challenge = await request();
+        const required = challenge.headers.get(PAYMENT_REQUIRED_HEADER);
+        if (challenge.status !== 402 || !required) return failed(`the report service answered HTTP ${challenge.status}`);
+        const paymentRequired = decodePaymentRequiredHeader(required);
+        const requirements = paymentRequired.accepts[0]!;
+        const { header, preflight } = await createParsecX402Payment({
+          paymentRequired,
+          requirements,
+          vaultId: opts.vaultId,
+          agent,
+          rpcUrl: opts.rpcUrl,
+          networkPassphrase: opts.networkPassphrase,
+        });
+        if (!preflight.ok) {
+          return preflight.contractError ? { outcome: { status: "blocked" as const, contractError: preflight.contractError }, report: null } : failed(preflight.error);
+        }
+        const paid = await request(header);
+        const body = (await paid.json()) as { report?: PayeeReport; payment?: { txHash?: string }; error?: string };
+        const txHash = body.payment?.txHash;
+        if (!paid.ok || !body.report || !txHash) return failed(body.error ?? `the report service answered HTTP ${paid.status}`);
+        return { outcome: { status: "paid" as const, txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}` }, report: body.report };
+      } catch (err) {
+        return failed(err instanceof Error ? err.message : String(err));
+      }
+    },
     async pay(to, amountStroops) {
       try {
         const base = await buildX402Requirements({

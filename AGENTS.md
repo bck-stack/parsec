@@ -67,14 +67,16 @@ curl -s http://127.0.0.1:8787/api/webhooks/events
 ## Contract TTL Maintenance
 ```bash
 pnpm extend:ttl -- --dry-run         # inspect live-until ledgers, estimated rent and sponsor balance only
-pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 67 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
+pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 70 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
 ```
 
 ## Live Agent (running API, optional)
 ```bash
-# Needs PARSEC_LLM_API_KEY, PARSEC_AGENT_SECRET and PARSEC_FEE_PAYER_SECRET. Allowed payments up to 0.2 XLM are submitted.
+# Needs PARSEC_FEE_PAYER_SECRET and a language model (services/model or PARSEC_LLM_API_KEY). Allowed payments up to 0.2 XLM are submitted.
 curl -s http://127.0.0.1:8787/api/agent
 curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Buy one API call from our supplier for 0.05 XLM."}'
+# The agent pays 0.05 XLM through x402 for a payee report and answers from it
+curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GDI425YBWIQI5UTE36BECTQ4RJD5JOOEJACDOC24S2UTEYJW7MNRRZSC before we pay it. Is it safe?"}'
 ```
 
 ## Expected Results
@@ -86,7 +88,7 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | `cargo test --workspace` | 169 passed |
 | `stellar contract build` | 6 contracts in `target/wasm32v1-none/release/` |
 | `pnpm typecheck` | 0 errors |
-| `pnpm test` | 446 passed (sdk 124, cli 31, mcp 20, api 245, web 26) |
+| `pnpm test` | 461 passed (sdk 124, cli 31, mcp 20, api 259, web 27) |
 | `pnpm test:e2e` | 23/23, built API on an ephemeral port against live Testnet, read-only |
 | `pnpm verify:live` | 22/22, read-only, 0 XLM; exit 0 only when every check passes |
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |

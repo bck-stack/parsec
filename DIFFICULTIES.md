@@ -31,6 +31,9 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 **Result.** Transaction `72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369` is `SUCCESS` on Testnet, metered at `4,806,187` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
+
+**A delegate has to be an existing account.** A new `G...` delegate key with a valid guardian-signed policy still got `Error(Auth, InvalidAction)` with no contract code, while over-cap payments were refused with the right `#13`. The host verifies a `G...` signature against the account's signers, and this account did not exist on the network yet. Creating it was the only change needed; it does not need funds. `scripts/register-hosted-keys.mjs` and `scripts/deploy-testnet.mjs` now create it first.
+
 ## 2. Two-pass simulation is mandatory for ML-DSA auth
 
 **Symptom.** Transactions assembled from a single simulation failed on submit with `INVOKE_HOST_FUNCTION_RESOURCE_LIMIT_EXCEEDED`.
@@ -68,3 +71,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Symptom.** On the shared hosted demo, every visitor's live `agent_spend` takes from the same 10% `AgentHot` bucket of Vault Alpha. After enough visitors the next spend fails with `#15 InsufficientBucketBalance`, which looks like a bug to the next visitor even though it is the firewall working.
 
 **Fix.** Before a live `POST /api/demo/agent-spend`, the API reads Vault Alpha's live `AgentHot`. If it is below 1 XLM (or the guard's only objection is `#15`) and the sponsor key is configured, it submits a normal sponsor `deposit_muxed` of 10 XLM to `W... #4021` first (+1 XLM `AgentHot`, +7 `ColdPq`, +2 reserve), re-simulates, and reports the refill as `topUp`. Any other block (caps, allowlist, cooldown `#11`, lockdown `#100`) is returned untouched and nothing is submitted. The UI explains `#11` as a cooldown and shows a page-wide banner during a lockdown, so another visitor's kill switch does not look like an outage.
+
+## 7. One fee account, two submitters
+
+**Symptom.** When a visitor settled a stream while the agent paid through x402, the x402 payment failed with `settle_exact_stellar_transaction_submission_retryable`.
+
+**Cause.** Both transactions were sent from the same fee account in the same ledger. The network keeps one pending transaction per account and answers the second with `TRY_AGAIN_LATER`. Relay writes already had a queue, the x402 facilitator submitted on its own.
+
+**Fix.** Both now go through one queue (`withFeePayer` in `apps/api/src/relay.ts`). In a Testnet run with an agent purchase, an agent payment and a stream settlement at the same time, all of them settled.

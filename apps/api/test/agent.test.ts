@@ -169,12 +169,12 @@ describe("agent routes", () => {
   } as ApiConfig;
   const relay = { getState: vi.fn(async () => ({})), getVaultBuckets: vi.fn(async () => ({ agent_hot: "1" })) } as unknown as ParsecRelay;
 
-  it("is off without a model key and says which variables it needs", async () => {
+  it("is off without a model and says which variable it needs", async () => {
     const app = createApp({ config, relay });
     expect((await request(app).get("/api/agent")).body).toMatchObject({ enabled: false, supplier: SUPPLIER });
     const res = await request(app).post("/api/agent/run").send({ message: "hi" });
     expect(res.status).toBe(503);
-    expect(res.body.error).toContain("PARSEC_LLM_API_KEY");
+    expect(res.body.error).toContain("PARSEC_FEE_PAYER_SECRET");
   });
 
   it("runs, validates the message and limits each visitor", async () => {

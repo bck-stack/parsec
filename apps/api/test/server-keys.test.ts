@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { Keypair } from "@stellar/stellar-sdk";
+import { bytesToHex, ed25519PublicKeyFromSeed } from "@parsec/sdk";
+import { deriveServerKeypair, deriveServerSeed, selectAgentSecret, selectChannelSeed, signModelRequest } from "../src/server-keys.js";
+// @ts-expect-error plain JavaScript Worker without type declarations
+import worker, { normalize, verifyCaller } from "../../../services/model/worker.mjs";
+
+const SECRET = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 7)).secret();
+const pkHex = (seed: Uint8Array) => bytesToHex(ed25519PublicKeyFromSeed(seed));
+
+describe("derived server keys", () => {
+  it("is stable per role, different between roles and between secrets", () => {
+    const roles = ["mpp-channel", "x402-agent", "model-caller"] as const;
+    const seeds = roles.map((r) => bytesToHex(deriveServerSeed(SECRET, r)));
+    expect(seeds).toEqual(roles.map((r) => bytesToHex(deriveServerSeed(SECRET, r))));
+    expect(new Set([...seeds, "07".repeat(32)]).size).toBe(4);
+    expect(bytesToHex(deriveServerSeed(Keypair.random().secret(), "mpp-channel"))).not.toBe(seeds[0]);
+  });
+
+  it("picks the channel seed the on-chain commitment asks for", () => {
+    const configuredHex = "11".repeat(32);
+    const configured = pkHex(new Uint8Array(32).fill(0x11));
+    const derived = pkHex(deriveServerSeed(SECRET, "mpp-channel"));
+    const pick = (commitmentPkHex: string | null) => selectChannelSeed({ configuredHex, feePayerSecret: SECRET, commitmentPkHex });
+    expect(pkHex(pick(configured)!)).toBe(configured);
+    expect(pkHex(pick(derived.toUpperCase())!)).toBe(derived);
+    expect(pick("ab".repeat(32))).toBeNull();
+    expect(selectChannelSeed({ configuredHex: "", feePayerSecret: "", commitmentPkHex: null })).toBeNull();
+  });
+
+  it("uses only an agent key that is registered on-chain", () => {
+    const own = Keypair.random();
+    const derived = deriveServerKeypair(SECRET, "x402-agent");
+    const pick = (...registered: string[]) => selectAgentSecret({ configured: own.secret(), feePayerSecret: SECRET, registered });
+    expect(pick(derived.publicKey(), own.publicKey())).toBe(derived.secret());
+    expect(pick(own.publicKey())).toBe(own.secret());
+    expect(pick(Keypair.random().publicKey())).toBeUndefined();
+  });
+});
+
+describe("model gateway", () => {
+  const caller = Buffer.from(deriveServerKeypair(SECRET, "model-caller").rawPublicKey()).toString("hex");
+  const body = JSON.stringify({ messages: [{ role: "user", content: "hi" }] });
+  const post = (text: string, authorization: string, run: (model: string) => Promise<unknown>) =>
+    worker.fetch(new Request("https://gateway.test/v1/chat/completions", { method: "POST", body: text, headers: { authorization } }), {
+      CALLER_PK_HEX: caller,
+      LIMIT: { limit: async () => ({ success: true }) },
+      AI: { run },
+    }) as Promise<Response>;
+
+  it("accepts only a fresh signature of the caller over this exact body", async () => {
+    const now = 1_800_000_000;
+    const check = (header: string | null, text = body, at = now) => verifyCaller(header, new TextEncoder().encode(text), caller, at);
+    const header = signModelRequest(SECRET, body, now);
+    expect(await check(header)).toBe(true);
+    expect(await check(header, `${body} `)).toBe(false);
+    expect(await check(header, body, now + 61)).toBe(false);
+    expect(await check(signModelRequest(Keypair.random().secret(), body, now))).toBe(false);
+    expect(await check(null)).toBe(false);
+    expect(await check("Bearer key")).toBe(false);
+  });
+
+  it("moves to the next model when one fails and never runs one for a stranger", async () => {
+    const asked: string[] = [];
+    const run = async (model: string) => {
+      asked.push(model);
+      if (asked.length === 1) throw new Error("model was deprecated");
+      return { response: "Hello." };
+    };
+    expect((await post(body, "Bearer x", run)).status).toBe(401);
+    expect(asked).toEqual([]);
+    const res = await post(body, signModelRequest(SECRET, body), run);
+    expect(await res.json()).toMatchObject({ model: asked[1], choices: [{ message: { content: "Hello." } }] });
+    const down = await post(body, signModelRequest(SECRET, body), async () => Promise.reject(new Error("quota")));
+    expect(down.status).toBe(503);
+  });
+
+  it("reads both answer shapes of Workers AI", () => {
+    expect(normalize({ response: "", tool_calls: [{ name: "pay", arguments: { to: "supplier" } }] })).toMatchObject({
+      tool_calls: [{ id: "call_0", function: { name: "pay", arguments: '{"to":"supplier"}' } }],
+    });
+    expect(normalize({ choices: [{ message: { content: "<think>hm</think>Yes." } }] })).toMatchObject({ content: "Yes." });
+    expect(normalize({ response: " " })).toBeNull();
+  });
+});

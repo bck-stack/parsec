@@ -1,0 +1,10 @@
+{
+  "name": "parsec-model",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "ai": { "binding": "AI" },
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "3001", "simple": { "limit": 40, "period": 60 } }],
+  "vars": { "CALLER_PK_HEX": "fb2d3b00003fb93445b1df21fd23882ee92391c7c020eaac46c133addc0ffcd1" }
+}

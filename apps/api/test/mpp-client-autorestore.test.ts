@@ -224,7 +224,7 @@ describe("client-signed MPP stream (POST /api/mpp/stream)", () => {
       .post("/api/mpp/settle")
       .send({ channelId: "1", cumulativeStroops: last.cumulativeStroops, seq: last.seq, signatureHex: last.signatureHex, sessionId: reg2.body.sessionId });
     expect(refused.status).toBe(503);
-    expect(refused.body.error).toContain("PARSEC_MPP_ED25519_SEED_HEX");
+    expect(refused.body.error).toContain("no key of this server matches");
   });
 
   it("releases one token per verified client voucher and returns the last one for settlement", async () => {
@@ -301,7 +301,7 @@ describe("HTTP 402 voucher gate (POST /api/mpp/inference)", () => {
     const res = await request(app).post("/api/mpp/inference").send({ prompt: "hi" });
     expect(res.status).toBe(402);
     expect(res.headers["www-authenticate"]).toMatch(/^Stellar-MPP /);
-    expect(res.body).toMatchObject({ reason: "missing", mode: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)" });
+    expect(res.body).toMatchObject({ reason: "missing", mode: "Metered Token Stream (HTTP 402 Pay-Per-Token)" });
   });
 
   it("no longer accepts any header that merely contains the word stellar", async () => {
@@ -344,7 +344,7 @@ describe("HTTP 402 voucher gate (POST /api/mpp/inference)", () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
       ok: true,
-      mode: "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)",
+      mode: "Metered Token Stream (HTTP 402 Pay-Per-Token)",
       tokensPaid: 3,
       paidStroops: "30000",
       voucher: { seq: 13, cumulativeStroops: "130000", verified: true },
@@ -354,6 +354,29 @@ describe("HTTP 402 voucher gate (POST /api/mpp/inference)", () => {
     const replay = await request(app).post("/api/mpp/inference").set("Authorization", voucherAuth(last)).send({});
     expect(replay.status).toBe(402);
     expect(replay.body).toMatchObject({ reason: "stale", startSeq: 13, startStroops: "130000" });
+  });
+
+  it("sells text a hosted model wrote, charges only for the words it sent and labels the fallback", async () => {
+    const says = (content: string) => ({ complete: vi.fn(async () => ({ model: "test/model", content, toolCalls: [] })) });
+    const vouchers = batch(8);
+    const stream = (hostedModel: ReturnType<typeof says>, sent = vouchers) =>
+      request(createApp({ config: CONFIG, relay: relay(), streamIntervalMs: 1, hostedModel }))
+        .post("/api/mpp/stream")
+        .send({ prompt: "hi", channelId: "1", startSeq: 10, startStroops: "100000", vouchers: sent })
+        .then((r) => sse(r.text));
+    const short = await stream(says("Limits live on the chain."));
+    expect(short.filter((e) => e.event === "message")).toHaveLength(5);
+    expect(short.at(-1)).toMatchObject({ event: "done", data: { model: "test/model", source: "hosted language model", cumulativeStroops: "150000", totalTokens: 5 } });
+    const unpaid = says("Limits live on the chain.");
+    await stream(unpaid, [{ ...vouchers[0]!, signatureHex: "00".repeat(64) }]);
+    expect(unpaid.complete).not.toHaveBeenCalled();
+
+    const buy = (hostedModel: ReturnType<typeof says>) =>
+      request(createApp({ config: CONFIG, relay: relay(), hostedModel })).post("/api/mpp/inference").set("Authorization", voucherAuth(vouchers[7]!)).send({ prompt: "hi" });
+    expect((await buy(says("a b c d e f g h i j"))).body).toMatchObject({ model: "test/model", text: "a b c d e f g h", tokensPaid: 8 });
+    const tooShort = (await buy(says("Limits live on the chain."))).body;
+    expect(tooShort).toMatchObject({ model: null, source: "fixed text (the hosted model was unavailable)" });
+    expect(tooShort.tokens).toHaveLength(8);
   });
 
   it("accepts the X-MPP-Voucher header and rejects the wrong channel or an over-deposit amount", async () => {

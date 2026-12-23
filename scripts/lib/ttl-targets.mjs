@@ -1,6 +1,6 @@
 // Ledger keys whose TTL keeps the live Parsec Testnet deployment usable: every contract
 // instance (all fleet vaults included), the WASM code entries, and the persistent data the demo relies on
-// (vault buckets, sub-account totals, agent policies, channel #1 state, fleet registry).
+// (vault buckets, sub-account totals, agent policies, active channel state, fleet registry).
 // Shared by scripts/extend-ttl.mjs and scripts/verify-all.mjs.
 
 /** `DataKey` variants are encoded as `ScVec[Symbol(name), ...args]` by `#[contracttype]`. */
@@ -76,6 +76,8 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
   // Separate CAP-71 delegated agent key (Proofs #12 and #13), when the deployment has one.
   const cap71Agent = deploy.agentPublicKey ? Address.fromString(deploy.agentPublicKey).toScVal() : null;
+  // Hosted live agent, registered on the x402 vault only.
+  const hostedAgent = deploy.hostedAgentPublicKey ? Address.fromString(deploy.hostedAgentPublicKey).toScVal() : null;
   const sampleId = 4021n;
   const out = [];
   const add = (name, contractId, keyScVal) =>
@@ -99,6 +101,11 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
       add(`${v} CAP-71 agent AgentPolicy`, vaultId, dataKey(StellarSdk, "AgentPolicyKey", cap71Agent));
       add(`${v} CAP-71 agent DelegateSigner`, vaultId, dataKey(StellarSdk, "DelegateSigner", cap71Agent));
       add(`${v} CAP-71 agent AgentLastTx`, vaultId, dataKey(StellarSdk, "AgentLastTx", cap71Agent));
+    }
+    if (hostedAgent && vaultId === c.x402VaultId) {
+      add(`${v} hosted agent AgentPolicy`, vaultId, dataKey(StellarSdk, "AgentPolicyKey", hostedAgent));
+      add(`${v} hosted agent DelegateSigner`, vaultId, dataKey(StellarSdk, "DelegateSigner", hostedAgent));
+      add(`${v} hosted agent AgentLastTx`, vaultId, dataKey(StellarSdk, "AgentLastTx", hostedAgent));
     }
     // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
     const self = Address.fromString(vaultId).toScVal();

@@ -109,10 +109,15 @@ import {
   AGENT_SYSTEM_PROMPT,
   type AgentModel,
   type AgentWallet,
+  createGatewayModel,
   createOpenRouterModel,
   createVaultWallet,
+  firstAvailableModel,
   runAgent,
 } from "./agent.js";
+import { createMeteredWriter } from "./metered-text.js";
+import { buildPayeeReport } from "./payee-report.js";
+import { selectChannelSeed } from "./server-keys.js";
 
 /** Reads the recovery HTML bundle once per file version (mtime + size); null when it is not built. */
 const recoveryHtmlCache = new Map<string, { key: string; html: string }>();
@@ -171,6 +176,8 @@ export interface CreateAppOptions {
   x402Facilitator?: ParsecX402Facilitator | null;
   /** Model and wallet of `POST /api/agent/run`; null disables it, undefined builds them from the config. */
   agentRuntime?: AgentRuntime | null;
+  /** Language model behind the agent and the paid text. Defaults to the configured providers; pass null to disable. */
+  hostedModel?: AgentModel | null;
   /** Self-service vault deploy limits (`POST /api/vaults/deploy-custom`). */
   customVaultLimits?: { perIpPerHour?: number; globalPerDay?: number };
 }
@@ -188,8 +195,10 @@ export const DEMO_AUTO_RESTORE_MS = 120_000;
 export const DEMO_LOCKDOWN_COOLDOWN_MS = 180_000;
 /** Upper bound on client-signed vouchers (one per token) accepted by `POST /api/mpp/stream`. */
 const MAX_STREAM_TOKENS = 120;
-/** Label for the built-in token source: a deterministic corpus, not a hosted model. */
-export const INFERENCE_MODE = "Deterministic Metered Token Stream (HTTP 402 Pay-Per-Token Demo)";
+export const INFERENCE_MODE = "Metered Token Stream (HTTP 402 Pay-Per-Token)";
+/** `source` of an answer the hosted model did not write. */
+export const FIXED_TEXT_SOURCE = "fixed text (the hosted model was unavailable)";
+const DEFAULT_STREAM_PROMPT = "What does Parsec protect an AI agent's wallet against?";
 const STREAM_RATE_STROOPS_PER_TOKEN = 10_000n;
 
 const MAX_SESSION_EVENTS = 200;
@@ -274,6 +283,19 @@ export function createApp(opts: CreateAppOptions): express.Express {
     entry.count += 1;
     return next();
   }
+
+  // Hosted language model: the keyless gateway first, OpenRouter behind it when a key is set.
+  let hostedModel: AgentModel | null | undefined = opts.hostedModel;
+  function getHostedModel(): AgentModel | null {
+    if (hostedModel !== undefined) return hostedModel;
+    const { feePayerSecret, modelGatewayUrl, llmApiKey, llmModels } = opts.config;
+    const models: AgentModel[] = [];
+    if (modelGatewayUrl && StrKey.isValidEd25519SecretSeed(feePayerSecret)) models.push(createGatewayModel({ baseUrl: modelGatewayUrl, feePayerSecret }));
+    if (llmApiKey) models.push(createOpenRouterModel({ apiKey: llmApiKey, models: llmModels }));
+    hostedModel = models.length ? firstAvailableModel(models) : null;
+    return hostedModel;
+  }
+  const writeMetered = createMeteredWriter(getHostedModel);
 
   // Monotonic voucher cursor for this server process. It is always reconciled against the
   // live on-chain `parsec-channel` cursor (`last_seq`, `settled_amount`) before streaming,
@@ -572,8 +594,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
    * (JSON or base64 JSON: `channelId`, `cumulativeStroops`, `seq`, `sigHex`) it verifies the
    * Ed25519 signature against the live channel's `commitment_ed25519_pk` exactly as
    * `settle_voucher` would, requires a fresh (monotonic) `seq` and amount within the deposit,
-   * then releases as many tokens as the voucher pays for. The tokens come from a deterministic
-   * text corpus, not from a hosted language model.
+   * then releases as many tokens as the voucher pays for. A hosted language model writes the text;
+   * when it is unavailable the answer is a fixed text and `source` says so.
    */
   app.post("/api/mpp/inference", async (req, res) => {
     const { channelId: channelContract, treasuryVaults } = opts.config.deployment.contracts;
@@ -690,13 +712,16 @@ export function createApp(opts: CreateAppOptions): express.Express {
     }
     const count = Number(tokensPaid);
     const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.slice(0, 500) : "";
-    const words = [...STREAM_WORDS, "Prompt:", ...(prompt.trim() || "Explain Parsec Protocol 30").split(/\s+/)];
-    const tokens = Array.from({ length: count }, (_, i) => words[i % words.length]!);
+    // The voucher already paid for `count` tokens, so a shorter answer is replaced by the fixed text.
+    const written = await writeMetered(prompt.trim() || DEFAULT_STREAM_PROMPT, count, { fill: true });
+    const answer = written && written.words.length === count ? written : null;
+    const tokens = answer?.words ?? Array.from({ length: count }, (_, i) => STREAM_WORDS[i % STREAM_WORDS.length]!);
     const paidStroops = cumulative - cursor.startStroops;
     return res.status(200).json({
       ok: true,
       mode: INFERENCE_MODE,
-      source: "deterministic text corpus (no hosted language model)",
+      source: answer ? "hosted language model" : FIXED_TEXT_SOURCE,
+      model: answer?.model ?? null,
       prompt,
       tokensPaid: count,
       tokens,
@@ -744,10 +769,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
     return { cursorSource, startSeq: streamSeqBase, startStroops: streamStroopsBase, commitmentPkHex, depositStroops };
   }
 
-  /** The configured channel signer seed (`PARSEC_MPP_ED25519_SEED_HEX`), or null when unset. */
-  function configuredChannelSeed(): Uint8Array | null {
-    const hex = opts.config.mppEd25519SeedHex;
-    return hex && /^[0-9a-fA-F]{64}$/.test(hex) ? hexToBytes(hex) : null;
+  /** The channel signer seed: `PARSEC_MPP_ED25519_SEED_HEX` or the key derived from the server secret, whichever the channel commits to. */
+  function channelSeed(commitmentPkHex: string | null): Uint8Array | null {
+    const { mppEd25519SeedHex, feePayerSecret } = opts.config;
+    return selectChannelSeed({ configuredHex: mppEd25519SeedHex, feePayerSecret, commitmentPkHex });
   }
 
   /**
@@ -756,7 +781,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
    */
   function voucherVerifierKey(commitmentPkHex: string | null): Uint8Array | null {
     if (commitmentPkHex && /^[0-9a-fA-F]{64}$/.test(commitmentPkHex)) return hexToBytes(commitmentPkHex);
-    const seed = configuredChannelSeed();
+    const seed = channelSeed(null);
     return seed ? ed25519PublicKeyFromSeed(seed) : null;
   }
 
@@ -764,12 +789,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
    * The server's channel signer seed, only when its public key is the channel's on-chain
    * `commitment_ed25519_pk`, so a countersigned voucher can actually settle.
    */
-  function countersignSeed(commitmentPkHex: string | null): Uint8Array | null {
-    const seed = configuredChannelSeed();
-    if (!seed) return null;
-    const pkHex = bytesToHex(ed25519PublicKeyFromSeed(seed));
-    return !commitmentPkHex || commitmentPkHex.toLowerCase() === pkHex ? seed : null;
-  }
+  const countersignSeed = channelSeed;
 
   // Ephemeral MPP session keys. A browser (or `parsec pay`) generates a fresh Ed25519 key per
   // session and registers only its public key; vouchers it signs are verified against that key.
@@ -957,8 +977,22 @@ export function createApp(opts: CreateAppOptions): express.Express {
       })}\n\n`
     );
 
-    const prompt = body.prompt?.trim() || "Explain Parsec Protocol 30";
-    const words = [...STREAM_WORDS, "Prompt:", ...prompt.split(/\s+/).filter(Boolean)];
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let closed = false;
+    // `res` closes on client disconnect; `req` may close as soon as the JSON body is consumed.
+    res.on("close", () => {
+      closed = true;
+      clearInterval(timer);
+    });
+    // The model writes only after the first voucher checks out, so an unpaid request costs nothing.
+    const written = checkStreamVoucher(checkParams, 0, vouchers[0]!).ok
+      ? await writeMetered(body.prompt?.trim() || DEFAULT_STREAM_PROMPT, vouchers.length)
+      : null;
+    if (closed) return;
+    const words = written?.words ?? STREAM_WORDS;
+    // A model answer ends where it ends: the client pays only for the tokens it received.
+    const available = written ? Math.min(written.words.length, vouchers.length) : vouchers.length;
+    const textSource = { source: written ? "hosted language model" : FIXED_TEXT_SOURCE, model: written?.model ?? null };
     const intervalMs = opts.streamIntervalMs ?? 24;
     let index = 0;
     let lastVerified: SignedVoucher | null = null;
@@ -969,6 +1003,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       }
       res.write(
         `event: done\ndata: ${JSON.stringify({
+            ...textSource,
           voucherSigner: "client",
           totalTokens: index,
           verifiedVouchers: index,
@@ -982,8 +1017,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
       );
       res.end();
     };
-    const timer = setInterval(() => {
-      if (index >= vouchers.length) {
+    timer = setInterval(() => {
+      if (index >= available) {
         finish(null);
         return;
       }
@@ -1014,28 +1049,22 @@ export function createApp(opts: CreateAppOptions): express.Express {
         })}\n\n`
       );
     }, intervalMs);
-
-    // `res` closes on client disconnect; `req` may close as soon as the JSON body is consumed.
-    res.on("close", () => {
-      clearInterval(timer);
-    });
   });
 
   /** Legacy server-signed stream (kept for older clients and the MCP tool). */
   app.get("/api/mpp/stream", async (req, res) => {
-    const prompt = String(req.query.prompt || "Explain Parsec Protocol 30");
+    const prompt = String(req.query.prompt || DEFAULT_STREAM_PROMPT).slice(0, 500);
     const maxTokens = Math.min(Math.max(Number(req.query.maxTokens || 40), 1), 120);
     const intervalMs = opts.streamIntervalMs ?? 24;
 
     // The configured channel signer; without one, a per-request ephemeral key (its vouchers are
     // metering telemetry only and cannot settle on-chain).
-    const edSeed = configuredChannelSeed() ?? generateEphemeralEd25519Seed();
-
     const channelContract = streamChannelContract();
     const channelId = opts.config.deployment.activeChannelId || "1";
     const rateStroopsPerToken = STREAM_RATE_STROOPS_PER_TOKEN;
 
-    const { cursorSource } = await loadStreamCursor();
+    const { cursorSource, commitmentPkHex } = await loadStreamCursor();
+    const edSeed = channelSeed(commitmentPkHex) ?? generateEphemeralEd25519Seed();
     const xlmPriceUsd = await getMeteringPriceUsd();
 
     const session = new StreamSession({
@@ -1065,12 +1094,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
       })}\n\n`
     );
 
-    const promptWords = prompt.trim().split(/\s+/).filter(Boolean);
-    const words = [
-      ...STREAM_WORDS,
-      "Prompt:",
-      ...promptWords,
-    ];
+    const written = await writeMetered(prompt.trim() || DEFAULT_STREAM_PROMPT, maxTokens);
+    const words = written?.words ?? STREAM_WORDS;
+    const available = written ? Math.min(written.words.length, maxTokens) : maxTokens;
+    const textSource = { source: written ? "hosted language model" : FIXED_TEXT_SOURCE, model: written?.model ?? null };
 
     const usdFor = (cumulative: string): string | null => {
       if (xlmPriceUsd === null) return null;
@@ -1080,7 +1107,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
     let emitted = 0;
     const timer = setInterval(() => {
-      if (emitted >= maxTokens) {
+      if (emitted >= available) {
         clearInterval(timer);
         streamSeqBase = Math.max(streamSeqBase, session.seq);
         if (session.cumulativeStroops > streamStroopsBase) {
@@ -1088,6 +1115,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
         }
         res.write(
           `event: done\ndata: ${JSON.stringify({
+            ...textSource,
             totalTokens: emitted,
             finalSeq: session.seq,
             cumulativeStroops: session.cumulativeStroops.toString(),
@@ -1164,7 +1192,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       if (!seed) {
         return res.status(503).json({
           error:
-            "Server countersign unavailable: PARSEC_MPP_ED25519_SEED_HEX is not configured or does not match the channel's on-chain commitment key",
+            "Server countersign unavailable: no key of this server matches the channel's on-chain commitment key",
         });
       }
       const msg = prepareVoucherMessage({
@@ -1241,6 +1269,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
           feePayerSecret: opts.config.feePayerSecret,
           rpcUrl: opts.config.rpcUrl,
           networkPassphrase: opts.config.networkPassphrase,
+          // Settlements and relay writes pay from one account, so they share its queue.
+          submit: (job) => (opts.relay.withFeePayer ? opts.relay.withFeePayer(job) : job()),
         })
       : null;
     return x402Facilitator;
@@ -1251,17 +1281,18 @@ export function createApp(opts: CreateAppOptions): express.Express {
     prompt: z.string().max(500).optional(),
   });
 
-  app.post("/api/x402/agent-service", rateLimit, async (req, res) => {
-    const parsed = X402Schema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
-    }
+  /** Sells one x402 resource: challenge, verify, produce the answer, settle. Nothing is charged when `produce` fails. */
+  async function sellX402(
+    req: Request,
+    res: Response,
+    offer: { path: string; units: number; description: string; produce: () => Promise<Record<string, unknown>> }
+  ) {
     const { xlmSacId, x402VaultId } = opts.config.deployment.contracts;
     const merchant = opts.config.deployment.merchantPublicKey;
     if (!isStellarAddress(merchant) || !xlmSacId) {
       return res.status(503).json({ error: "x402 merchant or XLM SAC is not configured in deployments/testnet.json" });
     }
-    const units = parsed.data.units ?? 1;
+    const { units, description } = offer;
     const facilitator = getX402Facilitator();
     const requirements = await buildX402Requirements({
       xlmSacId,
@@ -1270,8 +1301,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       facilitatorExtra: facilitator?.getExtra(X402_NETWORK) ?? { areFeesSponsored: true },
       vaultHint: x402VaultId,
     });
-    const url = `${requestOrigin(req)}/api/x402/agent-service`;
-    const description = `Parsec agent service: ${units} unit(s) at ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM, x402 exact on ${X402_NETWORK}`;
+    const url = `${requestOrigin(req)}${offer.path}`;
     const challenge402 = (error: string, extra: Record<string, unknown> = {}) => {
       const pr = paymentRequiredFor({ url, description, requirements, error });
       res.setHeader(PAYMENT_REQUIRED_HEADER, pr.header);
@@ -1315,6 +1345,12 @@ export function createApp(opts: CreateAppOptions): express.Express {
         blockedOnChain: Boolean(contractError && contractError.code > 0),
       });
     }
+    let product: Record<string, unknown>;
+    try {
+      product = await offer.produce();
+    } catch (err) {
+      return res.status(502).json({ error: `Nothing was charged: ${err instanceof Error ? err.message : "the service failed"}` });
+    }
     const before = x402VaultId && opts.relay.getVaultBuckets ? await opts.relay.getVaultBuckets(x402VaultId).catch(() => null) : null;
     const settle = await facilitator.settle(payload, requirements);
     res.setHeader(PAYMENT_RESPONSE_HEADER, encodePaymentResponseHeader(settle));
@@ -1333,14 +1369,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
       cpuInstructions: null,
       detail: `payer=${settle.payer ?? verdict.payer}; pay_to=${merchant}; amount_stroops=${requirements.amount}`,
     });
-    const prompt = parsed.data.prompt?.trim() || "Summarize the Parsec agent spend firewall";
     return res.status(200).json({
       ok: true,
       x402Version: payload.x402Version,
-      service: {
-        units,
-        result: `Paid answer (${units} unit${units === 1 ? "" : "s"}): ${prompt}. Parsec caps every agent payment on-chain before the token moves.`,
-      },
+      ...product,
       payment: {
         payer: settle.payer ?? verdict.payer ?? null,
         payTo: merchant,
@@ -1352,6 +1384,47 @@ export function createApp(opts: CreateAppOptions): express.Express {
       },
       buckets: { before, after },
     });
+  }
+
+  const unitPrice = `${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM`;
+  app.post("/api/x402/agent-service", rateLimit, async (req, res) => {
+    const parsed = X402Schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
+    }
+    const units = parsed.data.units ?? 1;
+    const prompt = parsed.data.prompt?.trim() || "Summarize the Parsec agent spend firewall";
+    return sellX402(req, res, {
+      path: "/api/x402/agent-service",
+      units,
+      description: `Parsec agent service: ${units} unit(s) at ${unitPrice}, x402 exact on ${X402_NETWORK}`,
+      produce: async () => {
+        const written = await writeMetered(prompt, 60);
+        return {
+          service: {
+            units,
+            source: written ? "hosted language model" : FIXED_TEXT_SOURCE,
+            model: written?.model ?? null,
+            result: written?.words.join(" ") ?? "Parsec caps every agent payment on-chain before the token moves.",
+          },
+        };
+      },
+    });
+  });
+
+  const PayeeReportSchema = z.object({ address: z.string().trim().refine((a) => StrKey.isValidEd25519PublicKey(a), "address must be a Stellar account (G...)") });
+
+  /** Paid facts about a Stellar account. The live agent buys this before it answers questions about an address. */
+  app.post("/api/x402/payee-report", rateLimit, async (req, res) => {
+    const parsed = PayeeReportSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
+    const { address } = parsed.data;
+    return sellX402(req, res, {
+      path: "/api/x402/payee-report",
+      units: 1,
+      description: `Report about ${address} from Stellar Testnet: age, balance, activity and warnings. ${unitPrice}, x402 exact on ${X402_NETWORK}`,
+      produce: async () => ({ report: await buildPayeeReport({ address, horizonUrl: opts.config.horizonUrl || "https://horizon-testnet.stellar.org" }) }),
+    });
   });
 
   // ------------------------------------------------------------------------------------------
@@ -1360,13 +1433,14 @@ export function createApp(opts: CreateAppOptions): express.Express {
   let agentRuntime: AgentRuntime | null | undefined = opts.agentRuntime;
   function getAgentRuntime(): AgentRuntime | null {
     if (agentRuntime !== undefined) return agentRuntime;
-    const { agentSecret, llmApiKey, llmModels, deployment } = opts.config;
+    const { agentSecret, deployment } = opts.config;
+    const model = getHostedModel();
     const { x402VaultId, xlmSacId } = deployment.contracts;
     const facilitator = getX402Facilitator();
     agentRuntime =
-      agentSecret && llmApiKey && x402VaultId && facilitator && isStellarAddress(deployment.merchantPublicKey)
+      agentSecret && model && x402VaultId && facilitator && isStellarAddress(deployment.merchantPublicKey)
         ? {
-            model: createOpenRouterModel({ apiKey: llmApiKey, models: llmModels }),
+            model,
             wallet: createVaultWallet({ agentSecret, vaultId: x402VaultId, xlmSacId, rpcUrl: opts.config.rpcUrl, networkPassphrase: opts.config.networkPassphrase, facilitator }),
           }
         : null;
@@ -1398,7 +1472,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     const runtime = getAgentRuntime();
     const { merchantPublicKey, contracts } = opts.config.deployment;
     if (!runtime || !isStellarAddress(merchantPublicKey)) {
-      return res.status(503).json({ error: "The live agent is not configured on this API (PARSEC_LLM_API_KEY, PARSEC_AGENT_SECRET)" });
+      return res.status(503).json({ error: "The live agent is not configured on this API (PARSEC_FEE_PAYER_SECRET)" });
     }
     const now = Date.now();
     const ip = req.ip || "local";
@@ -1412,10 +1486,11 @@ export function createApp(opts: CreateAppOptions): express.Express {
     const buckets = () =>
       contracts.x402VaultId && opts.relay.getVaultBuckets ? opts.relay.getVaultBuckets(contracts.x402VaultId).catch(() => null) : Promise.resolve(null);
     agentWaiting += 1;
+    const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
     // One run at a time: two payments signed in the same ledger would race for the same AgentHot balance.
     const job = agentQueue.then(async () => {
       const before = await buckets();
-      const run = await runAgent({ message: parsed.data.message, supplier: merchantPublicKey, model: runtime.model, wallet: runtime.wallet });
+      const run = await runAgent({ message: parsed.data.message, supplier: merchantPublicKey, model: runtime.model, wallet: runtime.wallet, baseUrl });
       return { ...run, buckets: { before, after: await buckets() } };
     });
     agentQueue = job.catch(() => undefined);

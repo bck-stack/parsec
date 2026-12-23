@@ -64,9 +64,10 @@ Everything runs against live Stellar Testnet contracts (unaudited, Testnet only)
 |---|---|---|---|
 | Vault custody guardian (all fleet vaults and the x402 vault, `parsec-price-guard`, `parsec-channel` token registry and channel guardian) | ML-DSA-65 (CAP-87), stored on-chain as a 36-byte commitment | Offline, local `.env` only (`PARSEC_VAULT_GUARDIAN_SEED_HEX`); never on the hosted API or in CI | `pq_withdraw` (any bucket), `pq_set_agent_policy`, `pq_register_token` (vaults and channel), `pq_set_reconciler`, `pq_rotate_guardian`, `pq_detach_from_fleet`, `__check_auth` with a PQ signature, channel `pq_freeze_channel` / `pq_reclaim_after_wait` |
 | Fleet lockdown guardian (`parsec-fleet-manager`) | ML-DSA-65 | Hosted API may hold it (`PARSEC_FLEET_GUARDIAN_SEED_HEX`) for the shared demo | `activate_fleet_lockdown`, `restore_fleet_normal`, `deploy_fleet_vault`, propose a timelocked upgrade. Cannot move funds |
-| CAP-71 delegated agent (Testnet) | Ed25519 `G...` | `.env` and, for the live agent, the hosted API (`PARSEC_AGENT_SECRET`); separate from the fee payer | Delegated `agent_spend` and bounded direct `SAC.transfer` from `AgentHot`, within its own `AgentPolicy` (Proofs #12, #13, #14) |
+| CAP-71 delegated agent (Testnet) | Ed25519 `G...` | Local `.env` (`PARSEC_AGENT_SECRET`); separate from the fee payer | Delegated `agent_spend` and bounded direct `SAC.transfer` from `AgentHot`, within its own `AgentPolicy` (Proofs #12, #13, #14) |
+| Hosted live agent | Ed25519 `G...` | Hosted API, derived from its server secret (HKDF-SHA256, `apps/api/src/server-keys.ts`) | The same bounded `SAC.transfer`, registered on the x402 vault only ($1/tx, $5/day, merchant-only allowlist) |
 | Hosted demo agent and fee payer / sponsor | Ed25519 `G...` | Hosted API (`PARSEC_FEE_PAYER_SECRET`) | Pays fees (Stellar Stage-1 envelope), relays writes, is the registered reconciler, and is the policy-bound agent of the live `agent_spend` demo ($1/tx, $5/day, merchant-only allowlist) |
-| MPP channel voucher signer | Ed25519 | Private, `PARSEC_MPP_ED25519_SEED_HEX` on the API. Visitors sign with a throwaway session key made in their browser | Signs vouchers that can only pay the recipient fixed at `open_channel` |
+| MPP channel voucher signer | Ed25519 | Private on the API, derived from its server secret. Visitors sign with a throwaway session key made in their browser | Signs vouchers that can only pay the recipient fixed at `open_channel` |
 
 The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); post-quantum checks run inside Soroban.
 
@@ -79,12 +80,12 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 ## Quick Start (2 minutes, 0 setup)
 
 1. Open https://parsec-treasury.onrender.com and write to the agent, or press `Overpay 20 XLM`. The model signs the payment and the vault refuses it with `#13`. `Buy one API call` settles 0.05 XLM on Testnet with an explorer link.
-2. Tab 4, press `Stream 40 Tokens`, then `Settle On-Chain`: your browser signs the vouchers with a session key, the API verifies each one, and `settle_voucher` + `reconcile_direct_muxed_deposit` land on Testnet. If earlier visitors left less than 1 XLM in channel `#1`, the API first submits a 5 XLM sponsor `top_up`, sized to stay under the channel's USD cap.
+2. Tab 4, press `Stream up to 40 Tokens`, then `Settle On-Chain`: your browser signs the vouchers with a session key, the API verifies each one, and `settle_voucher` + `reconcile_direct_muxed_deposit` land on Testnet. If earlier visitors left less than 1 XLM in channel `#1`, the API first submits a 5 XLM sponsor `top_up`, sized to stay under the channel's USD cap.
 3. Tab 3, `Deploy Your Own Vault`: the browser generates an ML-DSA-65 guardian, you pick the dollar caps, and a real vault with your limits is deployed to Testnet (3 per hour and address).
 4. Hit the HTTP 402 gate. Without a voucher it answers `402` with a `WWW-Authenticate: Stellar-MPP` challenge; a forged voucher gets `401`:
    ```bash
    curl -s -i -X POST https://parsec-treasury.onrender.com/api/mpp/inference
-   curl -s -X POST https://parsec-treasury.onrender.com/api/mpp/inference -H 'Authorization: Stellar-Voucher {"channelId":"1","cumulativeStroops":"10000","seq":999999,"sigHex":"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}'
+   curl -s -X POST https://parsec-treasury.onrender.com/api/mpp/inference -H 'Authorization: Stellar-Voucher {"channelId":"2","cumulativeStroops":"10000","seq":999999,"sigHex":"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}'
    ```
 5. Watch the on-chain cap block a spend (live Soroban simulation, nothing submitted): 2 XLM is allowed, 20 XLM fails with `#13 PerTxCapExceeded`. The live agent loop submits allowed spends and refills `AgentHot` automatically when consecutive visitors have drained it below 1 XLM:
    ```bash
@@ -102,14 +103,15 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 | 6 Soroban contracts, 30 live instances (`parsec-treasury` x25 fleet vaults and 1 x402 vault, `parsec-price-guard`, `parsec-redstone-adapter`, `parsec-fleet-manager`, `parsec-channel`) and the `parsec-lockdown-wasm` standby image | Live on Stellar Testnet |
 | `XLM/USD` and `USDC/USD` from Reflector and RedStone through `parsec-price-guard`, quorum 2 of 2 | Live reads on Testnet |
 | x402 v2 payment from a vault through `@x402/stellar` | Live on Testnet (Proof #14) |
-| Live agent (`POST /api/agent/run`) | A hosted language model decides what to pay; its payments up to 0.2 XLM settle on Testnet, larger ones stop after the enforcing simulation |
+| Live agent (`POST /api/agent/run`) | A hosted language model decides what to pay or buy; its payments up to 0.2 XLM settle on Testnet, larger ones stop after the enforcing simulation |
 | CAP-87 ML-DSA-44/65/87 guardian verification (`env.crypto().ml_dsa_*_verify`) | Live on Testnet |
 | CAP-85 `ExternalRef` 1-ledger fleet lockdown and restore | Live on Testnet |
 | CAP-71 delegated `agent_spend` and bounded direct `SAC.transfer` with per-delegate USD limits | Live on Testnet (Proofs #12, #13, #14) |
 | CAP-84 `W...` muxed deposits and the 70/20/10 waterfall | Live on Testnet (x402 vault 100 XLM, Alpha 30 XLM, Beta 5 XLM, Gamma 5 XLM); the other 22 fleet vaults hold no funds |
 | ML-DSA-65 token registry on `parsec-channel` (`pq_register_token`) | Live on Testnet |
 | MPP vouchers: client-side Ed25519 signing, server-side verification, on-chain `settle_voucher` | Live; settlement is a real Testnet transaction |
-| Text returned by the MPP token stream and `/api/mpp/inference` | Simulated: a deterministic text corpus, not a hosted language model |
+| Text of the pay-per-token stream, `/api/mpp/inference` and `/api/x402/agent-service` | Written by a hosted language model for each request. If the model is unavailable or its daily budget is used up, a fixed text is returned and labelled as such |
+| Payee report the agent buys (`POST /api/x402/payee-report`) | Live: the agent pays 0.05 XLM from the vault through x402 and gets current Testnet facts about an account |
 | Shared demo lockdown / restore | Signed by the server-held fleet guardian (`fleet_lock` / `fleet_rest` only), auto-restored after 120 s; a repeat lockdown gets `409`, a re-lock within 3 minutes of a restore gets `429` |
 | Live agent loop (`POST /api/demo/agent-spend`, MCP `parsec_execute_agent_spend`) | Live: an allowed `agent_spend` is a real Testnet transaction; a blocked one returns the on-chain error and is never submitted |
 | `Test Browser ML-DSA-65 Signing` button | Runs only in your browser with a throwaway key (ML-DSA is loaded on demand); nothing is sent |
@@ -183,7 +185,7 @@ Supporting transactions (also in `recentTxs`): Vault Beta and Gamma `deposit_mux
 - **Protocol 30 controls (ledger 6,401,202):** baseline recording `XLM_SAC.approve(Vault Alpha)` FAILED (`host.0.storage.try_borrow_mut failed`); Control A on the `Wasm` control vault SUCCESS (`1,604,031` CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault); Control B `VaultAlpha.deposit_muxed` SUCCESS (`1,870,575` CPU, source-account auth) and `VaultAlpha.get_state` SUCCESS. Vault Alpha's executable is `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`); the control vault's is `contractExecutableWasm`.
 - **During lockdown:** Vault Alpha `is_lockdown_image() == true`, `agent_spend` fails with `#100 LockdownError::FleetEmergencyLockdown`, read-only views stay available.
 - **Red-team simulations:** 10,000 XLM spend -> `#13 PerTxCapExceeded`; unlisted recipient -> `#10 RecipientNotAllowlisted`; unknown feed -> `#4 GuardError::InsufficientQuorum`; vault token-symbol spoof -> `#21 InvalidAssetSymbol`; channel token-symbol spoof (USDC priced as XLM) -> `#18 ChannelError::InvalidAssetSymbol`.
-- **TTL (`pnpm extend:ttl`):** 103 tracked entries (30 contract instances, 6 WASM code entries and 67 persistent data entries: buckets, totals, policies, token symbols, channel `#1` and the 25 `FleetVaultAt` registry slots) are live to at least ledger 7,451,366 (about 60 days, late February 2027), extended in 102 `ExtendFootprintTTL` transactions for 89.3 XLM of rent.
+- **TTL (`pnpm extend:ttl`):** 106 tracked entries (30 contract instances, 6 WASM code entries and 70 persistent data entries: buckets, totals, policies, token symbols, channel `#2` and the 25 `FleetVaultAt` registry slots) are live to at least ledger 7,451,366 (about 60 days, late February 2027), extended in 102 `ExtendFootprintTTL` transactions for 89.3 XLM of rent.
 
 ## How to Run
 
@@ -204,7 +206,8 @@ Copy `.env.example` to `.env` (`pnpm deploy:testnet` writes it). Secrets are onl
 - **Zero-secret local startup:** with `PARSEC_FEE_PAYER_SECRET` unset, the API generates an ephemeral Testnet keypair in memory, funds it through Friendbot on the first write, and logs only its public key. Read-only routes spend 0 XLM.
 - **Key separation:** `PARSEC_FLEET_GUARDIAN_SEED_HEX` (fleet lockdown only; the only guardian seed a hosted API may hold), `PARSEC_VAULT_GUARDIAN_SEED_HEX` (vault custody, price guard and channel token registry; offline, local only), `PARSEC_AGENT_SECRET` (separate CAP-71 agent), `PARSEC_MERCHANT_SECRET` (independent payee; local only). `pnpm deploy:testnet` reuses existing values from a local `.env`, otherwise generates fresh ones, and pins the public guardian commitments in `deployments/testnet.json`.
 
-- **Live agent (optional):** set `PARSEC_LLM_API_KEY` (OpenRouter; the default models are free) next to `PARSEC_AGENT_SECRET` and `PARSEC_FEE_PAYER_SECRET`. Without it the panel stays hidden and `POST /api/agent/run` answers 503.
+- **Derived hot keys:** the API derives the channel voucher signer, the live agent key and the model gateway key from `PARSEC_FEE_PAYER_SECRET` (HKDF-SHA256, one label per role). `pnpm deploy:testnet` registers them; `pnpm register:hosted-keys` does it for an existing deployment.
+- **Language model:** the API calls `services/model`, a Cloudflare Worker with a Workers AI binding and no API key. It tries three models in order and accepts only requests signed with the derived gateway key. For your own deployment, put your public key in `services/model/wrangler.jsonc`, run `npx wrangler deploy` there and set `PARSEC_MODEL_GATEWAY_URL`; or set `PARSEC_LLM_API_KEY` (OpenRouter), which is also used as a fallback after the gateway.
 
 ### Build & Test
 ```bash
@@ -230,7 +233,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 169 Rust tests (35 channel, 21 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 70 treasury, 10 types); `pnpm test` 446 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 245 `@parsec/api`, 26 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 22/22 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 169 Rust tests (35 channel, 21 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 70 treasury, 10 types); `pnpm test` 461 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 259 `@parsec/api`, 27 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 22/22 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:
@@ -239,10 +242,8 @@ After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `
 docker build -t parsec .
 docker run -p 8787:8787 \
   -e PARSEC_FEE_PAYER_SECRET=<testnet-only sponsor secret> \
-  -e PARSEC_MPP_ED25519_SEED_HEX=<seed matching the deployed channel commitment> \
   -e PARSEC_FLEET_GUARDIAN_SEED_HEX=<private Testnet fleet guardian seed written to .env by pnpm deploy:testnet> \
-  -e PARSEC_AGENT_SECRET=<Testnet CAP-71 agent secret, optional, for the live agent> \
-  -e PARSEC_LLM_API_KEY=<OpenRouter key, optional, for the live agent> \
+  -e PARSEC_LLM_API_KEY=<OpenRouter key, optional fallback for the language model> \
   parsec
 ```
 

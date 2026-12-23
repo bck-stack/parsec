@@ -41,6 +41,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("fee payer submission queue", () => {
+  it("runs one job at a time, in order, and survives a failed one", async () => {
+    const relay = new LiveStellarRelay(BASE);
+    const log: string[] = [];
+    const job = (name: string, fail = false) => () =>
+      new Promise<string>((resolve, reject) => {
+        log.push(`${name} starts`);
+        setTimeout(() => {
+          log.push(`${name} ends`);
+          if (fail) reject(new Error(name));
+          else resolve(name);
+        }, 5);
+      });
+    const results = await Promise.allSettled([relay.withFeePayer(job("x402 settlement", true)), relay.withFeePayer(job("voucher settlement"))]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "fulfilled"]);
+    expect(log).toEqual(["x402 settlement starts", "x402 settlement ends", "voucher settlement starts", "voucher settlement ends"]);
+  });
+});
+
 describe("zero-secret local startup (ephemeral fee payer)", () => {
   it("generates one in-memory Testnet key, funds it once via Friendbot and logs only the public key", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));

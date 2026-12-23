@@ -65,6 +65,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
   // Separate CAP-71 delegated agent key (Proofs #12 and #13), when the deployment has one.
   const cap71Agent = deploy.agentPublicKey ? Address.fromString(deploy.agentPublicKey).toScVal() : null;
+  const hostedAgent = deploy.hostedAgentPublicKey ? Address.fromString(deploy.hostedAgentPublicKey).toScVal() : null;
   const sampleId = nativeToScVal(4021n, { type: "u64" });
   const add = (name: string, contractId: string, key: xdr.ScVal) =>
     out.push({ name, kind: "data", key: persistentKey(contractId, key), required: false });
@@ -88,6 +89,11 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
       add(`${v} CAP-71 agent AgentPolicy`, vaultId, dataKey("AgentPolicyKey", cap71Agent));
       add(`${v} CAP-71 agent DelegateSigner`, vaultId, dataKey("DelegateSigner", cap71Agent));
       add(`${v} CAP-71 agent AgentLastTx`, vaultId, dataKey("AgentLastTx", cap71Agent));
+    }
+    if (hostedAgent && vaultId === c.x402VaultId) {
+      add(`${v} hosted agent AgentPolicy`, vaultId, dataKey("AgentPolicyKey", hostedAgent));
+      add(`${v} hosted agent DelegateSigner`, vaultId, dataKey("DelegateSigner", hostedAgent));
+      add(`${v} hosted agent AgentLastTx`, vaultId, dataKey("AgentLastTx", hostedAgent));
     }
     // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
     const self = Address.fromString(vaultId).toScVal();

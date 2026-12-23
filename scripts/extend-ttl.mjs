@@ -2,7 +2,7 @@
 //
 // Reads deployments/testnet.json, inspects the live-until ledger of all 6 contract instances,
 // their 5 WASM code entries, and the persistent contract data the demo depends on (vault bucket
-// balances, sub-account totals, agent policies, channel #1 state, fleet vault registry). Every
+// balances, sub-account totals, agent policies, active channel state, fleet vault registry). Every
 // entry below the safety horizon is extended with ExtendFootprintTTL transactions signed by the
 // parsec-dev sponsor account; entries with enough TTL are left alone and data entries that were
 // never written are reported and skipped. Testnet rent for WASM code is high and a transaction

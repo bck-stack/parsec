@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import dotenv from "dotenv";
+import { selectAgentSecret } from "./server-keys.js";
 
 dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 dotenv.config({ path: path.resolve(process.cwd(), "../../.env") });
+
+/** Public address of services/model. It answers only requests signed with the key derived from the hosted API's secret. */
+export const DEFAULT_MODEL_GATEWAY_URL = "https://parsec-model.launch-engine.workers.dev";
 
 export interface ProofTx {
   label: string;
@@ -26,6 +30,8 @@ export interface DeploymentInfo {
    * it is limited by the vaults' on-chain policies.
    */
   agentPublicKey?: string;
+  /** CAP-71 agent key of the hosted live agent, derived from the API's server secret; registered on the x402 vault only. */
+  hostedAgentPublicKey?: string;
   /**
    * Independent Testnet merchant (public key only): the payee of the live agent spends and of the
    * x402 `agent-service`. Distinct from the sponsor and the agent; its secret stays in `.env`.
@@ -91,6 +97,8 @@ export interface ApiConfig {
   agentSecret?: string;
   /** OpenRouter key (`PARSEC_LLM_API_KEY`) of the live agent; unset disables it. */
   llmApiKey?: string;
+  /** Keyless model gateway (services/model), called with requests signed by a key derived from `feePayerSecret`. */
+  modelGatewayUrl?: string;
   /** Model IDs tried in order (`PARSEC_LLM_MODELS`, comma separated). */
   llmModels?: string[];
   deployment: DeploymentInfo;
@@ -219,7 +227,12 @@ export function loadApiConfig(): ApiConfig {
     networkPassphrase: deployment.networkPassphrase,
     feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET || "",
     mppEd25519SeedHex: process.env.PARSEC_MPP_ED25519_SEED_HEX || "",
-    agentSecret: process.env.PARSEC_AGENT_SECRET?.trim() || undefined,
+    agentSecret: selectAgentSecret({
+      configured: process.env.PARSEC_AGENT_SECRET?.trim(),
+      feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET || "",
+      registered: [deployment.hostedAgentPublicKey, deployment.agentPublicKey],
+    }),
+    modelGatewayUrl: process.env.PARSEC_MODEL_GATEWAY_URL?.trim() || DEFAULT_MODEL_GATEWAY_URL,
     llmApiKey: process.env.PARSEC_LLM_API_KEY?.trim() || undefined,
     llmModels: process.env.PARSEC_LLM_MODELS?.split(",").map((m) => m.trim()).filter(Boolean),
     deployment,

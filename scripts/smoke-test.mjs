@@ -75,7 +75,7 @@ async function streamAndSettle(label) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      channelId: "1",
+      channelId: session.channelId,
       cumulativeStroops: final.cumulativeStroops,
       seq: final.finalSeq,
       signatureHex: final.voucherSigHex,

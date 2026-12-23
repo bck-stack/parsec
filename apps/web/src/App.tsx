@@ -388,9 +388,10 @@ export default function App() {
   const onLiveStats = useCallback((p: StatsPayload) => setStatsPayload(p), []);
 
   // MPP streaming
-  const [prompt, setPrompt] = useState("Verify post-quantum treasury invariants on Protocol 30");
+  const [prompt, setPrompt] = useState("What does Parsec protect an AI agent's wallet against?");
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState("");
+  const [streamSource, setStreamSource] = useState<{ source: string; model: string | null } | null>(null);
   const [streamSeq, setStreamSeq] = useState(0);
   const [streamStartSeq, setStreamStartSeq] = useState<number | null>(null);
   const [cursorSource, setCursorSource] = useState<string | null>(null);
@@ -583,7 +584,8 @@ export default function App() {
     const es = new EventSource(url);
     es.addEventListener("session", (ev) => applyStreamSession(JSON.parse((ev as MessageEvent).data)));
     es.onmessage = (ev) => applyStreamTick(JSON.parse(ev.data));
-    es.addEventListener("done", () => {
+    es.addEventListener("done", (ev) => {
+      setStreamSource(JSON.parse((ev as MessageEvent).data));
       es.close();
       setStreaming(false);
     });
@@ -647,6 +649,7 @@ export default function App() {
         if (data.length === 0) continue;
         const payload = JSON.parse(data.join("\n"));
         if (event === "session") applyStreamSession(payload);
+        else if (event === "done") setStreamSource(payload);
         else if (event === "rejected") {
           setStreamError(`Server rejected voucher seq ${payload.seq} (${payload.reason}); no token released.`);
         } else if (event === "message") applyStreamTick(payload);
@@ -658,6 +661,7 @@ export default function App() {
     setStreamError(null);
     setSettleResult(null);
     setStreamText("");
+    setStreamSource(null);
     setUsdCost(null);
     setStreaming(true);
     try {
@@ -1196,8 +1200,8 @@ export default function App() {
                 Client-signed monotonic Ed25519 voucher batch (verified per token before release). Your browser
                 generates a fresh Ed25519 session key, registers only its public key, and signs one voucher per token;
                 the API checks each signature before it releases that token. On settle the API countersigns the last
-                verified voucher with the private channel key. No voucher seed is published or bundled. The tokens come
-                from a deterministic text corpus, not a hosted language model.
+                verified voucher with the private channel key. No voucher seed is published or bundled. A hosted language
+                model writes the text; if it is unavailable, a fixed text is streamed and labelled as such.
               </p>
               <div className="flex flex-wrap gap-3">
                 <button
@@ -1206,7 +1210,7 @@ export default function App() {
                   onClick={() => void startStream()}
                   className="rounded-lg bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#090C12] hover:bg-[#F59E0B]/90 disabled:opacity-50"
                 >
-                  {streaming ? "Streaming..." : `Stream ${STREAM_TOKENS} Tokens (0 gas per token)`}
+                  {streaming ? "Streaming..." : `Stream up to ${STREAM_TOKENS} Tokens (0 gas per token)`}
                 </button>
                 <button
                   type="button"
@@ -1265,6 +1269,11 @@ export default function App() {
               <div className="min-h-28 rounded-lg border border-slate-800 bg-[#090C12] p-3 text-sm text-slate-200">
                 {streamText || "Start a stream to receive tokens, each paired with a signed Ed25519 voucher."}
               </div>
+              {streamSource && (
+                <div className="text-xs text-slate-400" data-testid="stream-source">
+                  {streamSource.model ? `Written by ${streamSource.model}` : `Source: ${streamSource.source}`}
+                </div>
+              )}
               <div className="mono-tabular text-xs text-slate-400">
                 Latest Ed25519 voucher sig: <span className="text-slate-300">{shortHash(voucherSigHex, 16, 12)}</span>
               </div>

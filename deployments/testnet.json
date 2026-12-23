@@ -75,7 +75,7 @@
     "redstoneAdapter": "bbcb17a9d5df38bc4b3a5df649c9eedc537489e291a39fbc892fc8c681b8d7f5"
   },
   "sampleMuxedAddress": "WA43RUO4HT2VXWQNNVINP7L7VRNQ7Z5RCXY2ZRWF6UDWXCXO7ZTDOAAAAAAAAAAPWVVMI",
-  "activeChannelId": "1",
+  "activeChannelId": "2",
   "lockdownVerification": {
     "vaultAlphaIsLockdownImage": true,
     "vaultsOnLockdownImage": 25,
@@ -489,6 +489,20 @@
       "txHash": "d8b57b1e258243dd57169f78a74bf5c003eae34410d74a2d7d8704c7720a6eff",
       "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d8b57b1e258243dd57169f78a74bf5c003eae34410d74a2d7d8704c7720a6eff",
       "timestamp": "2026-12-23T12:33:29.939Z"
+    },
+    {
+      "label": "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant)",
+      "txHash": "fba5e91e4a6daed88ea6bac98922d8b9a0300dc9773133f2bfa5f94790e285da",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/fba5e91e4a6daed88ea6bac98922d8b9a0300dc9773133f2bfa5f94790e285da",
+      "timestamp": "2026-12-23T13:54:46.225Z"
+    },
+    {
+      "label": "open_channel #2 (voucher signer derived from the server secret)",
+      "txHash": "b3d38bb88b721169ab0d911db4c7b5246a1e68cc494a9604d84e0054ab786ad0",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b3d38bb88b721169ab0d911db4c7b5246a1e68cc494a9604d84e0054ab786ad0",
+      "timestamp": "2026-12-23T13:54:50.355Z"
     }
-  ]
+  ],
+  "hostedAgentPublicKey": "GBSRMF2OUBQF7OF3RUFURQRVIJWXR6VEO4RHOCZUXZPS67CJGHJ7TPHR",
+  "mppCommitmentPkHex": "3c1e5b56cd9f4a8e58e2b177efc1002134975fcebf8f039e2f6fd07ba3b7d85a"
 }

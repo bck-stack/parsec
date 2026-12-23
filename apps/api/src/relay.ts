@@ -398,6 +398,8 @@ export interface ParsecRelay {
   getLiveTelemetry?(): Promise<LiveTelemetry>;
   /** Live-until ledgers of every contract instance, WASM code and live persistent data entry. */
   getTtlStatus?(): Promise<TtlStatus>;
+  /** Runs `job` in the fee payer's submission queue: the network takes one pending transaction per account. */
+  withFeePayer?<T>(job: () => Promise<T>): Promise<T>;
   /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */
   getVaultBuckets?(vaultId: string): Promise<BucketSnapshot | null>;
   /** Deploys a self-service normal-Wasm vault whose guardian signatures the visitor supplied. */
@@ -601,17 +603,19 @@ export class LiveStellarRelay implements ParsecRelay {
     return null;
   }
 
+  public withFeePayer<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.submitQueue.then(job);
+    this.submitQueue = run.catch(() => undefined);
+    return run;
+  }
+
   private submitContractTx(
     contractId: string,
     method: string,
     args: xdr.ScVal[],
     label: string
   ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
-    const run = this.submitQueue.then(() =>
-      this.submitContractTxUnqueued(contractId, method, args, label)
-    );
-    this.submitQueue = run.catch(() => undefined);
-    return run;
+    return this.withFeePayer(() => this.submitContractTxUnqueued(contractId, method, args, label));
   }
 
   private async submitContractTxUnqueued(
@@ -629,9 +633,7 @@ export class LiveStellarRelay implements ParsecRelay {
     what: string,
     label: string
   ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
-    const run = this.submitQueue.then(() => this.submitOperationUnqueued(op, what, label));
-    this.submitQueue = run.catch(() => undefined);
-    return run;
+    return this.withFeePayer(() => this.submitOperationUnqueued(op, what, label));
   }
 
   private async submitOperationUnqueued(

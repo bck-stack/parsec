@@ -208,6 +208,8 @@ export function createParsecX402Facilitator(opts: {
   feePayerSecret: string;
   rpcUrl: string;
   networkPassphrase: string;
+  /** Serialises settlements with every other transaction of the fee payer. */
+  submit?: <T>(job: () => Promise<T>) => Promise<T>;
 }): ParsecX402Facilitator {
   const signer = createEd25519Signer(opts.feePayerSecret, X402_NETWORK);
   const scheme = new ExactStellarFacilitator([signer], {
@@ -232,7 +234,7 @@ export function createParsecX402Facilitator(opts: {
 
   return {
     verify: (payload, requirements) => scheme.verify(payload, requirements),
-    settle: (payload, requirements) => scheme.settle(payload, requirements),
+    settle: (payload, requirements) => (opts.submit ?? ((job) => job()))(() => scheme.settle(payload, requirements)),
     getExtra: (network) => scheme.getExtra(network as never),
     async explainSimulationFailure(payload) {
       const txXdr = (payload.payload as { transaction?: unknown }).transaction;

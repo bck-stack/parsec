@@ -3,20 +3,24 @@ import type { UiMode } from "../copy.js";
 import type { P30AuthVerification, ParsecState, ProofTx } from "../types.js";
 import { copyText, formatInt, shortHash } from "../format.js";
 
-const P30_PROOF_TX = "39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe";
-const P30_ENFORCING_CPU = 4_033_442;
+const P30_PROOF_TX = "1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b";
+const P30_ENFORCING_CPU = 4_032_919;
 
-function CheckRow({ ok, label, value, title }: { ok: boolean; label: string; value: string; title?: string }) {
+/** One live re-verification check: `pass` (emerald), `skip` (neutral, by design) or `fail` (red). */
+export type CheckStatus = "pass" | "skip" | "fail";
+
+const CHECK_BADGE: Record<CheckStatus, { text: string; className: string }> = {
+  pass: { text: "PASS", className: "bg-[#10B981]/15 text-[#10B981]" },
+  skip: { text: "SKIPPED", className: "bg-slate-500/20 text-slate-300" },
+  fail: { text: "FAIL", className: "bg-[#EF4444]/15 text-[#EF4444]" },
+};
+
+function CheckRow({ status, label, value, title }: { status: CheckStatus; label: string; value: string; title?: string }) {
+  const badge = CHECK_BADGE[status];
   return (
-    <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+    <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5" data-check-status={status}>
       <span className="flex items-center gap-2 text-slate-300">
-        <span
-          className={`mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-            ok ? "bg-[#10B981]/15 text-[#10B981]" : "bg-[#EF4444]/15 text-[#EF4444]"
-          }`}
-        >
-          {ok ? "PASS" : "FAIL"}
-        </span>
+        <span className={`mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}>{badge.text}</span>
         {label}
       </span>
       <span className="mono-tabular min-w-0 break-all text-right text-slate-400" title={title}>
@@ -26,30 +30,44 @@ function CheckRow({ ok, label, value, title }: { ok: boolean; label: string; val
   );
 }
 
+const pf = (ok: boolean): CheckStatus => (ok ? "pass" : "fail");
+
+/** Status of the fresh enforcing-mode simulation: skipped (not failed) when the guardian is offline. */
+function enforcingStatus(result: P30AuthVerification): CheckStatus {
+  if (result.liveEnforcingSimulation === "SUCCESS") return "pass";
+  return result.liveEnforcingSimulation === "SKIPPED" ? "skip" : "fail";
+}
+
 /** Plain-mode labels for the live re-verify rows; Technical mode keeps the raw host and RPC values. */
 function verifyRows(result: P30AuthVerification, plain: boolean) {
-  const enforcingOk = result.liveEnforcingSimulation === "SUCCESS";
+  const enforcing = enforcingStatus(result);
+  const skippedValue = plain
+    ? "Skipped: the vault's guardian key stays offline by design"
+    : "SKIPPED: vault custody guardian is offline by design (PARSEC_VAULT_GUARDIAN_SEED_HEX unset); the recorded enforcing tx above is verified live via RPC";
   if (!plain) {
     return [
       {
-        ok: result.txStatus === "SUCCESS",
+        status: pf(result.txStatus === "SUCCESS"),
         label: "Recorded tx status",
         value: `${result.txStatus} at ledger ${result.ledger ?? "-"} (${result.txVerifiedVia})`,
       },
       {
-        ok: result.guardianCommitmentMatches,
+        status: pf(result.guardianCommitmentMatches),
         label: "Vault Alpha guardian commitment",
         value: `ML-DSA-${result.guardianParamSet ?? "?"} ${shortHash(result.guardianPkHashHex, 8, 6)}`,
       },
       {
-        ok: enforcingOk,
-        label: "Enforcing-mode ML-DSA-65 simulation",
-        value: enforcingOk
-          ? `${formatInt(result.liveEnforcingCpuInstructions)} CPU (recorded ${formatInt(result.enforcingCpuInstructions)})`
-          : (result.liveEnforcingError ?? "FAILED"),
+        status: enforcing,
+        label: "Fresh enforcing-mode ML-DSA-65 simulation",
+        value:
+          enforcing === "pass"
+            ? `${formatInt(result.liveEnforcingCpuInstructions)} CPU (recorded ${formatInt(result.enforcingCpuInstructions)})`
+            : enforcing === "skip"
+              ? skippedValue
+              : (result.liveEnforcingError ?? "FAILED"),
       },
       {
-        ok: result.recordingModeBugConfirmed,
+        status: pf(result.recordingModeBugConfirmed),
         label: "Recording-mode finding reproduces",
         value: result.recordingModeError ?? "recording mode succeeded",
       },
@@ -57,30 +75,34 @@ function verifyRows(result: P30AuthVerification, plain: boolean) {
   }
   return [
     {
-      ok: result.txStatus === "SUCCESS",
+      status: pf(result.txStatus === "SUCCESS"),
       label: "Proof transaction on Testnet",
       value: `${result.txStatus === "SUCCESS" ? "Succeeded" : result.txStatus} at ledger ${result.ledger ?? "-"}`,
     },
     {
-      ok: result.guardianCommitmentMatches,
+      status: pf(result.guardianCommitmentMatches),
       label: "Vault Alpha guardian key matches",
       value: `Post-quantum key ${shortHash(result.guardianPkHashHex, 8, 6)}`,
     },
     {
-      ok: enforcingOk,
-      label: "Strict-mode preview of the approval",
-      value: enforcingOk ? `Works, ${formatInt(result.liveEnforcingCpuInstructions)} units of compute` : "Failed",
-      title: enforcingOk ? undefined : (result.liveEnforcingError ?? undefined),
+      status: enforcing,
+      label: "Fresh strict-mode preview of the approval",
+      value:
+        enforcing === "pass"
+          ? `Works, ${formatInt(result.liveEnforcingCpuInstructions)} units of compute`
+          : enforcing === "skip"
+            ? skippedValue
+            : "Failed",
+      title: enforcing === "fail" ? (result.liveEnforcingError ?? undefined) : undefined,
     },
     {
-      ok: result.recordingModeBugConfirmed,
+      status: pf(result.recordingModeBugConfirmed),
       label: "Quick-preview bug still reproduces",
       value: result.recordingModeBugConfirmed ? "Yes, the quick preview still crashes" : "No, the quick preview now works",
       title: result.recordingModeError ?? undefined,
     },
   ];
 }
-
 /** Protocol 30 preview finding (recording vs enforcing `__check_auth`) with a live re-verify button. */
 export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx | undefined; mode?: UiMode }) {
   const plain = mode === "plain";
@@ -179,9 +201,16 @@ export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx
           </div>
           <ul className="space-y-1.5">
             {verifyRows(result, plain).map((row) => (
-              <CheckRow key={row.label} ok={row.ok} label={row.label} value={row.value} title={row.title} />
+              <CheckRow key={row.label} status={row.status} label={row.label} value={row.value} title={row.title} />
             ))}
           </ul>
+          {result.liveEnforcingSimulation === "SKIPPED" && (
+            <p data-testid="p30-skip-note" className="text-slate-400">
+              {plain
+                ? "The vault's post-quantum guardian key never lives on this server, so a fresh signature cannot be made here. The recorded Testnet transaction is still checked live."
+                : "SKIPPED is not a failure: the vault custody guardian stays offline by design, so the hosted API cannot sign a fresh enforcing-mode simulation. The recorded Testnet tx is verified live via RPC, the on-chain guardian commitment matches, and the recording-mode bug reproduces live. Run scripts/prove-custom-account-auth.mjs locally with the guardian seed for a fresh enforcing proof."}
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -193,6 +222,7 @@ const PROOF_ORDER: Array<[string, string]> = [
   ["setAgentPolicy", "pq_set_agent_policy"],
   ["agentSpend", "agent_spend"],
   ["delegatedAgentSpend", "agent_spend (CAP-71 delegate_auth)"],
+  ["delegatedSacTransfer", "SAC.transfer (CAP-71 delegated)"],
   ["openChannel", "open_channel"],
   ["settleVoucher", "settle_voucher"],
   ["reconcile", "reconcile"],

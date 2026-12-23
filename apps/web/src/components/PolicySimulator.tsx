@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { friendlyBlockNote } from "../errors.js";
 import { formatInt } from "../format.js";
 import type { SimulateSpendResult } from "../types.js";
 
@@ -130,6 +131,11 @@ export function PolicySimulator({ xlmPriceUsd }: PolicySimulatorProps) {
               ? ` · live quote ~$${result.estimatedUsd.toFixed(4)}`
               : ""}
           </div>
+          {!result.allowed && friendlyBlockNote(result.errorName) && (
+            <p data-testid="spend-block-note" className="text-slate-300">
+              {friendlyBlockNote(result.errorName)}
+            </p>
+          )}
           {!result.allowed && (
             <pre className="mono-tabular max-h-24 overflow-auto whitespace-pre-wrap rounded bg-[#090C12] p-2 text-[10px] text-slate-400">
               {result.diagnostic}

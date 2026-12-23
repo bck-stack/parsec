@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { buildPqWithdrawPayloadHash, bytesToHex } from "@parsec/sdk";
+import { buildPqWithdrawPayloadHash, bytesToHex } from "@parsec/sdk/browser";
 import type { UiMode } from "../copy.js";
 import { formatInt, shortHash } from "../format.js";
 import type { ParsecState, RedteamResult, SimulateSpendResult } from "../types.js";

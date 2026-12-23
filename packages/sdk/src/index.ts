@@ -4,6 +4,7 @@ export * from "./muxed.js";
 export * from "./voucher.js";
 export * from "./stellar.js";
 export * from "./policy.js";
+export * from "./policy-export.js";
 export * from "./waterfall.js";
 export * from "./qr.js";
 export * from "./discovery.js";

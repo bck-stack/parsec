@@ -2,18 +2,16 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
   DEMO_MPP_ED25519_SEED_HEX,
+  PARSEC_MLDSA_CONTEXT,
   buildPqActionMessage,
   buildPqWithdrawPayloadHash,
   bytesToHex,
   encodeSubAccountAddress,
-  generatePqKeypair,
   hexToBytes,
   isValidMuxedContract,
   pqKeyCommitment,
-  signPqAction,
   signVoucherBatch,
-  verifyPqAction,
-} from "@parsec/sdk";
+} from "@parsec/sdk/browser";
 import { AgentQuickConnect } from "./components/AgentQuickConnect.js";
 import { CpuCostComparison } from "./components/CpuCostComparison.js";
 import { FleetCalculator } from "./components/FleetCalculator.js";
@@ -89,6 +87,65 @@ function Panel({ title, children, aside }: { title: string; children: ReactNode;
   );
 }
 
+/**
+ * Calm, page-wide notice while the shared fleet is locked down, so a visitor who arrives after
+ * someone else pressed the kill switch reads `#100` as the demo working, not as a broken app.
+ */
+function LockdownBanner({
+  autoRestoreAt,
+  busy,
+  error,
+  plain,
+  onRestore,
+}: {
+  autoRestoreAt: string | null;
+  busy: boolean;
+  error: string | null;
+  plain: boolean;
+  onRestore: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const secs = autoRestoreAt ? Math.max(0, Math.ceil((Date.parse(autoRestoreAt) - now) / 1000)) : null;
+  const restoreText =
+    secs === null
+      ? "Click Restore Normal Fleet to return all 3 vaults to the treasury image."
+      : secs > 0
+        ? `It auto-restores in ~${secs}s, or click Restore Normal Fleet.`
+        : "The auto-restore is being submitted now; you can also click Restore Normal Fleet.";
+  return (
+    <section
+      data-testid="lockdown-banner"
+      role="status"
+      aria-live="polite"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F59E0B]/50 bg-[#F59E0B]/[0.08] px-4 py-3 text-xs"
+    >
+      <div className="min-w-0 space-y-0.5">
+        <div className="font-semibold text-[#F59E0B]">
+          {plain ? "All wallets are frozen for a moment" : "Fleet is currently in 1-ledger Q-Day lockdown"}
+        </div>
+        <p className="max-w-4xl text-slate-300">
+          {plain
+            ? "Someone pressed the emergency freeze. Agent payments are refused on purpose until it is lifted; nothing is broken. "
+            : "Someone triggered the shared kill switch, so every vault answers agent calls with LockdownError #100 by design; nothing is broken. "}
+          {restoreText}
+        </p>
+        {error && <p className="text-[#EF4444]">{error}</p>}
+      </div>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onRestore}
+        className="whitespace-nowrap rounded-lg border border-[#10B981]/60 bg-[#10B981]/10 px-3 py-1.5 font-semibold text-[#10B981] hover:bg-[#10B981]/20 disabled:opacity-50"
+      >
+        {busy ? "Restoring..." : "Restore Normal Fleet"}
+      </button>
+    </section>
+  );
+}
 function ErrorNote({ message }: { message: string | null }) {
   if (!message) return null;
   return (
@@ -749,14 +806,16 @@ export default function App() {
    * Local proof that ML-DSA-65 signing runs in this browser: a fresh random keypair signs the
    * exact Parsec `fleet_lock` message for the live fleet manager, verifies it, and checks that a
    * one-bit tamper is rejected. The ephemeral key is not the fleet guardian; nothing is sent.
+   * The ML-DSA implementation is loaded on first use, so it stays out of the main bundle.
    */
-  const runBrowserPqTest = () => {
+  const runBrowserPqTest = async () => {
     setPqTestBusy(true);
     setPqTestError(null);
     try {
+      const { ml_dsa65 } = await import("@noble/post-quantum/ml-dsa.js");
       const seed = new Uint8Array(32);
       crypto.getRandomValues(seed);
-      const kp = generatePqKeypair("ml-dsa-65", seed);
+      const kp = ml_dsa65.keygen(seed);
       const actionTag = "fleet_lock";
       const msg = buildPqActionMessage({
         networkPassphrase: TESTNET_PASSPHRASE,
@@ -765,18 +824,21 @@ export default function App() {
         nonce: BigInt(state?.fleet?.pqNonce || "0"),
         payloadHash: new Uint8Array(sha256(new TextEncoder().encode("FLEET_LOCKDOWN"))),
       });
-      const signed = signPqAction(kp.secretKey, "ml-dsa-65", msg);
+      const opts = { context: PARSEC_MLDSA_CONTEXT };
+      const s0 = performance.now();
+      const signature = ml_dsa65.sign(msg, kp.secretKey, opts);
+      const signingMs = Number((performance.now() - s0).toFixed(2));
       const t0 = performance.now();
-      const verified = verifyPqAction(signed.signature, kp.publicKey, "ml-dsa-65", msg);
+      const verified = ml_dsa65.verify(signature, msg, kp.publicKey, opts);
       const verifyMs = Number((performance.now() - t0).toFixed(2));
       const tampered = msg.slice();
       tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0x01;
-      const tamperRejected = !verifyPqAction(signed.signature, kp.publicKey, "ml-dsa-65", tampered);
+      const tamperRejected = !ml_dsa65.verify(signature, tampered, kp.publicKey, opts);
       const commitment = pqKeyCommitment("ml-dsa-65", kp.publicKey);
       setPqTest({
-        signingMs: signed.durationMs,
+        signingMs,
         verifyMs,
-        sigBytes: signed.signature.length,
+        sigBytes: signature.length,
         pkBytes: kp.publicKey.length,
         verified,
         tamperRejected,
@@ -789,8 +851,7 @@ export default function App() {
     } finally {
       setPqTestBusy(false);
     }
-  };
-  const executeMuxedDeposit = async () => {
+  };  const executeMuxedDeposit = async () => {
     setDepositBusy(true);
     setDepositError(null);
     try {
@@ -944,6 +1005,16 @@ export default function App() {
           </p>
           <ErrorNote message={stateError} />
         </section>
+
+        {lockdownActive && (
+          <LockdownBanner
+            autoRestoreAt={autoRestoreAt}
+            busy={qdayBusy}
+            error={qdayError}
+            plain={plainMode}
+            onRestore={() => void executeQdayAction(true)}
+          />
+        )}
 
         <JudgeSelfTest mode={mode} />
 
@@ -1439,7 +1510,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={pqTestBusy}
-                  onClick={runBrowserPqTest}
+                  onClick={() => void runBrowserPqTest()}
                   className="rounded-lg border border-[#F59E0B]/60 bg-[#F59E0B]/10 px-4 py-2 text-xs font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/20 disabled:opacity-40"
                 >
                   {pqTestBusy ? "Signing..." : "Test Browser ML-DSA-65 Signing (Local Ephemeral Key)"}

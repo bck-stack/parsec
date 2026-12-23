@@ -10,7 +10,9 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short,
     testutils::{Address as _, Ledger as _, MuxedAddress as _},
     token::{Client as TokenClient, StellarAssetClient},
-    vec, Address, Bytes, BytesN, Env, MuxedAddress,
+    vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, MuxedAddress, Symbol,
 };
 
 #[contract]
@@ -84,12 +86,48 @@ fn sign_voucher(env: &Env, ed_sk: &SigningKey, msg: &Bytes) -> BytesN<64> {
     BytesN::from_array(env, &sig.to_bytes())
 }
 
+/// Guardian signature for `pq_register_token(token, symbol)` at registry `nonce`.
+fn sign_register_token(
+    env: &Env,
+    channel: &Address,
+    seed: [u8; 32],
+    token: &Address,
+    symbol: &Symbol,
+    nonce: u64,
+) -> PqSignaturePayload {
+    let mut raw = token.clone().to_xdr(env);
+    raw.append(&symbol.clone().to_xdr(env));
+    let msg = build_pq_action_message(
+        env,
+        channel,
+        &Bytes::from_slice(env, b"reg_token"),
+        nonce,
+        &hash_bytes(env, &raw),
+    );
+    sign_pq_65(env, seed, &msg)
+}
+
+/// Registers `token -> symbol` with the fixture's registry guardian at the next nonce.
+fn register_token(f: &ChanFixture, token: &Address, symbol: &Symbol) {
+    let nonce = f.client.get_config().registry_nonce;
+    let sig = sign_register_token(
+        &f.env,
+        &f.channel_id_addr,
+        f.registry_seed,
+        token,
+        symbol,
+        nonce,
+    );
+    f.client.pq_register_token(token, symbol, &nonce, &sig);
+}
+
 struct ChanFixture<'a> {
     env: Env,
     channel_id_addr: Address,
     client: ParsecChannelClient<'a>,
     guard_id: Address,
-    channel_admin: Address,
+    registry_seed: [u8; 32],
+    registry_guardian: PqKeyCommitment,
     oracle_id: Address,
     token_id: Address,
     token: TokenClient<'a>,
@@ -129,10 +167,21 @@ fn setup_chan<'a>() -> ChanFixture<'a> {
     let token = TokenClient::new(&env, &token_id);
     let token_admin = StellarAssetClient::new(&env, &token_id);
 
-    let channel_admin = Address::generate(&env);
-    let channel_id_addr = env.register(ParsecChannel, (&channel_admin, &guard_id));
+    // ML-DSA-65 guardian of the token registry (the deploy script uses the vault custody
+    // guardian commitment here).
+    let registry_seed = [0x33; 32];
+    let registry_guardian = commitment_65(&env, registry_seed);
+    let channel_id_addr = env.register(ParsecChannel, (&registry_guardian, &guard_id));
     let client = ParsecChannelClient::new(&env, &channel_id_addr);
-    client.register_token(&token_id, &symbol_short!("XLM"));
+    let sig = sign_register_token(
+        &env,
+        &channel_id_addr,
+        registry_seed,
+        &token_id,
+        &symbol_short!("XLM"),
+        0,
+    );
+    client.pq_register_token(&token_id, &symbol_short!("XLM"), &0, &sig);
 
     let funder = Address::generate(&env);
     let recipient = Address::generate(&env);
@@ -148,7 +197,8 @@ fn setup_chan<'a>() -> ChanFixture<'a> {
         channel_id_addr,
         client,
         guard_id,
-        channel_admin,
+        registry_seed,
+        registry_guardian,
         oracle_id,
         token_id,
         token,
@@ -840,40 +890,108 @@ fn test_pq_freeze_zero_remainder_when_fully_settled() {
 }
 
 #[test]
-fn test_constructor_config_and_admin_token_registry() {
+fn test_constructor_config_and_pq_guardian_token_registry() {
     let f = setup_chan();
     let cfg = f.client.get_config();
-    assert_eq!(cfg.admin, f.channel_admin);
+    assert_eq!(cfg.guardian, f.registry_guardian);
     assert_eq!(cfg.price_guard, f.guard_id);
+    assert_eq!(cfg.registry_nonce, 1);
     assert_eq!(
         f.client.get_token_symbol(&f.token_id),
         Some(symbol_short!("XLM"))
     );
     assert_eq!(f.client.get_token_symbol(&Address::generate(&f.env)), None);
 
-    // register_token records the admin as the only required signer.
+    // pq_register_token needs no classical signer: the ML-DSA-65 signature is the authorization.
     let usdc = Address::generate(&f.env);
-    f.client.register_token(&usdc, &symbol_short!("USDC"));
-    let auths = f.env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, f.channel_admin);
-    assert_eq!(
-        f.client.get_token_symbol(&usdc),
-        Some(symbol_short!("USDC"))
+    let usdc_sym = symbol_short!("USDC");
+    let s1 = sign_register_token(
+        &f.env,
+        &f.channel_id_addr,
+        f.registry_seed,
+        &usdc,
+        &usdc_sym,
+        1,
     );
-
-    // Without the admin signature the registry cannot be changed.
     f.env.set_auths(&[]);
+    f.client.pq_register_token(&usdc, &usdc_sym, &1, &s1);
+    assert!(f.env.auths().is_empty());
+    assert_eq!(f.client.get_token_symbol(&usdc), Some(usdc_sym.clone()));
+    assert_eq!(f.client.get_config().registry_nonce, 2);
+
+    // Replay of the same signature is rejected by the nonce.
+    assert_eq!(
+        f.client.try_pq_register_token(&usdc, &usdc_sym, &1, &s1),
+        Err(Ok(ChannelError::InvalidNonce))
+    );
+    // A signature for another symbol cannot be reused for a spoofed binding.
+    let s2_usdc = sign_register_token(
+        &f.env,
+        &f.channel_id_addr,
+        f.registry_seed,
+        &f.token_id,
+        &usdc_sym,
+        2,
+    );
     assert!(f
         .client
-        .try_register_token(&f.token_id, &symbol_short!("USDC"))
+        .try_pq_register_token(&f.token_id, &symbol_short!("XLM2"), &2, &s2_usdc)
+        .is_err());
+    // A key other than the committed guardian is rejected.
+    let wrong = sign_register_token(
+        &f.env,
+        &f.channel_id_addr,
+        [0x44; 32],
+        &f.token_id,
+        &usdc_sym,
+        2,
+    );
+    assert_eq!(
+        f.client
+            .try_pq_register_token(&f.token_id, &usdc_sym, &2, &wrong),
+        Err(Ok(ChannelError::PqAuthFailed))
+    );
+    // A guardian signature bound to another contract is rejected.
+    let other_contract = Address::generate(&f.env);
+    let foreign = sign_register_token(
+        &f.env,
+        &other_contract,
+        f.registry_seed,
+        &f.token_id,
+        &usdc_sym,
+        2,
+    );
+    assert!(f
+        .client
+        .try_pq_register_token(&f.token_id, &usdc_sym, &2, &foreign)
         .is_err());
     assert_eq!(
         f.client.get_token_symbol(&f.token_id),
         Some(symbol_short!("XLM"))
     );
+    assert_eq!(f.client.get_config().registry_nonce, 2);
 }
 
+#[test]
+fn test_channel_register_token_payload_matches_treasury_and_sdk_vector() {
+    // Same payload as parsec-treasury `pq_register_token` and the SDK
+    // `buildRegisterTokenPayloadHash` vector (packages/sdk/test/governance-mpp.test.ts).
+    let env = Env::default();
+    let token = Address::from_str(
+        &env,
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    );
+    let mut raw = token.to_xdr(&env);
+    raw.append(&symbol_short!("XLM").to_xdr(&env));
+    // `setup_chan` registers XLM with a signature over exactly this payload, so the channel
+    // accepts the SDK-built hash.
+    let expected: [u8; 32] = [
+        0xb9, 0x95, 0x6f, 0x5f, 0x57, 0x8e, 0xa7, 0x48, 0xd5, 0x73, 0x5a, 0x78, 0x7c, 0xbc, 0x63,
+        0x62, 0x68, 0x3e, 0x8a, 0xae, 0xfb, 0x62, 0x15, 0xfa, 0xb2, 0x25, 0x32, 0x92, 0x5c, 0x5d,
+        0x63, 0x6d,
+    ];
+    assert_eq!(hash_bytes(&env, &raw).to_array(), expected);
+}
 #[test]
 fn test_open_channel_uses_configured_price_guard() {
     let f = setup_chan();
@@ -921,7 +1039,7 @@ fn test_open_channel_usdc_priced_as_xlm_rejected() {
         .register_stellar_asset_contract_v2(Address::generate(&f.env));
     let usdc = usdc_sac.address();
     StellarAssetClient::new(&f.env, &usdc).mint(&f.funder, &1_000_000_000);
-    f.client.register_token(&usdc, &symbol_short!("USDC"));
+    register_token(&f, &usdc, &symbol_short!("USDC"));
     let rcpt_w = MuxedAddress::from(f.recipient.clone());
 
     // Pricing USDC as XLM would undervalue the deposit and slip past the USD cap.
@@ -963,7 +1081,7 @@ fn test_open_channel_usdc_priced_as_xlm_rejected() {
 fn test_top_up_rechecks_registered_symbol() {
     let f = setup_chan();
     let cid = open_default(&f, 10_000_000, 100_000_000);
-    f.client.register_token(&f.token_id, &symbol_short!("USDC"));
+    register_token(&f, &f.token_id, &symbol_short!("USDC"));
     assert_eq!(
         f.client.try_top_up(&cid, &f.funder, &1_000_000),
         Err(Ok(ChannelError::InvalidAssetSymbol))

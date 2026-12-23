@@ -8,6 +8,21 @@ export default defineConfig({
     global: "globalThis",
     "process.env": "{}",
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // React ships as its own long-lived vendor chunk; ML-DSA signing is split off by the
+        // dynamic imports in the app (`@parsec/sdk/browser` loaders), so every chunk stays
+        // below Vite's 500 kB warning limit.
+        manualChunks(id) {
+          if (/[\\/]node_modules[\\/](\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(react|react-dom|scheduler)[\\/]/.test(id)) {
+            return "react-vendor";
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: Number(process.env.PARSEC_WEB_PORT || 5173),
     proxy: Object.fromEntries(

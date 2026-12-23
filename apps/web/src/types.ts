@@ -143,7 +143,7 @@ export interface P30AuthVerification {
   guardianCommitmentMatches: boolean;
   enforcingCpuInstructions: number;
   liveEnforcingCpuInstructions: number;
-  liveEnforcingSimulation: "SUCCESS" | "FAILED";
+  liveEnforcingSimulation: "SUCCESS" | "FAILED" | "SKIPPED";
   liveEnforcingError: string | null;
   recordingModeBugConfirmed: boolean;
   recordingModeError: string | null;

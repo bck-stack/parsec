@@ -5,7 +5,7 @@ import {
   type PqAlgorithm,
   clampFleetInput,
   computeFleetExposure,
-} from "@parsec/sdk";
+} from "@parsec/sdk/browser";
 import type { UiMode } from "../copy.js";
 import { formatInt } from "../format.js";
 

@@ -17,8 +17,11 @@ const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
 
-const P30_AUTH_TX = "39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe";
-const RECOVERY_CLI_TX = "158944a009e7dfb8d7b0cc8e650558a37e788fa543d672b68d197b4281cb266c";
+const P30_AUTH_TX = "1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b";
+const RECOVERY_CLI_TX = "2864eb11597a3dbd67c8375715cc65a8dfba95ca5ac4e6d6d315744ab8dfc562";
+/** Proof #13: CAP-71 delegated direct XLM SAC.transfer authorized by ParsecTreasury::__check_auth. */
+const DELEGATED_TRANSFER_TX = "f752fca7f664f40b197d86520f716708cad0f22f381c6955153218e48552f89b";
+const P30_CONTROLS = path.join(ROOT, "deployments/p30-bug-controls.json");
 /** Judge-facing TTL floor (about 7 days); pnpm extend:ttl keeps entries near 1,050,000+ ledgers (about 60 days). */
 const MIN_TTL_LEDGERS = 120_960;
 const USDC_DEPEG_TOLERANCE = 0.02;
@@ -145,7 +148,7 @@ async function main() {
     const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
     const { latest, ttl } = await readLiveUntil(server, candidates);
     const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
-    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha AgentHot XLM", "channel #1 state"]) {
+    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "channel #1 state"]) {
       assert(live.some((r) => r.name === critical), `critical entry ${critical} not found on-chain`);
     }
     // Indexed registry (FleetVaultAt #0) on current deployments, the legacy FleetVaults vector before.
@@ -178,6 +181,57 @@ async function main() {
     return `${short(P30_AUTH_TX)} SUCCESS @${auth.ledger} (${auth.via}), ${short(RECOVERY_CLI_TX)} SUCCESS @${recovery.ledger} (${recovery.via})`;
   });
 
+  await check("4b. Proof #13: CAP-71 delegated XLM SAC.transfer (x402 / MPP smart-account shape)", async () => {
+    const proof = deploy.proofs?.delegatedSacTransfer;
+    assert(proof?.txHash === DELEGATED_TRANSFER_TX, "deployments/testnet.json Proof #13 differs");
+    const tx = await txStatus(server, DELEGATED_TRANSFER_TX);
+    assert(tx.status === "SUCCESS", `${short(DELEGATED_TRANSFER_TX)} is ${tx.status}`);
+    const hotDelta = BigInt(proof.agentHotBeforeStroops) - BigInt(proof.agentHotAfterStroops);
+    assert(hotDelta === BigInt(proof.amountStroops), `AgentHot dropped ${hotDelta}, expected ${proof.amountStroops}`);
+    assert(proof.delegate === deploy.agentPublicKey && proof.delegate !== deploy.sponsorPublicKey, "delegate is not the separate agent key");
+    const rt = deploy.redteamVerification ?? {};
+    for (const [key, code] of [
+      ["delegatedApprove", "#7"],
+      ["delegatedTransferUnlistedRecipient", "#10"],
+      ["delegatedTransferBeyondAgentHot", "#15"],
+      ["delegatedTransferUnregisteredToken", "#7"],
+    ]) {
+      assert(String(rt[key] ?? "").includes(`ContractError ${code}`), `${key} not recorded as ContractError ${code}`);
+    }
+    return `${short(DELEGATED_TRANSFER_TX)} SUCCESS @${tx.ledger} (${tx.via}), AgentHot -${hotDelta} stroops only; approve #7, unlisted #10, beyond AgentHot #15, unregistered token #7`;
+  });
+
+  await check("4c. P30 recording-mode bug controls (live re-run of Control A)", async () => {
+    assert(fs.existsSync(P30_CONTROLS), "deployments/p30-bug-controls.json not found; run node scripts/prove-p30-bug-controls.mjs");
+    const doc = JSON.parse(fs.readFileSync(P30_CONTROLS, "utf8"));
+    assert(doc.isolated === true, "recorded controls did not isolate the failure");
+    assert(doc.vaultAlpha.contractId === c.treasuryVaults[0], "controls ran against another Vault Alpha");
+    assert(doc.vaultAlpha.executable.kind === "contractExecutableExternalRef", `Vault Alpha executable ${doc.vaultAlpha.executable.kind}`);
+    assert(doc.controlVault.executable.kind === "contractExecutableWasm", `control vault executable ${doc.controlVault.executable.kind}`);
+    // Live: the same recording-mode SAC.approve on the normal-Wasm control vault still succeeds.
+    const { Account, Address, Operation, TransactionBuilder, nativeToScVal } = StellarSdk;
+    const latest = (await server.getLatestLedger()).sequence;
+    const sponsor = deploy.sponsorPublicKey;
+    const acc = await server.getAccount(sponsor);
+    const tx = new TransactionBuilder(new Account(sponsor, acc.sequenceNumber()), { fee: "100000", networkPassphrase: deploy.networkPassphrase })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: c.xlmSacId,
+          function: "approve",
+          args: [
+            Address.fromString(doc.controlVault.contractId).toScVal(),
+            Address.fromString(sponsor).toScVal(),
+            nativeToScVal(100_000n, { type: "i128" }),
+            nativeToScVal(latest + 1_000, { type: "u32" }),
+          ],
+        })
+      )
+      .setTimeout(60)
+      .build();
+    const sim = await server.simulateTransaction(tx);
+    assert(!rpc.Api.isSimulationError(sim), `Control A recording-mode simulation now fails: ${String(sim.error).split("\n")[0]}`);
+    return `baseline (ExternalRef Vault Alpha) FAILED try_borrow_mut; Control A (Wasm ${short(doc.controlVault.contractId)}) SUCCESS live @${sim.latestLedger}; Control B deposit_muxed + get_state SUCCESS (recorded @${doc.latestLedger})`;
+  });
   await check("5. Offline recovery HTML: 0 external scripts, payload parity", async () => {
     assert(fs.existsSync(RECOVERY_HTML), "recovery/parsec-recovery.html not found; run pnpm build");
     const html = fs.readFileSync(RECOVERY_HTML, "utf8");
@@ -275,12 +329,14 @@ async function main() {
       assert(body.txStatus === "SUCCESS", `txStatus ${body.txStatus}`);
       assert(body.guardianCommitmentMatches === true, "guardian commitment mismatch");
       assert(body.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
-      const noSeed = /PARSEC_(VAULT_)?GUARDIAN_SEED_HEX is not configured/.test(String(body.liveEnforcingError ?? ""));
-      if (!noSeed) {
-        assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
-        return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug reproduced`;
+      // SKIPPED (offline vault guardian, the hosted and CI default) is not a failure.
+      assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
+      if (body.liveEnforcingSimulation === "SKIPPED") {
+        assert(/PARSEC_VAULT_GUARDIAN_SEED_HEX is not configured/.test(String(body.liveEnforcingError ?? "")), "SKIPPED without the offline-guardian reason");
+        return `VERIFIED: tx SUCCESS, guardian MATCH, recording-mode bug reproduced in ${body.elapsedMs} ms (enforcing sim SKIPPED: offline vault guardian)`;
       }
-      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced in ${body.elapsedMs} ms (enforcing sim skipped: offline vault guardian, PARSEC_VAULT_GUARDIAN_SEED_HEX unset)`;
+      assert(body.liveEnforcingSimulation === "SUCCESS", `enforcing ${body.liveEnforcingSimulation}`);
+      return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug reproduced`;
     });
 
     await check("6g. POST /mcp remote MCP (initialize, tools/list, tools/call)", async () => {
@@ -330,7 +386,7 @@ async function main() {
       const stats = await (await fetch(`${base}/api/stats`)).json();
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
-      assert(expectedProofs >= 12, `deployments/testnet.json records only ${expectedProofs} proofs`);
+      assert(expectedProofs >= 13, `deployments/testnet.json records only ${expectedProofs} proofs`);
       assert(stats.contracts.deployed === 6 && stats.proofs.count === expectedProofs, `${stats.contracts.deployed} contracts, ${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded run fails API re-verification");

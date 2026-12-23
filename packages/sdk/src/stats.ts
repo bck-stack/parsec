@@ -1,5 +1,5 @@
 import { hash as sha256 } from "@stellar/stellar-sdk";
-import { bytesToHex } from "./pq.js";
+import { bytesToHex } from "./pq-payloads.js";
 
 /**
  * Canonical JSON used for every Parsec SHA-256 fingerprint (heartbeat runs, `/api/stats`,

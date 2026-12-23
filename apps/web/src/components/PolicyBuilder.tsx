@@ -5,11 +5,11 @@ import {
   type PolicyExport,
   type PqAlgorithm,
   type SplitPresetId,
-  buildPolicyExport,
   bytesToHex,
-  generatePqKeypair,
+  loadPolicyExport,
+  loadPqSigning,
   pqStorageFootprint,
-} from "@parsec/sdk";
+} from "@parsec/sdk/browser";
 import { shortHash } from "../format.js";
 import { CopyBlock } from "./AgentQuickConnect.js";
 
@@ -60,9 +60,11 @@ export function PolicyBuilder({ sponsorPublicKey, defaultVaultId }: PolicyBuilde
     if (defaultVaultId) setVaultId((prev) => prev || defaultVaultId);
   }, [defaultVaultId]);
 
-  const generate = () => {
+  const generate = async () => {
     setError(null);
     try {
+      // ML-DSA keygen and signing are fetched on first use so they stay out of the main bundle.
+      const [{ generatePqKeypair }, { buildPolicyExport }] = await Promise.all([loadPqSigning(), loadPolicyExport()]);
       const seed = new Uint8Array(32);
       crypto.getRandomValues(seed);
       const kp = generatePqKeypair(alg, seed);
@@ -168,7 +170,7 @@ export function PolicyBuilder({ sponsorPublicKey, defaultVaultId }: PolicyBuilde
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          onClick={generate}
+          onClick={() => void generate()}
           className="rounded-lg bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#090C12] hover:bg-[#F59E0B]/90"
         >
           Generate Fresh Guardian Key & Export Config

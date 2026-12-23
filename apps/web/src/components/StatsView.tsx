@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { type LiveGuardRun, STATS_HASH_FIELD, canonicalJson, sha256Hex } from "@parsec/sdk";
+import { type LiveGuardRun, STATS_HASH_FIELD, canonicalJson, sha256Hex } from "@parsec/sdk/browser";
 import { COPY, type UiMode } from "../copy.js";
 import { copyText, formatInt, formatXlm, shortHash } from "../format.js";
 import type { StatsPayload } from "../types.js";

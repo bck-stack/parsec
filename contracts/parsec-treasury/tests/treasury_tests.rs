@@ -1,6 +1,8 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
 use parsec_price_guard::ParsecPriceGuard;
-use parsec_treasury::{DataKey, ParsecTreasury, ParsecTreasuryClient, TreasuryError};
+use parsec_treasury::{
+    authorize_delegated_contexts, DataKey, ParsecTreasury, ParsecTreasuryClient, TreasuryError,
+};
 use parsec_types::{
     build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket,
     PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
@@ -1135,11 +1137,15 @@ fn test_cap71_delegated_spend_to_recipient_outside_delegate_allowlist_rejected()
 }
 
 #[test]
-fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
+fn test_cap71_check_auth_rejects_every_context_outside_the_delegated_scope() {
     let f = setup_fixture();
     let (_delegate, rcpt) = setup_delegated(&f, 2_000_000);
     let attacker = Address::generate(&f.env);
     let other_contract = Address::generate(&f.env);
+    let unregistered_token = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
     let ctx = |contract: &Address, fn_name: &str, args: Vec<Val>| {
         Context::Contract(ContractContext {
             contract: contract.clone(),
@@ -1156,7 +1162,26 @@ fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
     )
         .into_val(&f.env);
     let transfer_args: Vec<Val> =
-        (f.treasury_id.clone(), attacker.clone(), 1_000_000_000i128).into_val(&f.env);
+        (f.treasury_id.clone(), rcpt.clone(), 1_000_000i128).into_val(&f.env);
+    let approve_args: Vec<Val> = (
+        f.treasury_id.clone(),
+        attacker.clone(),
+        1_000_000_000i128,
+        500u32,
+    )
+        .into_val(&f.env);
+    let transfer_from_other: Vec<Val> =
+        (attacker.clone(), rcpt.clone(), 1_000_000i128).into_val(&f.env);
+    let transfer_four_args: Vec<Val> =
+        (f.treasury_id.clone(), rcpt.clone(), 1_000_000i128, 1u32).into_val(&f.env);
+    let transfer_from_args: Vec<Val> = (
+        rcpt.clone(),
+        f.treasury_id.clone(),
+        rcpt.clone(),
+        1_000_000i128,
+    )
+        .into_val(&f.env);
+    let burn_args: Vec<Val> = (f.treasury_id.clone(), 1_000_000i128).into_val(&f.env);
     let spend_for_other_agent: Vec<Val> = (
         rcpt.clone(),
         f.token_id.clone(),
@@ -1168,8 +1193,30 @@ fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
 
     let rejected: std::vec::Vec<Vec<Context>> = std::vec![
         Vec::new(&f.env),
-        vec![&f.env, ctx(&f.token_id, "transfer", transfer_args.clone())],
-        vec![&f.env, ctx(&f.token_id, "approve", transfer_args.clone())],
+        // Only `transfer` is allowed on a token, and only on a guardian-registered one.
+        vec![&f.env, ctx(&f.token_id, "approve", approve_args)],
+        vec![
+            &f.env,
+            ctx(&f.token_id, "transfer_from", transfer_from_args)
+        ],
+        vec![&f.env, ctx(&f.token_id, "burn", burn_args)],
+        vec![
+            &f.env,
+            ctx(&unregistered_token, "transfer", transfer_args.clone())
+        ],
+        vec![
+            &f.env,
+            ctx(&other_contract, "transfer", transfer_args.clone())
+        ],
+        // `from` must be the vault, with exactly (from, to, amount).
+        vec![&f.env, ctx(&f.token_id, "transfer", transfer_from_other)],
+        vec![&f.env, ctx(&f.token_id, "transfer", transfer_four_args)],
+        vec![&f.env, ctx(&f.token_id, "transfer", Vec::new(&f.env))],
+        // A `transfer` addressed to the vault itself is not a token transfer.
+        vec![
+            &f.env,
+            ctx(&f.treasury_id, "transfer", transfer_args.clone())
+        ],
         vec![&f.env, ctx(&f.treasury_id, "pq_withdraw", withdraw_args)],
         vec![
             &f.env,
@@ -1181,6 +1228,10 @@ fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
         ],
         vec![
             &f.env,
+            ctx(&f.treasury_id, "pq_register_token", Vec::new(&f.env))
+        ],
+        vec![
+            &f.env,
             ctx(&other_contract, "agent_spend", spend_args(&f, &rcpt, 1))
         ],
         vec![
@@ -1188,10 +1239,11 @@ fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
             ctx(&f.treasury_id, "agent_spend", spend_for_other_agent)
         ],
         vec![&f.env, ctx(&f.treasury_id, "agent_spend", Vec::new(&f.env))],
+        // One out-of-scope context rejects the whole request.
         vec![
             &f.env,
             ctx(&f.treasury_id, "agent_spend", spend_args(&f, &rcpt, 1)),
-            ctx(&f.token_id, "transfer", transfer_args),
+            ctx(&f.token_id, "approve", transfer_args),
         ],
         vec![
             &f.env,
@@ -1205,6 +1257,14 @@ fn test_cap71_check_auth_rejects_every_context_except_vault_agent_spend() {
         assert_eq!(
             check_auth_with(&f, contexts),
             Err(Ok(TreasuryError::DelegateNotAuthorized))
+        );
+    }
+    // A zero or negative direct transfer is rejected as an invalid amount.
+    for amount in [0i128, -1] {
+        let args: Vec<Val> = (f.treasury_id.clone(), rcpt.clone(), amount).into_val(&f.env);
+        assert_eq!(
+            check_auth_with(&f, vec![&f.env, ctx(&f.token_id, "transfer", args)]),
+            Err(Ok(TreasuryError::InvalidAmount))
         );
     }
 }
@@ -1406,6 +1466,365 @@ fn test_cap71_delegate_daily_cap_rejected_even_when_vault_policy_allows() {
     assert_eq!(f.token.balance(&rcpt), 0);
     assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 0);
     assert_eq!(f.treasury.get_agent_daily_spend(&f.treasury_id), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bounded direct SAC.transfer through the CAP-71 delegated path (x402 / MPP smart-account spend)
+// ---------------------------------------------------------------------------------------------
+
+/// `SAC.transfer(vault, to, amount)` authorization context on `token`.
+fn transfer_ctx(f: &Fixture, token: &Address, to: &MuxedAddress, amount: i128) -> Context {
+    Context::Contract(ContractContext {
+        contract: token.clone(),
+        fn_name: symbol_short!("transfer"),
+        args: (f.treasury_id.clone(), to.clone(), amount).into_val(&f.env),
+    })
+}
+
+/// Runs the vault's delegated CAP-71 policy inside its own contract frame with `delegates` as the
+/// signing delegates and returns the exact `TreasuryError`. Run it after the end-to-end checks of
+/// a test: unlike a failed `require_auth`, an `Err` here does not roll back earlier writes.
+fn authorize_as_vault(
+    f: &Fixture,
+    contexts: Vec<Context>,
+    delegates: &[&Address],
+) -> Result<(), TreasuryError> {
+    let mut signers: Vec<Address> = Vec::new(&f.env);
+    for d in delegates {
+        signers.push_back((*d).clone());
+    }
+    f.env.as_contract(&f.treasury_id, || {
+        authorize_delegated_contexts(&f.env, &contexts, &signers)
+    })
+}
+
+/// End to end: `delegate` signs a real `AddressWithDelegates` entry for
+/// `token.transfer(vault, to, amount)` and the transfer is invoked on the SAC.
+fn direct_transfer_as(
+    f: &Fixture,
+    token: &Address,
+    delegate: &Address,
+    to: &MuxedAddress,
+    amount: i128,
+    auth_nonce: i64,
+) -> bool {
+    let args: Vec<Val> = (f.treasury_id.clone(), to.clone(), amount).into_val(&f.env);
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        delegate,
+        token,
+        "transfer",
+        args,
+        auth_nonce,
+    )]);
+    let ok = TokenClient::new(&f.env, token)
+        .try_transfer(&f.treasury_id, to, &amount)
+        .is_ok();
+    f.env.mock_all_auths();
+    ok
+}
+
+fn assert_buckets(f: &Fixture, cold: i128, reserve: i128, hot: i128) {
+    let b = f.treasury.get_bucket_balances(&f.token_id);
+    assert_eq!(
+        (b.cold_pq, b.tax_reserve, b.agent_hot, b.total_tracked),
+        (cold, reserve, hot, cold + reserve + hot)
+    );
+    assert_eq!(f.token.balance(&f.treasury_id), cold + reserve + hot);
+}
+
+#[test]
+fn test_cap71_delegated_direct_sac_transfer_debits_only_agent_hot() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+
+    // 0.5 XLM at $0.25 = $0.125, inside the delegate's $10 per-tx and daily caps.
+    let to = MuxedAddress::from(rcpt.clone());
+    assert!(direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        5_000_000,
+        40
+    ));
+    assert_eq!(f.token.balance(&rcpt), 5_000_000);
+    // AgentHot drops by exactly the amount; ColdPq and TaxReserve are untouched.
+    assert_buckets(&f, 700_000_000, 200_000_000, 95_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 1_250_000);
+    // The vault-level policy (agent = vault) belongs to agent_spend and is not charged here.
+    assert_eq!(f.treasury.get_agent_daily_spend(&f.treasury_id), 0);
+}
+
+#[test]
+fn test_cap71_delegated_direct_sac_transfer_to_muxed_recipient() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    // A muxed `to` (MuxedAddress ScVal) is checked against the allowlist by its base address.
+    let to = MuxedAddress::new(rcpt.clone(), 4242);
+    assert!(direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        2_000_000,
+        41
+    ));
+    assert_eq!(f.token.balance(&rcpt), 2_000_000);
+    assert_buckets(&f, 700_000_000, 200_000_000, 98_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 500_000);
+}
+
+#[test]
+fn test_cap71_delegated_direct_sac_transfer_beyond_agent_hot_cannot_reach_cold_or_reserve() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    // Give the delegate an effectively unlimited USD policy: only AgentHot bounds it now.
+    let mut p = agent_policy(&f.env, &delegate, &rcpt, 2_000_000);
+    p.per_tx_usd_cap_e7 = i128::MAX / 4;
+    p.daily_usd_cap_e7 = i128::MAX / 4;
+    let s2 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, 2);
+    f.treasury.pq_set_agent_policy(&p, &2, &s2);
+    let to = MuxedAddress::from(rcpt.clone());
+
+    // 11 XLM > 10 XLM AgentHot, and the whole 100 XLM vault: both fail, nothing moves.
+    for (amount, nonce) in [(110_000_000i128, 42i64), (1_000_000_000, 43)] {
+        assert!(!direct_transfer_as(
+            &f,
+            &f.token_id,
+            &delegate,
+            &to,
+            amount,
+            nonce
+        ));
+    }
+    assert_eq!(f.token.balance(&rcpt), 0);
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 0);
+
+    // Exactly the whole AgentHot bucket still works, and then AgentHot is empty.
+    assert!(direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        100_000_000,
+        44
+    ));
+    assert_buckets(&f, 700_000_000, 200_000_000, 0);
+    assert!(!direct_transfer_as(&f, &f.token_id, &delegate, &to, 1, 45));
+    assert_buckets(&f, 700_000_000, 200_000_000, 0);
+
+    // Exact error: InsufficientBucketBalance (#15).
+    assert_eq!(
+        authorize_as_vault(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 1_000_000)],
+            &[&delegate]
+        ),
+        Err(TreasuryError::InsufficientBucketBalance)
+    );
+}
+
+#[test]
+fn test_cap71_delegated_direct_sac_transfer_over_per_tx_cap_rejected() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let to = MuxedAddress::from(rcpt.clone());
+    // 50 XLM at $0.25 = $12.50 > the delegate's $10 per-tx cap.
+    assert!(!direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        500_000_000,
+        46
+    ));
+    assert_eq!(f.token.balance(&rcpt), 0);
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+    assert_eq!(
+        authorize_as_vault(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 500_000_000)],
+            &[&delegate]
+        ),
+        Err(TreasuryError::PerTxCapExceeded)
+    );
+}
+
+#[test]
+fn test_cap71_delegated_direct_sac_transfer_to_unlisted_recipient_rejected() {
+    let f = setup_fixture();
+    let (delegate, _rcpt) = setup_delegated(&f, 2_000_000);
+    let attacker = MuxedAddress::from(Address::generate(&f.env));
+    assert!(!direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &attacker,
+        1_000_000,
+        47
+    ));
+    assert_eq!(f.token.balance(&attacker.address()), 0);
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+    assert_eq!(
+        authorize_as_vault(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &attacker, 1_000_000)],
+            &[&delegate]
+        ),
+        Err(TreasuryError::RecipientNotAllowlisted)
+    );
+}
+
+#[test]
+fn test_cap71_delegated_transfer_on_unregistered_token_rejected() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    // A second SAC the vault holds but the guardian never registered.
+    let other = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    StellarAssetClient::new(&f.env, &other).mint(&f.treasury_id, &50_000_000);
+    let to = MuxedAddress::from(rcpt.clone());
+    assert!(!direct_transfer_as(
+        &f, &other, &delegate, &to, 1_000_000, 48
+    ));
+    assert_eq!(TokenClient::new(&f.env, &other).balance(&rcpt), 0);
+    assert_eq!(
+        TokenClient::new(&f.env, &other).balance(&f.treasury_id),
+        50_000_000
+    );
+    assert_eq!(
+        authorize_as_vault(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &other, &to, 1_000_000)],
+            &[&delegate]
+        ),
+        Err(TreasuryError::DelegateNotAuthorized)
+    );
+    // Approve on the registered token is out of scope too.
+    let approve = Context::Contract(ContractContext {
+        contract: f.token_id.clone(),
+        fn_name: symbol_short!("approve"),
+        args: (f.treasury_id.clone(), rcpt.clone(), 1_000_000i128, 500u32).into_val(&f.env),
+    });
+    assert_eq!(
+        authorize_as_vault(&f, vec![&f.env, approve], &[&delegate]),
+        Err(TreasuryError::DelegateNotAuthorized)
+    );
+}
+
+#[test]
+fn test_cap71_delegated_direct_sac_transfer_blocked_by_lockdown_and_velocity() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    // 60 s cooldown for the delegate.
+    let mut p = agent_policy(&f.env, &delegate, &rcpt, 2_000_000);
+    p.min_interval_secs = 60;
+    let s2 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, 2);
+    f.treasury.pq_set_agent_policy(&p, &2, &s2);
+    let to = MuxedAddress::from(rcpt.clone());
+
+    assert!(direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        1_000_000,
+        49
+    ));
+    // Second transfer in the same second: VelocityLimitExceeded (#11).
+    assert!(!direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        1_000_000,
+        50
+    ));
+    assert_buckets(&f, 700_000_000, 200_000_000, 99_000_000);
+    assert_eq!(
+        authorize_as_vault(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 1_000_000)],
+            &[&delegate]
+        ),
+        Err(TreasuryError::VelocityLimitExceeded)
+    );
+
+    // Lockdown blocks a direct transfer even after the cooldown (#6).
+    f.env.ledger().set_timestamp(1_000_100);
+    MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &25_000_000_000_000, &1_000_090);
+    let lock_hash = hash_bytes(&f.env, &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"));
+    let lock_msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"lockdown"),
+        3,
+        &lock_hash,
+    );
+    f.treasury
+        .pq_activate_lockdown(&3, &sign_65(&f.env, f.guardian_seed, &lock_msg));
+    assert!(!direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        1_000_000,
+        51
+    ));
+    assert_buckets(&f, 700_000_000, 200_000_000, 99_000_000);
+    assert_eq!(
+        authorize_as_vault(
+            &f,
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 1_000_000)],
+            &[&delegate]
+        ),
+        Err(TreasuryError::VaultLockedDown)
+    );
+}
+
+#[test]
+fn test_cap71_delegated_agent_spend_and_direct_transfer_debit_agent_hot_once_each() {
+    let f = setup_fixture();
+    let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
+    let to = MuxedAddress::from(rcpt.clone());
+    // Delegated agent_spend (debited inside agent_spend only) ...
+    f.env.set_auths(&[delegated_entry(
+        &f.env,
+        &f.treasury_id,
+        &delegate,
+        &f.treasury_id,
+        "agent_spend",
+        spend_args(&f, &rcpt, 4_000_000),
+        52,
+    )]);
+    f.treasury.agent_spend(
+        &f.treasury_id,
+        &f.token_id,
+        to.clone(),
+        &4_000_000,
+        &symbol_short!("XLM"),
+    );
+    f.env.mock_all_auths();
+    assert_buckets(&f, 700_000_000, 200_000_000, 96_000_000);
+    // ... then a direct transfer (debited inside __check_auth only).
+    assert!(direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        6_000_000,
+        53
+    ));
+    assert_buckets(&f, 700_000_000, 200_000_000, 90_000_000);
+    assert_eq!(f.token.balance(&rcpt), 10_000_000);
+    // The delegate's own daily budget sees both: $0.10 + $0.15.
+    assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 2_500_000);
 }
 
 #[test]

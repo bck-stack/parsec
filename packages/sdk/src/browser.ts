@@ -1,0 +1,28 @@
+/**
+ * Browser entry (`@parsec/sdk/browser`): every SDK module except ML-DSA key generation and signing
+ * (`pq.ts`) and `buildPolicyExport` (`policy-export.ts`, which signs). Those two are reachable
+ * only through the async loaders below, so web bundles fetch `@noble/post-quantum/ml-dsa.js` in a
+ * separate chunk the first time a page signs, never in the main chunk.
+ */
+export * from "./pq-payloads.js";
+export * from "./muxed.js";
+export * from "./voucher.js";
+export * from "./stellar.js";
+export * from "./policy.js";
+export * from "./waterfall.js";
+export * from "./qr.js";
+export * from "./discovery.js";
+export * from "./stats.js";
+export * from "./fleet.js";
+export type { PqKeypair, PqSignResult } from "./pq-payloads.js";
+export type { PolicyExport } from "./policy-export.js";
+
+/** Loads `generatePqKeypair`, `signPqAction` and `verifyPqAction` (ML-DSA-44/65/87) on demand. */
+export function loadPqSigning(): Promise<typeof import("./pq.js")> {
+  return import("./pq.js");
+}
+
+/** Loads `buildPolicyExport` (signs `pq_set_agent_policy` with ML-DSA) on demand. */
+export function loadPolicyExport(): Promise<typeof import("./policy-export.js")> {
+  return import("./policy-export.js");
+}

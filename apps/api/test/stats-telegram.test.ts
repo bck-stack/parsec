@@ -172,7 +172,7 @@ describe("GET /api/stats", () => {
     expect(s.latestLedger).toBe(6390000);
     expect(s.contracts.deployed).toBe(6);
     expect(s.proofs.count).toBe(PROOF_COUNT);
-    expect(PROOF_COUNT).toBe(12);
+    expect(PROOF_COUNT).toBe(13);
     expect(s.heartbeat.recordedRuns).toBe(RECORDED_RUNS.length);
     expect(s.heartbeat.recordedRuns).toBeGreaterThanOrEqual(15);
     expect(s.heartbeat.recordedValidFingerprints).toBe(RECORDED_RUNS.length);

@@ -58,6 +58,8 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
   const xlm = Address.fromString(c.xlmSacId).toScVal();
   const usdc = c.usdcSacId ? Address.fromString(c.usdcSacId).toScVal() : null;
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
+  // Separate CAP-71 delegated agent key (Proofs #12 and #13), when the deployment has one.
+  const cap71Agent = deploy.agentPublicKey ? Address.fromString(deploy.agentPublicKey).toScVal() : null;
   const sampleId = nativeToScVal(4021n, { type: "u64" });
   const add = (name: string, contractId: string, key: xdr.ScVal) =>
     out.push({ name, kind: "data", key: persistentKey(contractId, key), required: false });
@@ -76,6 +78,11 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
       add(`${v} DelegateSigner`, vaultId, dataKey("DelegateSigner", agent));
       add(`${v} AgentLastTx`, vaultId, dataKey("AgentLastTx", agent));
     }
+    if (cap71Agent) {
+      add(`${v} CAP-71 agent AgentPolicy`, vaultId, dataKey("AgentPolicyKey", cap71Agent));
+      add(`${v} CAP-71 agent DelegateSigner`, vaultId, dataKey("DelegateSigner", cap71Agent));
+      add(`${v} CAP-71 agent AgentLastTx`, vaultId, dataKey("AgentLastTx", cap71Agent));
+    }
     // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
     const self = Address.fromString(vaultId).toScVal();
     add(`${v} delegated-spend AgentPolicy`, vaultId, dataKey("AgentPolicyKey", self));
@@ -84,7 +91,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
   if (c.channelId) {
     const channelId = BigInt(deploy.activeChannelId || "1");
     add(`channel #${channelId} state`, c.channelId, dataKey("Channel", nativeToScVal(channelId, { type: "u64" })));
-    // Admin-registered token symbols: open_channel and top_up need them to price the deposit.
+    // Guardian-registered (pq_register_token) token symbols: open_channel and top_up need them to price the deposit.
     add("channel TokenSymbol XLM", c.channelId, dataKey("TokenSymbol", xlm));
     if (usdc) add("channel TokenSymbol USDC", c.channelId, dataKey("TokenSymbol", usdc));
   }

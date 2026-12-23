@@ -51,11 +51,13 @@ pub struct ChannelState {
 pub enum DataKey {
     NextChannelId,
     Channel(u64),
-    /// Admin allowed to register token symbols (instance storage).
-    Admin,
+    /// ML-DSA guardian commitment allowed to register token symbols (instance storage).
+    Guardian,
+    /// Monotonic nonce of guardian-signed registry actions (instance storage).
+    RegistryNonce,
     /// The only price guard `open_channel` and `top_up` consult (instance storage).
     PriceGuard,
-    /// Admin-registered oracle symbol for a token contract (persistent storage).
+    /// Guardian-registered oracle symbol for a token contract (persistent storage).
     TokenSymbol(Address),
 }
 
@@ -63,8 +65,9 @@ pub enum DataKey {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChannelConfig {
-    pub admin: Address,
+    pub guardian: PqKeyCommitment,
     pub price_guard: Address,
+    pub registry_nonce: u64,
 }
 
 #[contractevent]
@@ -104,6 +107,15 @@ pub struct ChannelReclaimedEvent {
     pub reclaimed: i128,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenRegisteredEvent {
+    #[topic]
+    pub token: Address,
+    pub asset_symbol: Symbol,
+    pub nonce: u64,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -124,7 +136,7 @@ pub enum ChannelError {
     PqAuthFailed = 14,
     UnauthorizedFunder = 15,
     ArithmeticOverflow = 16,
-    /// The token has no admin-registered oracle symbol, so its deposit cannot be priced.
+    /// The token has no guardian-registered oracle symbol, so its deposit cannot be priced.
     TokenNotRegistered = 17,
     /// The caller-supplied `asset_symbol` differs from the symbol registered for the token.
     InvalidAssetSymbol = 18,
@@ -174,7 +186,7 @@ fn configured_price_guard(env: &Env) -> Address {
     env.storage().instance().get(&DataKey::PriceGuard).unwrap()
 }
 
-/// Checks that `asset_symbol` is the symbol the admin registered for `token`.
+/// Checks that `asset_symbol` is the symbol the guardian registered for `token`.
 fn check_registered_symbol(
     env: &Env,
     token: &Address,
@@ -195,7 +207,7 @@ fn check_registered_symbol(
 
 /// Enforces the USD cap on the total locked deposit at the moment the funder locks funds.
 ///
-/// The token must have an admin-registered symbol equal to `asset_symbol`, and the price comes
+/// The token must have a guardian-registered symbol equal to `asset_symbol`, and the price comes
 /// from the deploy-time price guard only, so a funder can neither supply a fake oracle nor price
 /// one asset as another. The cap is checked only at `open_channel` and `top_up`. Settlement
 /// never calls the oracle, so a stale feed or a price swing after delivery cannot block a
@@ -315,44 +327,89 @@ fn settle_internal(
 
 #[contractimpl]
 impl ParsecChannel {
-    /// Stores the admin (token registry) and the only price guard used for the deposit USD cap.
-    pub fn __constructor(env: Env, admin: Address, price_guard: Address) {
-        env.storage().instance().set(&DataKey::Admin, &admin);
+    /// Stores the ML-DSA guardian of the token registry and the only price guard used for the
+    /// deposit USD cap. The guardian can be the vault custody guardian commitment, so binding a
+    /// token to an oracle feed has the same post-quantum protection as `pq_register_token` on
+    /// `parsec-treasury`.
+    pub fn __constructor(env: Env, guardian: PqKeyCommitment, price_guard: Address) {
+        env.storage().instance().set(&DataKey::Guardian, &guardian);
+        env.storage().instance().set(&DataKey::RegistryNonce, &0u64);
         env.storage()
             .instance()
             .set(&DataKey::PriceGuard, &price_guard);
         bump_instance_ttl(&env);
     }
 
-    /// Admin binds a token contract to its oracle symbol (for example the XLM SAC to `XLM`).
+    /// Guardian-signed (ML-DSA, action `reg_token`) binding of a token contract to its oracle
+    /// symbol, for example the XLM SAC to `XLM`. The payload hash is
+    /// `sha256(token.to_xdr() || asset_symbol.to_xdr())`, the same as `parsec-treasury`
+    /// `pq_register_token`, and the message is bound to this contract and `RegistryNonce`.
     /// `open_channel` and `top_up` reject any token without a binding and any mismatched symbol.
-    pub fn register_token(
+    /// Re-registering a token overwrites its symbol.
+    pub fn pq_register_token(
         env: Env,
         token: Address,
         asset_symbol: Symbol,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
     ) -> Result<(), ChannelError> {
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        admin.require_auth();
-        let key = DataKey::TokenSymbol(token);
+        use soroban_sdk::xdr::ToXdr;
+        let current: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::RegistryNonce)
+            .unwrap_or(0);
+        if nonce != current {
+            return Err(ChannelError::InvalidNonce);
+        }
+        let mut raw = token.clone().to_xdr(&env);
+        raw.append(&asset_symbol.clone().to_xdr(&env));
+        let payload_hash = hash_bytes(&env, &raw);
+        let msg = build_pq_action_message(
+            &env,
+            &env.current_contract_address(),
+            &Bytes::from_slice(&env, b"reg_token"),
+            nonce,
+            &payload_hash,
+        );
+        let guardian: PqKeyCommitment = env.storage().instance().get(&DataKey::Guardian).unwrap();
+        verify_pq_commitment_and_sig(&env, &guardian, &msg, &pq_sig)
+            .map_err(|_| ChannelError::PqAuthFailed)?;
+
+        let next = current
+            .checked_add(1)
+            .ok_or(ChannelError::ArithmeticOverflow)?;
+        env.storage().instance().set(&DataKey::RegistryNonce, &next);
+        let key = DataKey::TokenSymbol(token.clone());
         env.storage().persistent().set(&key, &asset_symbol);
         bump_persistent_ttl(&env, &key);
         bump_instance_ttl(&env);
+        TokenRegisteredEvent {
+            token,
+            asset_symbol,
+            nonce,
+        }
+        .publish(&env);
         Ok(())
     }
 
     pub fn get_config(env: Env) -> ChannelConfig {
         ChannelConfig {
-            admin: env.storage().instance().get(&DataKey::Admin).unwrap(),
+            guardian: env.storage().instance().get(&DataKey::Guardian).unwrap(),
             price_guard: configured_price_guard(&env),
+            registry_nonce: env
+                .storage()
+                .instance()
+                .get(&DataKey::RegistryNonce)
+                .unwrap_or(0),
         }
     }
-
     pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
         env.storage().persistent().get(&DataKey::TokenSymbol(token))
     }
 
     /// Opens a channel. The deposit is priced with the deploy-time price guard and the
-    /// admin-registered symbol for `token`; `asset_symbol` must match that registration.
+    /// guardian-registered symbol for `token`; `asset_symbol` must match that registration.
     #[allow(clippy::too_many_arguments)]
     pub fn open_channel(
         env: Env,

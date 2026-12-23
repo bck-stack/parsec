@@ -5,15 +5,20 @@ import { formatInt, formatXlm } from "../format.js";
 interface Segment {
   key: keyof Omit<BucketSnapshot, "total_tracked">;
   label: string;
+  /** One-word label for the compact layout. */
+  short: string;
+  /** Full bucket name, shown as a tooltip. */
+  title: string;
   rule: string;
   color: string;
   text: string;
 }
 
 const SEGMENTS: Segment[] = [
-  { key: "cold_pq", label: "Cold PQ", rule: "70%", color: "bg-[#F59E0B]", text: "text-[#F59E0B]" },
-  { key: "tax_reserve", label: "Tax Res.", rule: "20%", color: "bg-slate-400", text: "text-slate-300" },
-  { key: "agent_hot", label: "Agent Hot", rule: "10%", color: "bg-[#10B981]", text: "text-[#10B981]" },
+  { key: "cold_pq", label: "Cold PQ", short: "Cold", title: "Cold PQ vault (70%)", rule: "70%", color: "bg-[#F59E0B]", text: "text-[#F59E0B]" },
+  // Wire field `tax_reserve`: the time-locked reserve bucket (`Bucket::TaxReserve` on-chain).
+  { key: "tax_reserve", label: "Reserve", short: "Reserve", title: "Time-Locked Reserve (20%)", rule: "20%", color: "bg-slate-400", text: "text-slate-300" },
+  { key: "agent_hot", label: "Agent Hot", short: "Agent", title: "Agent Hot wallet (10%)", rule: "10%", color: "bg-[#10B981]", text: "text-[#10B981]" },
 ];
 
 interface WaterfallBarProps {
@@ -64,7 +69,7 @@ export function WaterfallBar({ buckets, locked = false, compact = false }: Water
           locked ? "opacity-60 grayscale" : ""
         }`}
         role="img"
-        aria-label={`Cold ${formatXlm(buckets.cold_pq)} XLM, Tax ${formatXlm(
+        aria-label={`Cold ${formatXlm(buckets.cold_pq)} XLM, Time-Locked Reserve ${formatXlm(
           buckets.tax_reserve
         )} XLM, Hot ${formatXlm(buckets.agent_hot)} XLM`}
       >
@@ -84,9 +89,9 @@ export function WaterfallBar({ buckets, locked = false, compact = false }: Water
           const d = delta[s.key];
           return (
             <div key={s.key} className="min-w-0">
-              <div className="flex items-center gap-1 whitespace-nowrap text-slate-400">
+              <div className="flex items-center gap-1 whitespace-nowrap text-slate-400" title={s.title}>
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${s.color}`} />
-                <span>{compact ? s.label.split(" ")[0] : s.label}</span>
+                <span>{compact ? s.short : s.label}</span>
                 <span className="text-slate-400">{s.rule}</span>
               </div>
               <div className={`mono-tabular whitespace-nowrap font-medium ${s.text}`}>

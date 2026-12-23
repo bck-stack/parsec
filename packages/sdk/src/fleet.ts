@@ -1,4 +1,4 @@
-import type { PqAlgorithm } from "./pq.js";
+import type { PqAlgorithm } from "./pq-payloads.js";
 import { PQ_ALGORITHMS, PQ_KEY_COMMITMENT_BYTES, pqStorageFootprint } from "./policy.js";
 
 /** Input bounds of the Fleet Exposure & Rent Savings Calculator. */

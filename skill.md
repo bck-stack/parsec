@@ -4,7 +4,7 @@ This playbook shows an autonomous agent or treasury client how to use Parsec on 
 
 Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account. The payment channel is a Stellar-native HTTP 402 voucher channel inspired by MPP; it is not wire-compatible with `@stellar/mpp`.
 
-Development timeline: Parsec was built locally from December 14 to 22 before the initial commit, so the git history starts from an already working codebase.
+Development timeline: Built locally before the initial commit; later commits are independent audit and hardening rounds.
 
 Examples below use the origin `http://127.0.0.1:8787` (a local `pnpm build` API). A copy served by a running API at `GET /skill.md` already points every example at that API's own origin. The live deployment runs at `https://parsec-treasury.onrender.com`, and the read-only Telegram bot is [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) (`/fleet`, `/check <amount>`, `/stats`, `/proofs` as HTML cards with inline buttons). Its Mini App opens Mission Control at `/?tg=1` with deep links `?tab=vault|redteam|qday|mpp|proofs` and `?view=stats`; `GET /api/telegram/status` returns the `menuButtonUrl`.
 
@@ -113,6 +113,7 @@ curl -s -X POST http://127.0.0.1:8787/api/demo/agent-spend -H 'content-type: app
 - Blocked: HTTP 200 with `{ executed: false, allowed: false, errorCode, errorName, diagnostic, txHash: null }` and a signed webhook alert (`source: "agent-spend"`).
 - `amountXlm` must be in `[0.001, 50]` (HTTP 400 otherwise). Submitting needs the registered agent key on the API (`PARSEC_FEE_PAYER_SECRET`); without it an allowed spend returns HTTP 503, while a blocked spend still reports its on-chain error.
 - Each executed spend counts against the `$5.00` daily cap, after which the guard blocks with `#14 DailyCapExceeded`.
+- Shared-demo refill: when Vault Alpha's live `AgentHot` is below 1 XLM (or the guard reports `#15 InsufficientBucketBalance`), the API first submits a sponsor `deposit_muxed` of 10 XLM (+1 XLM `AgentHot`, +7 `ColdPq`, +2 reserve) and returns it as `topUp`. Every other block (caps, allowlist, cooldown `#11`, lockdown `#100`) is returned unchanged and nothing is submitted.
 
 ## 4. Pay an HTTP 402 MPP stream (`@parsec/cli`)
 
@@ -130,13 +131,13 @@ Without `--settle` the stream runs and nothing is submitted on-chain.
 ## 5. Verify a CAP-84 `W...` deposit address before funding it
 
 ```bash
-parsec muxed CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW 4021
-parsec decode WB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVYAAAAAAAAAAPWWLMK
+parsec muxed CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I 4021
+parsec decode WBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMQAAAAAAAAAAPWVRFC
 ```
 
 Check that the decoded base contract is one of the three vaults (Vault Alpha, Vault Beta, Vault Gamma) listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
 
-A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `ColdPq`, 20% `TaxReserve`, 10% `AgentHot`, with the rounding remainder in `AgentHot`. For `10 XLM` that is `7.0000000`, `2.0000000` and `1.0000000` XLM.
+A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `ColdPq`, 20% Time-Locked Reserve (`Bucket::TaxReserve`, wire field `tax_reserve`), 10% `AgentHot`, with the rounding remainder in `AgentHot`. For `10 XLM` that is `7.0000000`, `2.0000000` and `1.0000000` XLM.
 
 ## 6. Re-verify the Protocol 30 custom-account proof
 
@@ -144,8 +145,13 @@ A deposit to a vault `W...` address is split by `parsec_types::SplitRule`: 70% `
 curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
 ```
 
-The endpoint confirms transaction `39b3030af12cbb42b21166d0dc92b606d0db8d79d697e7501ead43530599bffe` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`, legacy `guardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (expected to fail with `host.0.storage.try_borrow_mut`). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: it runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally, and `liveRpcVerified: true` then means all three checks passed. On the hosted API and in fresh clones the endpoint reports `txStatus: "SUCCESS"`, `guardianCommitmentMatches: true` and `recordingModeBugConfirmed: true`, and `liveEnforcingError` says the enforcing step was skipped. Nothing is submitted and 0 XLM is spent.
+The endpoint confirms transaction `1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (expected to fail with `host.0.storage.try_borrow_mut`). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) the recording-mode bug reproduced live. Nothing is submitted and 0 XLM is spent.
 
+The control experiments behind this finding are in `deployments/p30-bug-controls.json` (`node scripts/prove-p30-bug-controls.mjs`): the same call recorded against a normal `Wasm` treasury succeeds, and the `ExternalRef` vault itself records `deposit_muxed` and `get_state` fine, so the bug needs an `ExternalRef` contract authorizing itself as a CustomAccount.
+
+## 6b. Pay from the vault as a CAP-71 smart account (x402 / MPP shape)
+
+A client holding a registered delegate key can authorize `XLM_SAC.transfer(vault, to, amount)` directly with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `f752fca7f664f40b197d86520f716708cad0f22f381c6955153218e48552f89b` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
 ## 7. Export the audit trail
 
 ```bash

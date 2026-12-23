@@ -9,7 +9,7 @@ import {
   parseU64,
   previewWaterfall,
   qrToSvgPath,
-} from "@parsec/sdk";
+} from "@parsec/sdk/browser";
 import { copyText, formatInt, shortHash } from "../format.js";
 import type { UiMode } from "../copy.js";
 import type { ParsecState } from "../types.js";
@@ -22,7 +22,7 @@ const PRESETS: Array<[string, string]> = [
 
 const BUCKET_STYLE: Record<string, { label: string; color: string }> = {
   ColdPq: { label: "Cold (ColdPq)", color: "#38BDF8" },
-  TaxReserve: { label: "Ops (TaxReserve)", color: "#A78BFA" },
+  TaxReserve: { label: "Time-Locked Reserve", color: "#A78BFA" },
   AgentHot: { label: "AgentHot", color: "#F59E0B" },
 };
 
@@ -245,7 +245,7 @@ export function MuxedAddressStudio({ state, mode = "technical" }: MuxedAddressSt
                 </tbody>
               </table>
               <p className="text-[10px] text-slate-400">
-                Mirrors <code className="mono-tabular">SplitRule::partition</code>: ColdPq and TaxReserve are floored and
+                Mirrors <code className="mono-tabular">SplitRule::partition</code>: ColdPq and the time-locked reserve are floored and
                 AgentHot takes the remainder. USD at the live Reflector XLM/USD{" "}
                 {xlmPrice === null ? "price (unavailable)" : `$${xlmPrice.toFixed(4)}`}. Preview only; the live deposit
                 is in Tab 4.

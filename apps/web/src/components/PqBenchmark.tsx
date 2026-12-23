@@ -1,12 +1,5 @@
 import { useState } from "react";
-import {
-  PQ_ALGORITHMS,
-  type PqAlgorithm,
-  generatePqKeypair,
-  pqStorageFootprint,
-  signPqAction,
-  verifyPqAction,
-} from "@parsec/sdk";
+import { PQ_ALGORITHMS, type PqAlgorithm, loadPqSigning, pqStorageFootprint } from "@parsec/sdk/browser";
 import { formatInt } from "../format.js";
 
 const LABELS: Record<PqAlgorithm, string> = {
@@ -39,6 +32,8 @@ export function PqBenchmark() {
     setError(null);
     setResults({});
     try {
+      // ML-DSA is fetched on first use so it stays out of the main bundle.
+      const { generatePqKeypair, signPqAction, verifyPqAction } = await loadPqSigning();
       const message = randomBytes(128);
       for (const alg of PQ_ALGORITHMS) {
         await nextFrame();

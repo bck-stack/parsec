@@ -64,6 +64,8 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   const xlm = Address.fromString(c.xlmSacId).toScVal();
   const usdc = c.usdcSacId ? Address.fromString(c.usdcSacId).toScVal() : null;
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
+  // Separate CAP-71 delegated agent key (Proofs #12 and #13), when the deployment has one.
+  const cap71Agent = deploy.agentPublicKey ? Address.fromString(deploy.agentPublicKey).toScVal() : null;
   const sampleId = 4021n;
   const out = [];
   const add = (name, contractId, keyScVal) =>
@@ -84,6 +86,11 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
       add(`${v} DelegateSigner`, vaultId, dataKey(StellarSdk, "DelegateSigner", agent));
       add(`${v} AgentLastTx`, vaultId, dataKey(StellarSdk, "AgentLastTx", agent));
     }
+    if (cap71Agent) {
+      add(`${v} CAP-71 agent AgentPolicy`, vaultId, dataKey(StellarSdk, "AgentPolicyKey", cap71Agent));
+      add(`${v} CAP-71 agent DelegateSigner`, vaultId, dataKey(StellarSdk, "DelegateSigner", cap71Agent));
+      add(`${v} CAP-71 agent AgentLastTx`, vaultId, dataKey(StellarSdk, "AgentLastTx", cap71Agent));
+    }
     // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
     const self = Address.fromString(vaultId).toScVal();
     add(`${v} delegated-spend AgentPolicy`, vaultId, dataKey(StellarSdk, "AgentPolicyKey", self));
@@ -91,7 +98,7 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   });
   const channelId = BigInt(deploy.activeChannelId || "1");
   add(`channel #${channelId} state`, c.channelId, dataKey(StellarSdk, "Channel", nativeToScVal(channelId, { type: "u64" })));
-  // Admin-registered token symbols: open_channel and top_up need them to price the deposit.
+  // Guardian-registered (pq_register_token) token symbols: open_channel and top_up need them to price the deposit.
   add("channel TokenSymbol XLM", c.channelId, dataKey(StellarSdk, "TokenSymbol", xlm));
   if (usdc) add("channel TokenSymbol USDC", c.channelId, dataKey(StellarSdk, "TokenSymbol", usdc));
   c.treasuryVaults.forEach((_, i) =>

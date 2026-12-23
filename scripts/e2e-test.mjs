@@ -245,12 +245,15 @@ async function main() {
       assert(res.json.txStatus === "SUCCESS", `txStatus ${res.json.txStatus}`);
       assert(res.json.guardianCommitmentMatches === true, "guardian commitment mismatch");
       assert(res.json.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
-      const noSeed = /PARSEC_(VAULT_)?GUARDIAN_SEED_HEX is not configured/.test(String(res.json.liveEnforcingError ?? ""));
-      if (!noSeed) {
-        assert(res.json.liveRpcVerified === true, `liveRpcVerified false (tx ${res.json.txStatus}, enforcing ${res.json.liveEnforcingSimulation})`);
-        return `VERIFIED, ${res.json.liveEnforcingCpuInstructions} CPU, ${res.json.elapsedMs} ms`;
+      // Without the offline vault guardian seed the fresh enforcing simulation is SKIPPED (not a
+      // failure); the proof is still verified from the recorded tx, the guardian and the P30 bug.
+      assert(res.json.liveRpcVerified === true, `liveRpcVerified false (tx ${res.json.txStatus}, enforcing ${res.json.liveEnforcingSimulation})`);
+      if (res.json.liveEnforcingSimulation === "SKIPPED") {
+        assert(/PARSEC_VAULT_GUARDIAN_SEED_HEX is not configured/.test(String(res.json.liveEnforcingError ?? "")), "SKIPPED without the offline-guardian reason");
+        return `VERIFIED: tx SUCCESS, guardian MATCH, recording-mode bug reproduced (enforcing sim SKIPPED: offline vault guardian), ${res.json.elapsedMs} ms`;
       }
-      return `tx SUCCESS, guardian MATCH, recording-mode bug reproduced (enforcing sim skipped: offline vault guardian, PARSEC_VAULT_GUARDIAN_SEED_HEX unset), ${res.json.elapsedMs} ms`;
+      assert(res.json.liveEnforcingSimulation === "SUCCESS", `enforcing ${res.json.liveEnforcingSimulation}`);
+      return `VERIFIED, ${res.json.liveEnforcingCpuInstructions} CPU, ${res.json.elapsedMs} ms`;
     });
 
     await check("deployments/live-runs.json: >= 15 valid SHA-256 runs", async () => {
@@ -271,7 +274,7 @@ async function main() {
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}, protocol ${stats.protocolVersion}`);
       assert(stats.contracts.deployed === 6, `${stats.contracts.deployed} contracts`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
-      assert(expectedProofs >= 11 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
+      assert(expectedProofs >= 13 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded fingerprint failed API re-verification");
       assert(stats.prices.XLM?.priceUsd > 0 && stats.prices.USDC?.depegHealthy === true, "live Reflector prices missing");

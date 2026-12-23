@@ -130,7 +130,28 @@ export interface ExecuteAgentSpendResult extends SimulateSpendResult {
   executed: boolean;
   txHash: string | null;
   explorerUrl: string | null;
+  /**
+   * Shared-demo refill submitted before this spend because Vault Alpha's live `AgentHot` was
+   * below `AGENT_HOT_REFILL_THRESHOLD_STROOPS` (or the guard reported #15): a sponsor
+   * `deposit_muxed` of `AGENT_HOT_REFILL_DEPOSIT_STROOPS` through the 70/20/10 waterfall.
+   */
+  topUp?: AgentHotTopUp | null;
 }
+
+export interface AgentHotTopUp {
+  txHash: string;
+  explorerUrl: string;
+  depositStroops: string;
+  agentHotBeforeStroops: string;
+  agentHotAfterStroops: string | null;
+}
+
+/** Refill Vault Alpha when its live `AgentHot` bucket holds less than 1 XLM. */
+export const AGENT_HOT_REFILL_THRESHOLD_STROOPS = 10_000_000n;
+/** 10 XLM `deposit_muxed`: +1 XLM AgentHot, +7 XLM ColdPq, +2 XLM time-locked reserve. */
+export const AGENT_HOT_REFILL_DEPOSIT_STROOPS = 100_000_000n;
+/** `TreasuryError::InsufficientBucketBalance`. */
+const INSUFFICIENT_BUCKET_BALANCE = "ContractError #15";
 
 /** Thrown when the API does not hold the registered agent key, so it cannot sign agent_spend. */
 export class AgentKeyNotConfiguredError extends Error {
@@ -177,14 +198,22 @@ export interface P30AuthVerification {
   guardianCommitmentMatches: boolean;
   /** CPU instructions metered by the recorded on-chain enforcing proof. */
   enforcingCpuInstructions: number;
-  /** CPU instructions metered by this run's live enforcing-mode simulation (0 on failure). */
+  /** CPU instructions metered by this run's live enforcing-mode simulation (0 when not run). */
   liveEnforcingCpuInstructions: number;
-  liveEnforcingSimulation: "SUCCESS" | "FAILED";
+  /**
+   * `SKIPPED` when `PARSEC_VAULT_GUARDIAN_SEED_HEX` is not configured (the normal hosted and CI
+   * state: the vault custody guardian stays offline by design, so no fresh signature exists).
+   */
+  liveEnforcingSimulation: "SUCCESS" | "FAILED" | "SKIPPED";
   liveEnforcingError: string | null;
   /** True when recording-mode simulation still fails with `host.0.storage.try_borrow_mut`. */
   recordingModeBugConfirmed: boolean;
   recordingModeError: string | null;
-  /** True only when the tx is SUCCESS, the guardian matches, and enforcing simulation passes. */
+  /**
+   * True when the recorded tx is SUCCESS and the on-chain guardian commitment matches, plus: the
+   * fresh enforcing-mode simulation passes (guardian seed configured), or the recording-mode bug
+   * reproduces live (guardian offline, simulation `SKIPPED`).
+   */
   liveRpcVerified: boolean;
   submitted: false;
   xlmSpent: "0";
@@ -992,9 +1021,22 @@ export class LiveStellarRelay implements ParsecRelay {
     if (!vaultId) throw new Error("No treasury vault deployed");
 
     // A blocked spend is never signed or submitted, so it needs no key.
-    const sim = await this.simulateSpend(params);
+    let sim = await this.simulateSpend(params);
+    // Shared-demo resilience: consecutive visitors drain the 10% AgentHot bucket. When the guard
+    // allows the spend but AgentHot is below 1 XLM, or blocks it only for an empty AgentHot (#15),
+    // the sponsor refills Vault Alpha with a normal 70/20/10 deposit_muxed first. Every other
+    // block (caps, allowlist, lockdown, cooldown) is returned unchanged and nothing is submitted.
+    let topUp: AgentHotTopUp | null = null;
+    const refillCandidate = sim.allowed || sim.errorCode === INSUFFICIENT_BUCKET_BALANCE;
+    if (refillCandidate && this.cfg.feePayerSecret) {
+      const hot = await this.readAgentHotStroops(vaultId);
+      if (hot !== null && (hot < AGENT_HOT_REFILL_THRESHOLD_STROOPS || !sim.allowed)) {
+        topUp = await this.refillAgentHot(vaultId, hot);
+        sim = await this.simulateSpend(params);
+      }
+    }
     if (!sim.allowed) {
-      return { ...sim, executed: false, txHash: null, explorerUrl: null };
+      return { ...sim, executed: false, txHash: null, explorerUrl: null, topUp };
     }
     // agent_spend requires the agent's own signature; only the configured key can provide it
     // (an ephemeral Friendbot payer is not the registered agent).
@@ -1025,6 +1067,40 @@ export class LiveStellarRelay implements ParsecRelay {
       cpuInstructions: cpuInstructions || sim.cpuInstructions,
       txHash,
       explorerUrl: explorerTxUrl(txHash),
+      topUp,
+    };
+  }
+
+  /** Live Vault Alpha `AgentHot` XLM balance in stroops, or null when it cannot be read. */
+  private async readAgentHotStroops(vaultId: string): Promise<bigint | null> {
+    const bal = await this.rpcClient
+      .getBucketBalances(vaultId, this.cfg.deployment.contracts.xlmSacId)
+      .catch(() => null);
+    return bal ? BigInt(bal.agent_hot) : null;
+  }
+
+  /** Sponsor `deposit_muxed` of 10 XLM into Vault Alpha W... #4021 (refills AgentHot by 1 XLM). */
+  private async refillAgentHot(vaultId: string, before: bigint): Promise<AgentHotTopUp> {
+    const sponsor = await this.getSponsorKeypair();
+    const wAddr = encodeSubAccountAddress(vaultId, 4021);
+    const { txHash } = await this.submitContractTx(
+      vaultId,
+      "deposit_muxed",
+      [
+        Address.fromString(sponsor.publicKey()).toScVal(),
+        Address.fromString(wAddr).toScVal(),
+        Address.fromString(this.cfg.deployment.contracts.xlmSacId).toScVal(),
+        nativeToScVal(AGENT_HOT_REFILL_DEPOSIT_STROOPS, { type: "i128" }),
+      ],
+      "deposit_muxed (W... #4021, 10 XLM shared-demo AgentHot refill)"
+    );
+    const after = await this.readAgentHotStroops(vaultId);
+    return {
+      txHash,
+      explorerUrl: explorerTxUrl(txHash),
+      depositStroops: AGENT_HOT_REFILL_DEPOSIT_STROOPS.toString(),
+      agentHotBeforeStroops: before.toString(),
+      agentHotAfterStroops: after === null ? null : after.toString(),
     };
   }
 
@@ -1189,11 +1265,13 @@ export class LiveStellarRelay implements ParsecRelay {
         guardianCommitmentMatches,
         enforcingCpuInstructions: proof.cpuInstructions ?? 0,
         liveEnforcingCpuInstructions: 0,
-        liveEnforcingSimulation: "FAILED",
+        liveEnforcingSimulation: "SKIPPED",
         liveEnforcingError: VAULT_GUARDIAN_NOT_CONFIGURED,
         recordingModeBugConfirmed,
         recordingModeError,
-        liveRpcVerified: false,
+        // The recorded enforcing tx is re-verified on-chain and the recording-mode failure is
+        // reproduced live; only the fresh signature is skipped, which is not a failure.
+        liveRpcVerified: txInfo.status === "SUCCESS" && guardianCommitmentMatches && recordingModeBugConfirmed,
         submitted: false,
         xlmSpent: "0",
         latestLedger: latest.sequence,

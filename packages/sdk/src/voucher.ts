@@ -1,5 +1,5 @@
 import { Address, Keypair, StrKey, hash as sha256 } from "@stellar/stellar-sdk";
-import { bytesToHex, concatBytes, i128ToBeBytes, u64ToBeBytes } from "./pq.js";
+import { bytesToHex, concatBytes, i128ToBeBytes, u64ToBeBytes } from "./pq-payloads.js";
 
 const VOUCHER_DOMAIN = new TextEncoder().encode("parsec:mpp:v1");
 

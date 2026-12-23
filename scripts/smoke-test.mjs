@@ -127,15 +127,14 @@ async function main() {
     assert(p30Body.guardianCommitmentMatches === true, "verify-p30-auth guardian commitment mismatch");
     assert(p30Body.recordingModeBugConfirmed === true, "verify-p30-auth recording-mode bug not reproduced");
     // Zero-secret clones and the hosted API hold no vault custody guardian seed, so the fresh
-    // enforcing-mode signature is skipped; with PARSEC_VAULT_GUARDIAN_SEED_HEX set it must pass.
-    const p30NoSeed = /PARSEC_(VAULT_)?GUARDIAN_SEED_HEX is not configured/.test(String(p30Body.liveEnforcingError ?? ""));
-    if (!p30NoSeed) {
-      assert(p30Body.liveRpcVerified === true, `verify-p30-auth not verified (enforcing ${p30Body.liveEnforcingSimulation}: ${p30Body.liveEnforcingError})`);
-    }
+    // enforcing-mode signature is SKIPPED (not a failure); with PARSEC_VAULT_GUARDIAN_SEED_HEX set
+    // it must pass. Either way the proof must be verified.
+    const p30NoSeed = p30Body.liveEnforcingSimulation === "SKIPPED";
+    assert(p30Body.liveRpcVerified === true, `verify-p30-auth not verified (enforcing ${p30Body.liveEnforcingSimulation}: ${p30Body.liveEnforcingError})`);
     console.log(
       `  discovery: /llms.txt, /skill.md, /.well-known/parsec.json, /api/audit-log.csv OK; verify-p30-auth ${
         p30NoSeed
-          ? "tx SUCCESS, guardian MATCH (enforcing sim skipped: PARSEC_VAULT_GUARDIAN_SEED_HEX unset)"
+          ? "VERIFIED: tx SUCCESS, guardian MATCH (enforcing sim SKIPPED: offline vault guardian)"
           : `VERIFIED (${p30Body.liveEnforcingCpuInstructions} CPU)`
       }, recording-mode bug ${p30Body.recordingModeBugConfirmed}`
     );
@@ -249,7 +248,7 @@ async function main() {
     const { statsPayloadHash } = await import("../packages/sdk/dist/index.js");
     const stats = await (await fetch(`${BASE}/api/stats`)).json();
     const proofTotal = Object.keys((await (await fetch(`${BASE}/api/state`)).json()).proofs ?? {}).length;
-    assert(proofTotal >= 11, `only ${proofTotal} recorded proofs`);
+    assert(proofTotal >= 13, `only ${proofTotal} recorded proofs`);
     assert(stats.protocolVersion === 30 && stats.contracts.deployed === 6 && stats.proofs.count === proofTotal, "GET /api/stats counters mismatch");
     assert(stats.heartbeat.recordedRuns >= 15 && stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "heartbeat runs missing or invalid");
     assert(statsPayloadHash(stats) === stats.sha256, "GET /api/stats sha256 does not re-derive");

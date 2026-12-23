@@ -16,8 +16,18 @@ use soroban_sdk::{
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
-/// The only vault function a delegated (non-PQ) CAP-71 signer may ever authorize.
+/// The vault function a delegated (non-PQ) CAP-71 signer may authorize on the vault itself.
 const AGENT_SPEND_FN: &str = "agent_spend";
+
+/// The only token function a delegated CAP-71 signer may authorize, and only on a
+/// guardian-registered token with the vault as `from` (bounded direct `SAC.transfer`).
+const SAC_TRANSFER_FN: &str = "transfer";
+
+/// One spend a delegated CAP-71 signer authorized: `(recipient, token, amount, asset_symbol,
+/// direct_transfer)`. `direct_transfer` is true for a direct `SAC.transfer(vault, to, amount)`
+/// context, whose `AgentHot` debit `__check_auth` performs itself; `agent_spend` contexts are
+/// debited inside `agent_spend`.
+type DelegatedSpend = (Address, Address, i128, Symbol, bool);
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,74 +179,111 @@ where
     bump_persistent_ttl(env, key);
 }
 
+/// Reads argument `idx` of an authorized call as `T`, or fails the delegated scope check.
+fn ctx_arg<T>(env: &Env, args: &Vec<Val>, idx: u32) -> Result<T, TreasuryError>
+where
+    T: TryFromVal<Env, Val>,
+{
+    let val = args.get(idx).ok_or(TreasuryError::DelegateNotAuthorized)?;
+    T::try_from_val(env, &val).map_err(|_| TreasuryError::DelegateNotAuthorized)
+}
+
 /// Validates every authorization context requested from a delegated (non-PQ) signer.
 ///
-/// A delegated agent may only authorize `agent_spend` on this vault with the vault itself as
-/// the `agent` argument. Token transfers or approvals from the vault, `pq_*` governance calls,
-/// contract creation and calls into any other contract are rejected. Returns
-/// `(recipient, token, amount, asset_symbol)` for every authorized spend so the caller can check
-/// each one against every delegate's own allowlist and USD limits.
+/// A delegated agent may authorize exactly two kinds of context:
+/// - `agent_spend` on this vault with the vault itself as the `agent` argument;
+/// - a direct `transfer(from, to, amount)` on a guardian-registered token (`DataKey::TokenSymbol`)
+///   with exactly 3 arguments, `from` equal to this vault and `amount > 0`. This is the bounded
+///   smart-account spend that x402 / MPP clients produce when they pay straight from the vault.
+///
+/// `approve`, `transfer_from`, `burn`, transfers from any other address, calls on unregistered
+/// contracts, `pq_*` governance calls and contract creation are rejected. Returns one
+/// [`DelegatedSpend`] per context so the caller can check each against every delegate's own
+/// allowlist and USD limits, and debit `AgentHot` for the direct transfers.
 fn delegated_spends(
     env: &Env,
     auth_contexts: &Vec<Context>,
-) -> Result<Vec<(Address, Address, i128, Symbol)>, TreasuryError> {
+) -> Result<Vec<DelegatedSpend>, TreasuryError> {
     if auth_contexts.is_empty() {
         return Err(TreasuryError::DelegateNotAuthorized);
     }
     let self_addr = env.current_contract_address();
     let spend_fn = Symbol::new(env, AGENT_SPEND_FN);
-    let mut spends: Vec<(Address, Address, i128, Symbol)> = Vec::new(env);
+    let transfer_fn = Symbol::new(env, SAC_TRANSFER_FN);
+    let mut spends: Vec<DelegatedSpend> = Vec::new(env);
     for ctx in auth_contexts.iter() {
         let call = match ctx {
             Context::Contract(call) => call,
             _ => return Err(TreasuryError::DelegateNotAuthorized),
         };
-        if call.contract != self_addr || call.fn_name != spend_fn {
+        if call.contract == self_addr && call.fn_name == spend_fn {
+            // agent_spend(agent, token, to, amount, asset_symbol)
+            let agent: Address = ctx_arg(env, &call.args, 0)?;
+            if agent != self_addr {
+                return Err(TreasuryError::DelegateNotAuthorized);
+            }
+            let token: Address = ctx_arg(env, &call.args, 1)?;
+            let to: MuxedAddress = ctx_arg(env, &call.args, 2)?;
+            let amount: i128 = ctx_arg(env, &call.args, 3)?;
+            let asset_symbol: Symbol = ctx_arg(env, &call.args, 4)?;
+            spends.push_back((to.address(), token, amount, asset_symbol, false));
+        } else if call.contract != self_addr && call.fn_name == transfer_fn {
+            // Direct token.transfer(from, to, amount): only on a guardian-registered token.
+            let registered_symbol: Symbol = env
+                .storage()
+                .persistent()
+                .get(&DataKey::TokenSymbol(call.contract.clone()))
+                .ok_or(TreasuryError::DelegateNotAuthorized)?;
+            if call.args.len() != 3 {
+                return Err(TreasuryError::DelegateNotAuthorized);
+            }
+            let from: Address = ctx_arg(env, &call.args, 0)?;
+            if from != self_addr {
+                return Err(TreasuryError::DelegateNotAuthorized);
+            }
+            // `to` is an `Address` or a `MuxedAddress` ScVal; both convert to `MuxedAddress`.
+            let to: MuxedAddress = ctx_arg(env, &call.args, 1)?;
+            let amount: i128 = ctx_arg(env, &call.args, 2)?;
+            if amount <= 0 {
+                return Err(TreasuryError::InvalidAmount);
+            }
+            spends.push_back((to.address(), call.contract, amount, registered_symbol, true));
+        } else {
             return Err(TreasuryError::DelegateNotAuthorized);
         }
-        // agent_spend(agent, token, to, amount, asset_symbol)
-        let agent_val = call
-            .args
-            .get(0)
-            .ok_or(TreasuryError::DelegateNotAuthorized)?;
-        let agent = Address::try_from_val(env, &agent_val)
-            .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
-        if agent != self_addr {
-            return Err(TreasuryError::DelegateNotAuthorized);
-        }
-        let to_val = call
-            .args
-            .get(2)
-            .ok_or(TreasuryError::DelegateNotAuthorized)?;
-        let to = MuxedAddress::try_from_val(env, &to_val)
-            .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
-        let token = Address::try_from_val(
-            env,
-            &call
-                .args
-                .get(1)
-                .ok_or(TreasuryError::DelegateNotAuthorized)?,
-        )
-        .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
-        let amount = i128::try_from_val(
-            env,
-            &call
-                .args
-                .get(3)
-                .ok_or(TreasuryError::DelegateNotAuthorized)?,
-        )
-        .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
-        let asset_symbol = Symbol::try_from_val(
-            env,
-            &call
-                .args
-                .get(4)
-                .ok_or(TreasuryError::DelegateNotAuthorized)?,
-        )
-        .map_err(|_| TreasuryError::DelegateNotAuthorized)?;
-        spends.push_back((to.address(), token, amount, asset_symbol));
     }
     Ok(spends)
+}
+
+/// Debits a direct delegated `SAC.transfer` from `AgentHot` and `TotalTracked`.
+///
+/// The token contract moves the funds after `__check_auth` returns, so this is the only place
+/// the vault can account for them. Failing with `InsufficientBucketBalance` when `AgentHot` is
+/// short keeps `ColdPq` and `TaxReserve` out of reach of any delegated signer.
+fn debit_agent_hot(env: &Env, token: &Address, amount: i128) -> Result<(), TreasuryError> {
+    let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
+    let hot_balance: i128 = env.storage().persistent().get(&hot_key).unwrap_or(0);
+    if hot_balance < amount {
+        return Err(TreasuryError::InsufficientBucketBalance);
+    }
+    let total_key = DataKey::TotalTracked(token.clone());
+    let tracked: i128 = env.storage().persistent().get(&total_key).unwrap_or(0);
+    put_persistent(
+        env,
+        &hot_key,
+        &hot_balance
+            .checked_sub(amount)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+    put_persistent(
+        env,
+        &total_key,
+        &tracked
+            .checked_sub(amount)
+            .ok_or(TreasuryError::ArithmeticOverflow)?,
+    );
+    bump_persistent_ttl(env, &DataKey::TokenSymbol(token.clone()));
+    Ok(())
 }
 
 /// Prices `amount` of `token` in USD (e7) with the guardian-registered oracle symbol.
@@ -445,6 +492,114 @@ fn apply_waterfall_credit(
     bump_instance_ttl(env);
 
     Ok((cold, reserve, hot))
+}
+
+/// Delegated CAP-71 policy of `__check_auth` (signature `None`): checks every authorization
+/// context against the scope rules, the lockdown flag and each signing delegate's registration,
+/// expiry, allowlist and USD limits, and debits `AgentHot` for direct `SAC.transfer` contexts.
+///
+/// `__check_auth` runs the same two phases (reading `env.custom_account().get_delegated_signers()`
+/// in between) and then forwards authentication to every delegate with `delegate_auth`. This
+/// wrapper is public so tests can run it inside
+/// the vault's contract frame and assert the exact `TreasuryError`; an auth failure seen through
+/// `require_auth` only surfaces as a generic host auth error. It is not a contract entry point.
+pub fn authorize_delegated_contexts(
+    env: &Env,
+    auth_contexts: &Vec<Context>,
+    delegates: &Vec<Address>,
+) -> Result<(), TreasuryError> {
+    let spends = check_delegated_scope(env, auth_contexts)?;
+    enforce_delegate_limits(env, &spends, delegates)
+}
+
+/// Phase 1 of the delegated path: scope rules and the lockdown flag. Runs before the delegated
+/// signers are read, so an out-of-scope request fails without touching any delegate state.
+fn check_delegated_scope(
+    env: &Env,
+    auth_contexts: &Vec<Context>,
+) -> Result<Vec<DelegatedSpend>, TreasuryError> {
+    // A delegated agent may only authorize `agent_spend` on this vault or a bounded direct
+    // `transfer(vault, to, amount)` on a guardian-registered token. It can never approve, transfer_from or burn from the vault,
+    // call any pq_* entry point, or touch an unregistered contract.
+    let spends = delegated_spends(env, auth_contexts)?;
+
+    let locked: bool = env
+        .storage()
+        .instance()
+        .get(&DataKey::LockedDown)
+        .unwrap_or(false);
+    if locked {
+        return Err(TreasuryError::VaultLockedDown);
+    }
+    Ok(spends)
+}
+
+/// Phase 2 of the delegated path: each signing delegate's registration, expiry, allowlist and
+/// USD limits, then the `AgentHot` debit of every direct `SAC.transfer`.
+fn enforce_delegate_limits(
+    env: &Env,
+    spends: &Vec<DelegatedSpend>,
+    delegates: &Vec<Address>,
+) -> Result<(), TreasuryError> {
+    if delegates.is_empty() {
+        return Err(TreasuryError::DelegateNotAuthorized);
+    }
+
+    let self_addr = env.current_contract_address();
+    let now = env.ledger().timestamp();
+    for delegate in delegates.iter() {
+        if delegate == self_addr {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        let registered: bool = env
+            .storage()
+            .persistent()
+            .get(&DataKey::DelegateSigner(delegate.clone()))
+            .unwrap_or(false);
+        if !registered {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        let policy: AgentPolicy = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AgentPolicyKey(delegate.clone()))
+            .ok_or(TreasuryError::DelegateNotAuthorized)?;
+        if policy.revoked || now > policy.expires_at {
+            return Err(TreasuryError::AgentRevokedOrExpired);
+        }
+        for (recipient, _, _, _, _) in spends.iter() {
+            if !policy.allowlist.contains(&recipient) {
+                return Err(TreasuryError::RecipientNotAllowlisted);
+            }
+        }
+    }
+
+    // Per-delegate USD limits: every spend is priced once with the guardian-registered
+    // symbol, then charged against each signing delegate's own per-tx cap, daily cap and
+    // velocity (`AgentDailySpend(delegate, day)`, `AgentLastTx(delegate)`). `agent_spend`
+    // separately charges the vault-level policy (`agent = vault`), so a delegated
+    // `agent_spend` must fit both budgets.
+    //
+    // Firewall invariant: a direct `SAC.transfer` is debited from `AgentHot` (and
+    // `TotalTracked`) right here, before the token contract moves the funds, and fails with
+    // `InsufficientBucketBalance` when `AgentHot` is short. `agent_spend` contexts are not
+    // debited here because `agent_spend` debits `AgentHot` itself (no double debit).
+    for (_, token, amount, asset_symbol, direct_transfer) in spends.iter() {
+        let usd_e7 = price_spend_usd_e7(env, &token, &asset_symbol, amount)?;
+        for delegate in delegates.iter() {
+            let policy: AgentPolicy = env
+                .storage()
+                .persistent()
+                .get(&DataKey::AgentPolicyKey(delegate.clone()))
+                .ok_or(TreasuryError::DelegateNotAuthorized)?;
+            charge_agent_limits(env, &delegate, &policy, usd_e7, now)?;
+        }
+        if direct_transfer {
+            debit_agent_hot(env, &token, amount)?;
+        }
+    }
+    bump_instance_ttl(env);
+    Ok(())
 }
 
 #[contractimpl]
@@ -705,8 +860,8 @@ impl ParsecTreasury {
         if policy.allowlist.is_empty() || !policy.allowlist.contains(&to_addr) {
             return Err(TreasuryError::RecipientNotAllowlisted);
         }
-        check_velocity(&env, &agent, &policy, now)?;
 
+        // `charge_agent_limits` enforces velocity, the per-tx cap and the daily cap.
         let usd_e7 = price_spend_usd_e7(&env, &token, &asset_symbol, amount)?;
         charge_agent_limits(&env, &agent, &policy, usd_e7, now)?;
         let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
@@ -991,70 +1146,11 @@ impl CustomAccountInterface for ParsecTreasury {
             return Ok(());
         }
 
-        // Delegated CAP-71 path. Scope is checked first: a delegated agent may only authorize
-        // `agent_spend` on this vault, so it can never call SAC.transfer / approve from the vault
-        // or any pq_* entry point to bypass the AgentPolicy and drain ColdPq or TaxReserve.
-        let spends = delegated_spends(&env, &auth_contexts)?;
-
-        let locked: bool = env
-            .storage()
-            .instance()
-            .get(&DataKey::LockedDown)
-            .unwrap_or(false);
-        if locked {
-            return Err(TreasuryError::VaultLockedDown);
-        }
-
+        // Delegated CAP-71 path (see `authorize_delegated_contexts`). The delegated signers are
+        // read only after the scope and lockdown checks pass.
+        let spends = check_delegated_scope(&env, &auth_contexts)?;
         let delegates = env.custom_account().get_delegated_signers();
-        if delegates.is_empty() {
-            return Err(TreasuryError::DelegateNotAuthorized);
-        }
-
-        let self_addr = env.current_contract_address();
-        let now = env.ledger().timestamp();
-        for delegate in delegates.iter() {
-            if delegate == self_addr {
-                return Err(TreasuryError::DelegateNotAuthorized);
-            }
-            let registered: bool = env
-                .storage()
-                .persistent()
-                .get(&DataKey::DelegateSigner(delegate.clone()))
-                .unwrap_or(false);
-            if !registered {
-                return Err(TreasuryError::DelegateNotAuthorized);
-            }
-            let policy: AgentPolicy = env
-                .storage()
-                .persistent()
-                .get(&DataKey::AgentPolicyKey(delegate.clone()))
-                .ok_or(TreasuryError::DelegateNotAuthorized)?;
-            if policy.revoked || now > policy.expires_at {
-                return Err(TreasuryError::AgentRevokedOrExpired);
-            }
-            for (recipient, _, _, _) in spends.iter() {
-                if !policy.allowlist.contains(&recipient) {
-                    return Err(TreasuryError::RecipientNotAllowlisted);
-                }
-            }
-        }
-
-        // Per-delegate USD limits: every spend is priced once, then charged against each
-        // signing delegate's own per-tx cap, daily cap and velocity (`AgentDailySpend(delegate,
-        // day)`, `AgentLastTx(delegate)`). `agent_spend` separately charges the vault-level
-        // policy (`agent = vault`), so a delegated spend must fit both budgets.
-        for (_, token, amount, asset_symbol) in spends.iter() {
-            let usd_e7 = price_spend_usd_e7(&env, &token, &asset_symbol, amount)?;
-            for delegate in delegates.iter() {
-                let policy: AgentPolicy = env
-                    .storage()
-                    .persistent()
-                    .get(&DataKey::AgentPolicyKey(delegate.clone()))
-                    .ok_or(TreasuryError::DelegateNotAuthorized)?;
-                charge_agent_limits(&env, &delegate, &policy, usd_e7, now)?;
-            }
-        }
-
+        enforce_delegate_limits(&env, &spends, &delegates)?;
         for delegate in delegates.iter() {
             env.custom_account().delegate_auth(&delegate);
         }

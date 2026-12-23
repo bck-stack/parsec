@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PARSEC_MCP_TOOLS } from "@parsec/sdk";
+import { PARSEC_MCP_TOOLS } from "@parsec/sdk/browser";
 import { copyText } from "../format.js";
 import type { ParsecState } from "../types.js";
 

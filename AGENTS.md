@@ -27,6 +27,8 @@ pnpm test:e2e                        # node scripts/e2e-test.mjs: API on an ephe
 ## Live Stellar Testnet Deployment & Demo
 ```bash
 pnpm deploy:testnet
+node scripts/prove-custom-account-auth.mjs   # CAP-87 __check_auth proof (needs PARSEC_VAULT_GUARDIAN_SEED_HEX in the local .env)
+node scripts/prove-p30-bug-controls.mjs      # P30 recording-mode control experiments -> deployments/p30-bug-controls.json
 pnpm demo
 ```
 
@@ -36,7 +38,7 @@ node scripts/smoke-test.mjs          # set PARSEC_API_PORT=8799 to keep 8787 fre
 pnpm verify:judge                    # node scripts/verify-all.mjs, read-only, exit 0 only on 100% PASS
 pnpm demo:mcp                        # real MCP client over stdio against a temporary API
 pnpm heartbeat                       # node scripts/run-live-heartbeat.mjs --runs 15: read-only live guard runs -> deployments/live-runs.json (needs pnpm build)
-node scripts/check-hygiene.mjs       # .git, secrets, local paths, TODOs, non-English letters, em/en dashes, product names
+node scripts/check-hygiene.mjs       # secrets, local paths, TODOs, non-English letters, em/en dashes, zero-CDN recovery HTML
 ```
 
 ## Live Stats and Snapshots (running API)

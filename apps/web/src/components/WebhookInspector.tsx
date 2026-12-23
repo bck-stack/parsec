@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { WEBHOOK_SIGNATURE_HEADER } from "@parsec/sdk";
+import { WEBHOOK_SIGNATURE_HEADER } from "@parsec/sdk/browser";
 import { shortHash } from "../format.js";
 import type { UiMode } from "../copy.js";
 

@@ -4,9 +4,9 @@
   "network": "testnet",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "contracts": {
-    "vaultAlpha": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
-    "priceGuard": "CBBBIDWFQQOF56SYHISX4IKCDHCPJUCUTYIVQS2YZJ6PTVHLJKXPKVEB",
-    "fleetManager": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC"
+    "vaultAlpha": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
+    "priceGuard": "CB5AAQEOEVLBBPWYX7CNMVKDAYSNBOGQC3HDM6OQD7EKNAXYTJGNZGFI",
+    "fleetManager": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK"
   },
   "fingerprint": {
     "algorithm": "SHA-256",
@@ -22,59 +22,59 @@
       "guardian"
     ]
   },
-  "generatedAt": "2026-12-23T00:31:42.629Z",
+  "generatedAt": "2026-12-23T06:06:17.011Z",
   "runCount": 15,
   "verifiedCount": 15,
   "runs": [
     {
       "run": 1,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:08.619Z",
-      "finishedAt": "2026-12-23T00:30:09.547Z",
-      "elapsedMs": 928,
+      "startedAt": "2026-12-23T06:04:43.213Z",
+      "finishedAt": "2026-12-23T06:04:43.984Z",
+      "elapsedMs": 771,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392429,
+      "latestLedger": 6396444,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1146961,
-          "priceE7": "1146961",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9998325,
-          "priceE7": "9998325",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2293922",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -87,10 +87,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -105,17 +105,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392429"
+          "detail": "protocolVersion 30, ledger 6396444"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $0.9998"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -125,7 +125,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2293922"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -148,57 +148,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "85be6b0d9b55e84c6ba165819ec8c2e165d9b03ec746bfb260f5af3b3c074a10"
+      "fingerprint": "945c4f13a1730607c4fb5047a87522c6cfd3b10b4f4aa791dc92d92ccd034f34"
     },
     {
       "run": 2,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:15.561Z",
-      "finishedAt": "2026-12-23T00:30:16.213Z",
-      "elapsedMs": 652,
+      "startedAt": "2026-12-23T06:04:49.987Z",
+      "finishedAt": "2026-12-23T06:04:50.640Z",
+      "elapsedMs": 653,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392431,
+      "latestLedger": 6396446,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1146961,
-          "priceE7": "1146961",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9998325,
-          "priceE7": "9998325",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2293922",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -211,10 +211,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -229,17 +229,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392431"
+          "detail": "protocolVersion 30, ledger 6396446"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $0.9998"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -249,7 +249,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2293922"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -272,57 +272,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "04a59461cdda9261c58849ecdde2ffd3f307f856c45f52b870794c21c287ba5c"
+      "fingerprint": "322db6b0d98f0b27f2f825c4ade5ca5a66fc3742c5b4ba8dffbabe9eff52fec8"
     },
     {
       "run": 3,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:22.223Z",
-      "finishedAt": "2026-12-23T00:30:22.862Z",
-      "elapsedMs": 639,
+      "startedAt": "2026-12-23T06:04:56.650Z",
+      "finishedAt": "2026-12-23T06:04:57.246Z",
+      "elapsedMs": 596,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392432,
+      "latestLedger": 6396447,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1146961,
-          "priceE7": "1146961",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9998325,
-          "priceE7": "9998325",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2293922",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -335,10 +335,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -353,17 +353,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392432"
+          "detail": "protocolVersion 30, ledger 6396447"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $0.9998"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -373,7 +373,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2293922"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -396,57 +396,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "5384765938f67feabb046eace5e459224395b20de4a2fdc2ab9318d11056adca"
+      "fingerprint": "2e2d2cfd958458570bca6f49f36cf9144567e06c086068d7f7099c9b3a36e723"
     },
     {
       "run": 4,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:28.872Z",
-      "finishedAt": "2026-12-23T00:30:29.512Z",
-      "elapsedMs": 640,
+      "startedAt": "2026-12-23T06:05:03.260Z",
+      "finishedAt": "2026-12-23T06:05:03.876Z",
+      "elapsedMs": 616,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392433,
+      "latestLedger": 6396448,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1146961,
-          "priceE7": "1146961",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9998325,
-          "priceE7": "9998325",
-          "timestampMedian": "1797985500",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -459,10 +459,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -477,17 +477,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392433"
+          "detail": "protocolVersion 30, ledger 6396448"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $0.9998"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -497,7 +497,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -520,57 +520,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "2a6532976e4a1b59b1166a11356d6e5746eedc5ed06a29bf88b6e1497c8a7a8e"
+      "fingerprint": "c21213af7f445808082b763d2b9a2c1f477a98f3e45d1b5837b44fbf334bccc2"
     },
     {
       "run": 5,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:35.520Z",
-      "finishedAt": "2026-12-23T00:30:36.199Z",
-      "elapsedMs": 679,
+      "startedAt": "2026-12-23T06:05:09.890Z",
+      "finishedAt": "2026-12-23T06:05:10.532Z",
+      "elapsedMs": 642,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392435,
+      "latestLedger": 6396450,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -583,10 +583,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -601,17 +601,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392435"
+          "detail": "protocolVersion 30, ledger 6396450"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -621,7 +621,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -644,57 +644,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "d8cd93c87a29e14911fb4c6da9681aa5884526e71afc2a4ff1c251257e1b580d"
+      "fingerprint": "ec41d183c9b11ac914720fd6b71b9658798229fab45a435ef0bb51b2cf44bc1c"
     },
     {
       "run": 6,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:42.210Z",
-      "finishedAt": "2026-12-23T00:30:42.861Z",
-      "elapsedMs": 651,
+      "startedAt": "2026-12-23T06:05:16.540Z",
+      "finishedAt": "2026-12-23T06:05:17.187Z",
+      "elapsedMs": 647,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392436,
+      "latestLedger": 6396451,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -707,10 +707,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -725,17 +725,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392436"
+          "detail": "protocolVersion 30, ledger 6396451"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -745,7 +745,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -768,57 +768,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "aeeb227908b60559ba0670dd829f567982fccbade94e3f18fd7074a289d2f358"
+      "fingerprint": "fb260ff468926984cc5b029645dfb50a7a59e9960b43bb32d43a7242e51a8f3b"
     },
     {
       "run": 7,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:48.862Z",
-      "finishedAt": "2026-12-23T00:30:49.501Z",
-      "elapsedMs": 639,
+      "startedAt": "2026-12-23T06:05:23.196Z",
+      "finishedAt": "2026-12-23T06:05:23.849Z",
+      "elapsedMs": 653,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392437,
+      "latestLedger": 6396452,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1125757,
+          "priceE7": "1125757",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997043,
+          "priceE7": "9997043",
+          "timestampMedian": "1798005600",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2251514",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -831,10 +831,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -849,17 +849,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392437"
+          "detail": "protocolVersion 30, ledger 6396452"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -869,7 +869,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2251514"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -892,57 +892,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "5d6e67a396fbcd408a6daca1e50baab93ac2ac255df0a1cc91c17dc66b6ea3d4"
+      "fingerprint": "8079850e41b490465ac559ad6531e7643fe4e810e080a4ba0e478afa7e6dda78"
     },
     {
       "run": 8,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:30:55.515Z",
-      "finishedAt": "2026-12-23T00:30:56.174Z",
-      "elapsedMs": 659,
+      "startedAt": "2026-12-23T06:05:29.852Z",
+      "finishedAt": "2026-12-23T06:05:30.612Z",
+      "elapsedMs": 760,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392439,
+      "latestLedger": 6396454,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -955,10 +955,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -973,17 +973,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392439"
+          "detail": "protocolVersion 30, ledger 6396454"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -993,7 +993,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1016,57 +1016,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "5c5c6b30a615a33aac767f797bba631aea4a976c7bfd863880b67b3aee95c76d"
+      "fingerprint": "69fe6ff8904b14fbe54fa0a86782498b894e64406574f7cbfbc4f517049be399"
     },
     {
       "run": 9,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:02.182Z",
-      "finishedAt": "2026-12-23T00:31:02.826Z",
-      "elapsedMs": 644,
+      "startedAt": "2026-12-23T06:05:36.625Z",
+      "finishedAt": "2026-12-23T06:05:37.227Z",
+      "elapsedMs": 602,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392440,
+      "latestLedger": 6396455,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1079,10 +1079,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1097,17 +1097,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392440"
+          "detail": "protocolVersion 30, ledger 6396455"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1117,7 +1117,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1140,57 +1140,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "84f89f0a00ce9464266d0fb6281d8b242caa00f93f51375ea91ea731ff2a4199"
+      "fingerprint": "00cdc1aedba4af7a07ec73160c72b8c5bb9f6492f61d480bb8e054434d0a436c"
     },
     {
       "run": 10,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:08.835Z",
-      "finishedAt": "2026-12-23T00:31:09.474Z",
-      "elapsedMs": 639,
+      "startedAt": "2026-12-23T06:05:43.242Z",
+      "finishedAt": "2026-12-23T06:05:43.826Z",
+      "elapsedMs": 584,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392441,
+      "latestLedger": 6396456,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1203,10 +1203,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1221,17 +1221,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392441"
+          "detail": "protocolVersion 30, ledger 6396456"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1241,7 +1241,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1264,57 +1264,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "58a17adf9cde944e508835e5ef89696f051bc4f194618b744de51b4b9d021f6b"
+      "fingerprint": "489de2cc0758668c5acad6342c2f719330361e48f9cd5fe43315184afe13a050"
     },
     {
       "run": 11,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:15.477Z",
-      "finishedAt": "2026-12-23T00:31:16.150Z",
-      "elapsedMs": 673,
+      "startedAt": "2026-12-23T06:05:49.833Z",
+      "finishedAt": "2026-12-23T06:05:50.434Z",
+      "elapsedMs": 601,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392443,
+      "latestLedger": 6396458,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1327,10 +1327,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1345,17 +1345,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392443"
+          "detail": "protocolVersion 30, ledger 6396458"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1365,7 +1365,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1388,57 +1388,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "998e465af5f8c8a4f40b8ef5115adeff5f3aef3afcd90201456864bb566e6594"
+      "fingerprint": "2f6e43e0d0037ddfcf5bd2a32a02a066d2616a07fe5e2a208679ff2e305aa3dc"
     },
     {
       "run": 12,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:22.156Z",
-      "finishedAt": "2026-12-23T00:31:22.748Z",
-      "elapsedMs": 592,
+      "startedAt": "2026-12-23T06:05:56.447Z",
+      "finishedAt": "2026-12-23T06:05:57.063Z",
+      "elapsedMs": 616,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392444,
+      "latestLedger": 6396459,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1451,10 +1451,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1469,17 +1469,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392444"
+          "detail": "protocolVersion 30, ledger 6396459"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1489,7 +1489,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1512,57 +1512,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "15377d2e3e0898e9db3da5543a4b377047f7642028f129b02d2a913a84ac4f85"
+      "fingerprint": "62ada2bdce00bbfd47802502577d36eb52b1c9e3113709cc963b76ba3846722b"
     },
     {
       "run": 13,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:28.761Z",
-      "finishedAt": "2026-12-23T00:31:29.327Z",
-      "elapsedMs": 566,
+      "startedAt": "2026-12-23T06:06:03.063Z",
+      "finishedAt": "2026-12-23T06:06:03.658Z",
+      "elapsedMs": 595,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392445,
+      "latestLedger": 6396460,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1575,10 +1575,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1593,17 +1593,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392445"
+          "detail": "protocolVersion 30, ledger 6396460"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1613,7 +1613,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1636,57 +1636,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "3031e97804240125c2d9f38cfd4acd7f0f292559a59bcd782edb7451e8ae5977"
+      "fingerprint": "aead6cbdf7399c3b7c08778fdeee2d78ba734c3a02fc49e37fb49c7b678967f9"
     },
     {
       "run": 14,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:35.329Z",
-      "finishedAt": "2026-12-23T00:31:35.999Z",
-      "elapsedMs": 670,
+      "startedAt": "2026-12-23T06:06:09.669Z",
+      "finishedAt": "2026-12-23T06:06:10.307Z",
+      "elapsedMs": 638,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392447,
+      "latestLedger": 6396462,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1699,10 +1699,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1717,17 +1717,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392447"
+          "detail": "protocolVersion 30, ledger 6396462"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1737,7 +1737,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1760,57 +1760,57 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "2265e8dfc075535f86bbd15af5d8072c78b8cd21e8cf60694e1d6ede346d1e9d"
+      "fingerprint": "0bef285e737b5e73ec16e81bf061ea343027a676c1bd1f702f8397c56b6c6f1b"
     },
     {
       "run": 15,
       "source": "heartbeat-script",
-      "startedAt": "2026-12-23T00:31:42.014Z",
-      "finishedAt": "2026-12-23T00:31:42.629Z",
-      "elapsedMs": 615,
+      "startedAt": "2026-12-23T06:06:16.317Z",
+      "finishedAt": "2026-12-23T06:06:17.010Z",
+      "elapsedMs": 693,
       "network": "testnet",
       "protocolVersion": 30,
-      "latestLedger": 6392448,
+      "latestLedger": 6396463,
       "prices": {
         "XLM": {
-          "priceUsd": 0.1147158,
-          "priceE7": "1147158",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.1126054,
+          "priceE7": "1126054",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0
         },
         "USDC": {
-          "priceUsd": 0.9999962,
-          "priceE7": "9999962",
-          "timestampMedian": "1797985800",
+          "priceUsd": 0.9997126,
+          "priceE7": "9997126",
+          "timestampMedian": "1798005900",
           "sourcesUsed": 1,
           "spreadBps": 0,
           "depegHealthy": true
         }
       },
       "vaultAlpha": {
-        "contractId": "CB2GTMZQ5LA27LY7OURXXUDNL4RBGGFWWHF5WKU3JDJZ4ROH47AVZLUW",
+        "contractId": "CBWDUZ6XMV4DTKE5ZAHBVAKOJU74CA4IRB5ONHGQVT3J7LQ7EHWMRX2I",
         "policy": {
           "agent": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
           "perTxUsdCapE7": "10000000",
           "dailyUsdCapE7": "50000000",
           "minIntervalSecs": "0",
-          "expiresAt": "1829521560",
+          "expiresAt": "1829540850",
           "allowlistCount": 1,
           "revoked": false
         },
         "buckets": {
           "cold_pq": "208070000",
           "tax_reserve": "60020000",
-          "agent_hot": "29810000",
-          "total_tracked": "297900000"
+          "agent_hot": "29310000",
+          "total_tracked": "297400000"
         }
       },
       "simulations": {
         "allow2Xlm": {
           "amountXlm": 2,
           "allowed": true,
-          "usdE7": "2294316",
+          "usdE7": "2252108",
           "errorCode": "NONE",
           "errorName": "NONE"
         },
@@ -1823,10 +1823,10 @@
         }
       },
       "fleet": {
-        "fleetManagerId": "CDX3TXPCORHTIGI5VOCCALT7TT4HIRRIU4LFFVMRX2UYOWMSSEX7CIKC",
+        "fleetManagerId": "CCJV5ZHEIEI7TKFVYQQ4PIUT7MLKAFZIVXAHVN4Q77GKSGEZ7ZWNEURK",
         "mode": "NORMAL",
         "lockdownActive": false,
-        "activeWasmHash": "0794ca4920daa98bc206f9bcecb12871caddd28bfd795102bd3ac141b89a61ca",
+        "activeWasmHash": "55b0308dae806547962c62a00a1f48ddc66c0aec3f7f36704260b5fa3dfc3bca",
         "pqNonce": "5"
       },
       "guardian": {
@@ -1841,17 +1841,17 @@
         {
           "name": "Soroban RPC on Protocol 30",
           "pass": true,
-          "detail": "protocolVersion 30, ledger 6392448"
+          "detail": "protocolVersion 30, ledger 6396463"
         },
         {
           "name": "Reflector XLM/USD live via parsec-price-guard",
           "pass": true,
-          "detail": "XLM $0.1147 (1 source, 0 bps)"
+          "detail": "XLM $0.1126 (1 source, 0 bps)"
         },
         {
           "name": "Reflector USDC/USD inside $0.98 to $1.02",
           "pass": true,
-          "detail": "USDC $1.0000"
+          "detail": "USDC $0.9997"
         },
         {
           "name": "Vault Alpha AgentPolicy live (get_agent_policy)",
@@ -1861,7 +1861,7 @@
         {
           "name": "agent_spend 2 XLM allowed (simulation)",
           "pass": true,
-          "detail": "ALLOWED usd_e7 2294316"
+          "detail": "ALLOWED usd_e7 2252108"
         },
         {
           "name": "agent_spend 20 XLM blocked #13 (simulation)",
@@ -1884,7 +1884,7 @@
       "verified": true,
       "submitted": false,
       "xlmSpent": "0",
-      "fingerprint": "9a0d956f4400126ef694e606dfd0440b171b10559dc02d8c7f59932c8e25f69f"
+      "fingerprint": "ea46f36fdc3bf61df3327748bccc2c48c6373ce8eb9029633b94a8098d1d0298"
     }
   ]
 }

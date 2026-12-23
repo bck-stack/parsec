@@ -10,7 +10,7 @@ import {
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
-import { PQ_SIZES, type PqAlgorithm, bytesToHex } from "./pq.js";
+import { PQ_SIZES, type PqAlgorithm, bytesToHex } from "./pq-payloads.js";
 
 export interface TwoPassSimulationResult {
   assembledTx: Transaction;
@@ -230,6 +230,36 @@ export interface DecodedContractError {
  * Extracts the first `Error(Contract, #N)` code from a Soroban diagnostic string.
  * Returns `undefined` when the failure was not a contract error.
  */
+/**
+ * First Soroban contract error code (`ScErrorContract.contractCode`) inside simulation diagnostic
+ * events. A `CustomAccount::__check_auth` rejection reaches the caller only as
+ * `Error(Auth, InvalidAction)`; the vault's own `TreasuryError` code survives in the events.
+ * Works with both the property-based and the accessor-based XDR object models.
+ */
+export function contractErrorCodeFromEvents(events: unknown): number | undefined {
+  const seen = new Set<unknown>();
+  const visit = (v: unknown, depth: number): number | undefined => {
+    if (!v || typeof v !== "object" || depth > 24 || seen.has(v) || ArrayBuffer.isView(v)) return undefined;
+    seen.add(v);
+    const o = v as Record<string, unknown>;
+    if (o.type === "sceContract" && typeof o.contractCode === "number") return o.contractCode;
+    if (typeof o.switch === "function" && typeof o.contractCode === "function") {
+      try {
+        const arm = (o.switch as () => { name?: string })();
+        if (arm?.name === "sceContract") return Number((o.contractCode as () => number)());
+      } catch {
+        // not an ScError
+      }
+    }
+    const children = Array.isArray(v) ? v : Object.values(o);
+    for (const child of children) {
+      const found = visit(child, depth + 1);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return visit(events, 0);
+}
 export function parseContractErrorCode(diagnostic: string): number | undefined {
   const match = diagnostic.match(/Error\(Contract,\s*#(\d+)\)/);
   return match ? Number(match[1]) : undefined;

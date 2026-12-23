@@ -20,6 +20,11 @@ export interface DeploymentInfo {
   deployedAt?: string;
   mldsaLockdownCpuInstructions?: number;
   sponsorPublicKey?: string;
+  /**
+   * Public key of the separate Testnet CAP-71 delegated agent (Proofs #12 and #13). Its secret
+   * (`PARSEC_AGENT_SECRET`) stays in the local `.env`; the hosted API never needs it.
+   */
+  agentPublicKey?: string;
   contracts: {
     priceGuardId: string;
     fleetManagerId: string;

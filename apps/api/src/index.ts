@@ -1,13 +1,16 @@
 import { DEMO_AUTO_RESTORE_MS, createApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
+import { reportProcessErrors, reporterFromEnv } from "./monitoring.js";
 import { LiveStellarRelay } from "./relay.js";
 
 const config = loadApiConfig();
+const reporter = reporterFromEnv(process.env);
+if (reporter) reportProcessErrors(reporter);
 const relay = new LiveStellarRelay(config);
 // Warm the GET /api/state cache in the background so the first page load is served from memory.
 // A lockdown signed with the server-held fleet guardian key is restored automatically after 120 s, and
 // a demo re-lock waits PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS (default 180 s) after every restore.
-const app = createApp({ config, relay, warmStateCache: true, autoRestoreLockdownMs: DEMO_AUTO_RESTORE_MS });
+const app = createApp({ config, relay, warmStateCache: true, autoRestoreLockdownMs: DEMO_AUTO_RESTORE_MS, reporter });
 
 app.listen(config.port, () => {
   console.log(`Parsec API listening on port ${config.port}`);

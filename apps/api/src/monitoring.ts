@@ -1,0 +1,201 @@
+import type { NextFunction, Request, RequestHandler, Response } from "express";
+
+/**
+ * Optional error reporting to Sentry (`SENTRY_DSN`), off when the variable is not set.
+ *
+ * Reported: crashes, every `console.warn` and `console.error` line, every API answer of 400 and
+ * above, and the errors the browser sends to `POST /api/client-errors`. Request bodies, headers, IP
+ * addresses and query strings are never sent, and secrets are masked before an event leaves the
+ * process. The same problem is sent at most once per 10 minutes; the next event carries the count.
+ */
+export type ReportLevel = "fatal" | "error" | "warning";
+
+export interface Report {
+  level: ReportLevel;
+  message: string;
+  error?: unknown;
+  /** Where it happened, for example `GET /api/state`. */
+  where?: string;
+  tags?: Record<string, string>;
+  /** Groups repeats of the same problem; the message without its numbers when omitted. */
+  key?: string;
+}
+
+const REPEAT_WINDOW_MS = 10 * 60_000;
+const MAX_EVENTS_PER_HOUR = 120;
+const SECRET_NAME = /(SECRET|SEED|TOKEN|PASSKEY|PRIVATE|API_KEY)/;
+
+/** `at fn (file:line:col)` lines of a V8 stack as Sentry frames, oldest call first. */
+function stackFrames(stack: string): Array<Record<string, unknown>> {
+  return stack
+    .split("\n")
+    .map((line) => /^\s*at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?$/.exec(line))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .map((m) => ({ function: m[1] ?? "?", filename: m[2], lineno: Number(m[3]), colno: Number(m[4]), in_app: !m[2]!.includes("node_modules") && !m[2]!.startsWith("node:") }))
+    .reverse()
+    .slice(-50);
+}
+
+export class ErrorReporter {
+  private readonly url: string;
+  private readonly secrets: string[];
+  private readonly seen = new Map<string, { at: number; repeats: number }>();
+  private readonly pending = new Set<Promise<unknown>>();
+  private hour = { startedAt: 0, sent: 0 };
+
+  constructor(
+    private readonly opts: {
+      dsn: string;
+      release?: string;
+      environment?: string;
+      env?: NodeJS.ProcessEnv;
+      fetchImpl?: typeof fetch;
+      now?: () => number;
+    }
+  ) {
+    const dsn = new URL(opts.dsn);
+    this.url = `${dsn.origin}/api/${dsn.pathname.slice(1)}/envelope/?sentry_version=7&sentry_key=${dsn.username}`;
+    this.secrets = Object.entries(opts.env ?? {})
+      .filter(([name, value]) => SECRET_NAME.test(name) && (value?.length ?? 0) >= 12)
+      .map(([, value]) => value!);
+  }
+
+  scrub(text: string): string {
+    let out = text;
+    for (const secret of this.secrets) out = out.split(secret).join("[secret]");
+    return out.replace(/\bS[A-Z2-7]{55}\b/g, "[secret]").replace(/\bbot\d+:[\w-]+/g, "bot[secret]");
+  }
+
+  /** Returns whether an event was sent (false for a repeat inside the window). */
+  report(r: Report): boolean {
+    const now = (this.opts.now ?? Date.now)();
+    const key = `${r.where ?? ""}|${r.key ?? r.message.replace(/\d+/g, "0").slice(0, 200)}`;
+    const last = this.seen.get(key);
+    if (last && now - last.at < REPEAT_WINDOW_MS) {
+      last.repeats++;
+      return false;
+    }
+    if (now - this.hour.startedAt >= 3_600_000) this.hour = { startedAt: now, sent: 0 };
+    if (this.hour.sent >= MAX_EVENTS_PER_HOUR) return false;
+    this.hour.sent++;
+    if (this.seen.size > 1_000) this.seen.clear();
+    this.seen.set(key, { at: now, repeats: 0 });
+
+    const message = this.scrub(r.message).slice(0, 2_000);
+    const stack = r.error instanceof Error ? r.error.stack : undefined;
+    const event = {
+      event_id: crypto.randomUUID().replace(/-/g, ""),
+      timestamp: now / 1_000,
+      platform: "node",
+      level: r.level,
+      release: this.opts.release,
+      environment: this.opts.environment,
+      transaction: r.where,
+      fingerprint: [key],
+      tags: r.tags,
+      extra: last?.repeats ? { repeatsSinceLastEvent: last.repeats } : undefined,
+      ...(stack
+        ? { exception: { values: [{ type: (r.error as Error).name, value: message, stacktrace: { frames: stackFrames(this.scrub(stack)) } }] } }
+        : { message: { formatted: message } }),
+    };
+    const body = `${JSON.stringify({ event_id: event.event_id })}\n${JSON.stringify({ type: "event" })}\n${JSON.stringify(event)}\n`;
+    const sending = (this.opts.fetchImpl ?? fetch)(this.url, {
+      method: "POST",
+      headers: { "content-type": "application/x-sentry-envelope" },
+      body,
+      signal: AbortSignal.timeout(5_000),
+    })
+      .then((res) => {
+        if (!res.ok) process.stderr.write(`[monitoring] event refused: HTTP ${res.status}\n`);
+      })
+      .catch((e: unknown) => void process.stderr.write(`[monitoring] event not sent: ${e instanceof Error ? e.message : String(e)}\n`))
+      .finally(() => this.pending.delete(sending));
+    this.pending.add(sending);
+    return true;
+  }
+
+  async flush(): Promise<void> {
+    await Promise.all(this.pending);
+  }
+}
+
+export function reporterFromEnv(env: NodeJS.ProcessEnv): ErrorReporter | undefined {
+  const dsn = env.SENTRY_DSN?.trim();
+  if (!dsn) return undefined;
+  return new ErrorReporter({ dsn, env, release: env.RENDER_GIT_COMMIT, environment: env.RENDER ? "production" : "development" });
+}
+
+const asText = (v: unknown) => (v instanceof Error ? v.message : typeof v === "string" ? v : JSON.stringify(v));
+
+/** Reports crashes and console warnings and errors. A crash still ends the process, as Node does by default. */
+export function reportProcessErrors(reporter: ErrorReporter): void {
+  for (const [method, level] of [["warn", "warning"], ["error", "error"]] as const) {
+    const print = console[method].bind(console);
+    console[method] = (...args: unknown[]) => {
+      print(...args);
+      reporter.report({ level, message: args.map(asText).join(" "), error: args.find((a) => a instanceof Error), tags: { source: `console.${method}` } });
+    };
+  }
+  const crash = (source: string) => (error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+    reporter.report({ level: "fatal", message: asText(error), error, tags: { source } });
+    void reporter.flush().finally(() => process.exit(1));
+  };
+  process.on("uncaughtException", crash("uncaughtException"));
+  process.on("unhandledRejection", crash("unhandledRejection"));
+}
+
+/** The route of a request without ids or query, for example `GET /api/invoices/:id`. */
+export function routeName(req: Request): string {
+  const route = typeof req.route?.path === "string" && !req.route.path.includes("*") ? `${req.baseUrl}${req.route.path}` : req.originalUrl.split("?")[0]!;
+  return `${req.method} ${route.replace(/\/(?:\d+|[A-Z0-9]{40,}|[0-9a-f-]{32,})(?=\/|$)/g, "/:id").slice(0, 160)}`;
+}
+
+/** Reports every answer of 400 and above. A 402 is a price quote, so it counts only when a payment was attached. */
+export function reportFailedResponses(reporter: ErrorReporter): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    let answer: unknown;
+    const json = res.json.bind(res);
+    res.json = (body: unknown) => {
+      answer = body;
+      return json(body);
+    };
+    res.on("finish", () => {
+      const status = res.statusCode;
+      if (status < 400) return;
+      if (status === 402 && !req.headers["payment-signature"] && !req.headers["x-payment"] && !req.headers.authorization) return;
+      const body = answer as { error?: unknown; code?: unknown } | undefined;
+      const reason = body?.error === undefined ? "" : `: ${asText(body.error)}`;
+      reporter.report({
+        level: status >= 500 ? "error" : "warning",
+        message: `HTTP ${status}${reason}`,
+        error: res.locals.error,
+        where: routeName(req),
+        tags: { source: "response", status: String(status), ...(body?.code ? { code: String(body.code) } : {}) },
+      });
+    });
+    next();
+  };
+}
+
+/** `POST /api/client-errors`: what the web app caught in the browser. Answers 204 whether or not reporting is on. */
+export function clientErrors(reporter: ErrorReporter | undefined): RequestHandler {
+  return (req: Request, res: Response) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+    const message = text(b.message, 500);
+    if (message) {
+      const error = new Error(message);
+      error.name = text(b.name, 60) || "BrowserError";
+      error.stack = text(b.stack, 4_000);
+      reporter?.report({
+        level: "error",
+        message,
+        error: error.stack ? error : undefined,
+        where: `browser ${text(b.page, 120).split(/[?#]/)[0]}`,
+        tags: { source: `browser.${text(b.source, 30)}`, browser: text(req.headers["user-agent"], 180) },
+      });
+    }
+    res.status(204).end();
+  };
+}

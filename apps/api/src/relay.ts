@@ -1222,8 +1222,9 @@ export class LiveStellarRelay implements ParsecRelay {
       if (policy && policy.per_tx_usd_cap_e7 !== undefined) {
         return Number(policy.per_tx_usd_cap_e7) / 1e7;
       }
-    } catch {
+    } catch (err) {
       // Fall back to the guardian-signed deployment value.
+      console.warn(`[parsec-api] spend policy read failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return DEFAULT_PER_TX_CAP_USD;
   }

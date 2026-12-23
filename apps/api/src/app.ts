@@ -41,6 +41,7 @@ import {
   type RedteamResult,
   type SimulateSpendResult,
 } from "./relay.js";
+import { type ErrorReporter, clientErrors, reportFailedResponses } from "./monitoring.js";
 import type { TtlStatus } from "./ttl.js";
 import {
   type AuditRecord,
@@ -135,9 +136,13 @@ function readRecoveryHtml(filePath: string): string | null {
   }
 }
 
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
 export interface CreateAppOptions {
   config: ApiConfig;
   relay: ParsecRelay;
+  /** Error reporting; the live server passes one when `SENTRY_DSN` is set. */
+  reporter?: ErrorReporter;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   streamIntervalMs?: number;
@@ -259,6 +264,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
   // One TLS-terminating proxy hop (Render, a load balancer) sits in front of the live service.
   app.set("trust proxy", 1);
+  if (opts.reporter) app.use(reportFailedResponses(opts.reporter));
   app.use(securityHeaders(() => readRecoveryHtml(opts.config.recoveryHtmlPath)));
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
@@ -315,8 +321,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
       if (live && Number.isFinite(live.priceUsd) && live.priceUsd > 0) {
         priceCache = { priceUsd: live.priceUsd, fetchedAt: Date.now() };
       }
-    } catch {
+    } catch (err) {
       // Keep the last known live price on transient RPC failures.
+      console.warn(`[parsec-api] live price read failed: ${errText(err)}`);
     }
     return priceCache?.priceUsd ?? null;
   }
@@ -763,8 +770,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
         streamStroopsBase =
           onChainStroops > streamStroopsBase ? onChainStroops : streamStroopsBase;
       }
-    } catch {
+    } catch (err) {
       // Fall back to the in-memory cursor when RPC is unreachable.
+      console.warn(`[parsec-api] channel cursor read failed: ${errText(err)}`);
     }
     return { cursorSource, startSeq: streamSeqBase, startStroops: streamStroopsBase, commitmentPkHex, depositStroops };
   }
@@ -2340,7 +2348,6 @@ export function createApp(opts: CreateAppOptions): express.Express {
   const snapshots = new SnapshotStore();
   let telemetryCache: { at: number; value: LiveTelemetry } | null = null;
   let ttlCache: { at: number; value: TtlStatus } | null = null;
-  const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
   async function getTelemetry(errors: string[]): Promise<LiveTelemetry> {
     if (telemetryCache && Date.now() - telemetryCache.at < TELEMETRY_TTL_MS) return telemetryCache.value;
@@ -2438,6 +2445,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
       const obs = await opts.relay.observeGuard("api-session");
       sessionRunCounter += 1;
       const run = finalizeLiveGuardRun(obs, sessionRunCounter);
+      if (!run.verified) console.error(`[parsec-api] live guard check failed: ${run.passed}/${run.total} checks passed`);
       sessionRuns.unshift(run);
       if (sessionRuns.length > MAX_SESSION_RUNS) sessionRuns.length = MAX_SESSION_RUNS;
       recordSession({
@@ -2622,6 +2630,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
     res.setHeader("Cache-Control", "no-cache");
     return res.status(200).type("text/html").send(html);
   });
+
+  app.post("/api/client-errors", rateLimit, clientErrors(opts.reporter));
 
   app.get("/api/recovery-html", (_req, res) => {
     if (!fs.existsSync(opts.config.recoveryHtmlPath)) {

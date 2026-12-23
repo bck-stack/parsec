@@ -195,6 +195,7 @@ export async function runAgent(params: {
     } catch (e) {
       // The contract already answered: show those results even when the closing sentence is missing.
       if (steps.length === 0) throw e;
+      console.warn(`[parsec-api] the agent run ended without a closing sentence: ${e instanceof Error ? e.message : String(e)}`);
       break;
     }
     modelName = res.model;
@@ -248,7 +249,10 @@ export function createOpenRouterModel(opts: {
     const body = (await res.json()) as {
       model?: string;
       choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> } }>;
+      /** Models of services/model that failed before this answer. */
+      failures?: string[];
     };
+    if (body.failures?.length) console.warn(`[parsec-api] model gateway used a fallback: ${body.failures.join(" | ")}`);
     const msg = body.choices?.[0]?.message;
     if (!msg || (!msg.content?.trim() && !msg.tool_calls?.length)) throw new Error("the model provider returned no message");
     return {
@@ -298,6 +302,7 @@ export function firstAvailableModel(models: AgentModel[]): AgentModel {
           return await model.complete(messages, allowTools);
         } catch (e) {
           last = e;
+          console.warn(`[parsec-api] a model provider failed: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
       throw last;

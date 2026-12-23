@@ -39,6 +39,9 @@ export function normalize(out) {
   return content || toolCalls.length ? { role: "assistant", content, tool_calls: toolCalls } : null;
 }
 
+/** The OpenAI shape allows `content: null` next to `tool_calls`; the second and third model accept only text. */
+export const withTextContent = (messages) => messages.map((m) => ({ ...m, content: m?.content ?? "" }));
+
 export default {
   async fetch(request, env) {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") return json(404, { error: "not found" });
@@ -56,7 +59,7 @@ export default {
     }
     if (!Array.isArray(input.messages) || input.messages.length === 0) return json(400, { error: "messages is required" });
     const params = {
-      messages: input.messages,
+      messages: withTextContent(input.messages),
       temperature: Number(input.temperature ?? 0),
       max_tokens: Math.min(Number(input.max_tokens) || MAX_TOKENS, MAX_TOKENS),
       ...(Array.isArray(input.tools) && input.tools.length ? { tools: input.tools } : {}),
@@ -67,7 +70,7 @@ export default {
         const message = normalize(await env.AI.run(model, params));
         if (message) {
           if (failures.length) console.warn(failures.join(" | "));
-          return json(200, { model, choices: [{ index: 0, message }] });
+          return json(200, { model, choices: [{ index: 0, message }], ...(failures.length ? { failures } : {}) });
         }
         failures.push(`${model}: empty`);
       } catch (e) {

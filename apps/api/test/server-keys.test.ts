@@ -75,6 +75,24 @@ describe("model gateway", () => {
     expect(down.status).toBe(503);
   });
 
+  it("sends text content to every model, so a fallback can take over after a tool call", async () => {
+    const history = JSON.stringify({
+      messages: [
+        { role: "user", content: "Pay the supplier 0.05 XLM." },
+        { role: "assistant", content: null, tool_calls: [{ id: "call_0", type: "function", function: { name: "pay", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "call_0", content: "{}" },
+      ],
+    });
+    let calls = 0;
+    const res = await post(history, signModelRequest(SECRET, history), async (_model: string, params?: { messages: Array<{ content: unknown }> }) => {
+      if (++calls === 1) throw new Error("down");
+      if (params!.messages.some((m) => typeof m.content !== "string")) throw new Error("Type mismatch of '/messages/1/content'");
+      return { response: "Paid." };
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ choices: [{ message: { content: "Paid." } }], failures: [expect.stringContaining("down")] });
+  });
+
   it("reads both answer shapes of Workers AI", () => {
     expect(normalize({ response: "", tool_calls: [{ name: "pay", arguments: { to: "supplier" } }] })).toMatchObject({
       tool_calls: [{ id: "call_0", function: { name: "pay", arguments: '{"to":"supplier"}' } }],

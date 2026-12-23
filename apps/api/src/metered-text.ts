@@ -44,7 +44,8 @@ export function createMeteredWriter(getModel: () => AgentModel | null, opts: { p
       );
       const words = res.content.split(/\s+/).filter(Boolean).slice(0, maxWords);
       return words.length >= MIN_WORDS ? { words, model: res.model } : null;
-    } catch {
+    } catch (err) {
+      console.warn(`[parsec-api] metered text fell back to the fixed text: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
   };

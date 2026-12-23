@@ -52,10 +52,11 @@ Everything runs against live Stellar Testnet contracts (unaudited, Testnet only)
 - Vault Alpha, Beta, Gamma and 22 more are CAP-85 `ExternalRef` vaults of `parsec-fleet-manager`. One ML-DSA-65 signature (`activate_fleet_lockdown`) repoints the shared reference to `parsec-lockdown-wasm` and freezes all 25 vaults in one ledger. The cost does not grow with the fleet: `3,960,936` CPU instructions with 3 vaults and `3,960,936` with 25. Every classical and agent entry point then fails with `LockdownError #100`, while `pq_withdraw` and `pq_detach_from_fleet` keep working.
 - **The fleet guardian cannot directly withdraw funds:** it is a separate key from the vault custody guardian, and no fleet-manager entry point moves tokens. Any normal fleet upgrade it proposes waits behind a 14-day timelock (1,209,600 s) and emits an explicit on-chain `FleetUpgradeProposed` event, so the offline custody guardian of any vault can detach that vault with `pq_detach_from_fleet` before the upgrade can execute. `execute_fleet_upgrade` also fails with `FleetError #7 LockdownActive` during a lockdown; only the guardian-signed `restore_fleet_normal` lifts it.
 
-### 4. Protocol 30 Host Bug, Isolated With Live Controls
+### 4. Working Around a Protocol 30 Host Bug
 - Recording-mode simulation of any call that Vault Alpha must authorize fails inside the host: `HostError: Error(Context, InternalError)`, diagnostic `host.0.storage.try_borrow_mut failed`.
 - `scripts/prove-p30-bug-controls.mjs` isolates the cause on live Testnet ([`deployments/p30-bug-controls.json`](deployments/p30-bug-controls.json)): the same `XLM_SAC.approve` recorded against a standalone `parsec-treasury` deployed as a normal `Wasm` executable **succeeds** (Control A), and the `ExternalRef` Vault Alpha itself executes `deposit_muxed` (a `G...` account authorizes) and `get_state` in recording mode **successfully** (Control B). The failure needs both an `ExternalRef` executable and that contract authorizing itself as a CustomAccount.
-- Workaround: build the `SorobanAuthorizationEntry` explicitly, sign it (ML-DSA-65 or a CAP-71 delegate) and simulate in enforcing mode. `POST /api/demo/verify-p30-auth` re-checks the recorded proof and the bug live.
+- The host fix is [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), merged on 15 December 2026: the storage borrow stayed open while the Wasm behind the reference was loaded. As of 23 December the public Testnet RPC runs `30.0.1` (built 11 November) without it. When it is upgraded, `ExternalRef` vaults can use recording-mode clients too, and the live checks accept both results.
+- Workaround: build the `SorobanAuthorizationEntry` explicitly, sign it (ML-DSA-65 or a CAP-71 delegate) and simulate in enforcing mode. `POST /api/demo/verify-p30-auth` re-checks the recorded proof and the RPC behaviour live.
 
 ## Post-Quantum vs Classical Key Roles
 
@@ -92,7 +93,7 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
    curl -s -X POST https://parsec-treasury.onrender.com/api/demo/agent-spend -H 'content-type: application/json' -d '{"amountXlm":20}'
    ```
 6. Tab 2: `Lock All 25 Vaults (1 Ledger)`, then `Restore Normal Fleet` (the API signs only these two actions with its server-held fleet guardian key and auto-restores after 120 s). A second demo lockdown while the fleet is locked returns `409 FleetAlreadyLocked` and never moves the restore time, and a demo re-lock within 3 minutes of a restore returns `429 LockdownCooldownActive`, so one visitor cannot keep the shared fleet frozen. While the fleet is locked, every tab shows a calm lockdown banner with the countdown, so `#100` never looks like a broken app.
-7. Proof Ledger: press `Verify Live Proof on Testnet`. Rows are `PASS`, `SKIPPED` (the fresh enforcing simulation needs the offline vault guardian, which never runs on the hosted API) or `FAIL`; the recorded Testnet tx, the guardian commitment and the recording-mode bug are verified live. With a clone, `pnpm install && pnpm build && pnpm verify:live` runs the full read-only scorecard.
+7. Proof Ledger: press `Verify Live Proof on Testnet`. Rows are `PASS`, `SKIPPED` (the fresh enforcing simulation needs the offline vault guardian, which never runs on the hosted API) or `FAIL`; the recorded Testnet tx, the guardian commitment and the recording-mode behaviour are checked live. With a clone, `pnpm install && pnpm build && pnpm verify:live` runs the full read-only scorecard.
 
 ## What Is Live On-Chain vs What Is Simulated
 
@@ -223,7 +224,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 169 Rust tests (35 channel, 21 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 70 treasury, 10 types); `pnpm test` 443 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 243 `@parsec/api`, 25 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 22/22 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 169 Rust tests (35 channel, 21 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 70 treasury, 10 types); `pnpm test` 445 TypeScript tests (124 `@parsec/sdk`, 31 `@parsec/cli`, 20 `@parsec/mcp`, 244 `@parsec/api`, 26 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 23/23 checks and `pnpm verify:live` 22/22 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

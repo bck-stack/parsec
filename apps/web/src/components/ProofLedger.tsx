@@ -32,6 +32,9 @@ function CheckRow({ status, label, value, title }: { status: CheckStatus; label:
 
 const pf = (ok: boolean): CheckStatus => (ok ? "pass" : "fail");
 
+/** The known host error and a working recording mode (upstream fix deployed) are both expected results. */
+const recordingAsDocumented = (r: P30AuthVerification) => r.recordingModeBugConfirmed || r.recordingModeError === null;
+
 /** Status of the fresh enforcing-mode simulation: skipped (not failed) when the guardian is offline. */
 function enforcingStatus(result: P30AuthVerification): CheckStatus {
   if (result.liveEnforcingSimulation === "SUCCESS") return "pass";
@@ -67,9 +70,11 @@ function verifyRows(result: P30AuthVerification, plain: boolean) {
               : (result.liveEnforcingError ?? "FAILED"),
       },
       {
-        status: pf(result.recordingModeBugConfirmed),
-        label: "Recording-mode finding reproduces",
-        value: result.recordingModeError ?? "recording mode succeeded",
+        status: pf(recordingAsDocumented(result)),
+        label: "Recording mode on this RPC",
+        value: result.recordingModeBugConfirmed
+          ? `${result.recordingModeError}; fixed upstream in rs-soroban-env #1783, not on this RPC yet`
+          : (result.recordingModeError ?? "succeeds: the RPC runs the upstream fix (rs-soroban-env #1783)"),
       },
     ];
   }
@@ -96,9 +101,13 @@ function verifyRows(result: P30AuthVerification, plain: boolean) {
       title: enforcing === "fail" ? (result.liveEnforcingError ?? undefined) : undefined,
     },
     {
-      status: pf(result.recordingModeBugConfirmed),
-      label: "Quick-preview bug still reproduces",
-      value: result.recordingModeBugConfirmed ? "Yes, the quick preview still crashes" : "No, the quick preview now works",
+      status: pf(recordingAsDocumented(result)),
+      label: "Quick preview on this network node",
+      value: result.recordingModeBugConfirmed
+        ? "Still crashes: the fix exists, this node does not run it yet"
+        : result.recordingModeError === null
+          ? "Works: this node runs the fix"
+          : "Failed for another reason",
       title: result.recordingModeError ?? undefined,
     },
   ];
@@ -141,13 +150,14 @@ export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx
         <div className="min-w-0 space-y-1">
           <div className="text-xs font-semibold text-[#F59E0B]" data-testid="p30-proof-title">
             {plain
-              ? "Testnet finding: a network preview bug, and how Parsec works around it"
-              : "Protocol 30 Preview Finding: CAP-85 ExternalRef + CustomAccount"}
+              ? "A network preview bug, and how Parsec works around it"
+              : "Protocol 30 recording mode: CAP-85 ExternalRef + CustomAccount"}
           </div>
           {plain ? (
             <p className="max-w-4xl text-xs text-slate-300" data-testid="p30-proof-body">
               When the Stellar test network previews a payment that Vault Alpha itself must approve, its quick preview
-              mode crashes with an internal network error. Parsec avoids the crash: it builds the approval by hand, signs
+              mode crashes with an internal network error. Stellar's developers have fixed it, and the public node does
+              not run that version yet. Parsec does not need to wait: it builds the approval by hand, signs
               it with the vault's post-quantum guardian key, and previews it in strict mode. The vault's own approval
               check then runs on-chain and costs <span className="mono-tabular text-slate-100">{formatInt(cpu)}</span>{" "}
               units of compute.
@@ -157,8 +167,17 @@ export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx
               Recording-mode simulation of a call that Vault Alpha (a CAP-85 ExternalRef custom account) must authorize
               fails inside the host with{" "}
               <code className="mono-tabular text-[#EF4444]">HostError: Error(Context, InternalError)</code> (
-              <code className="mono-tabular text-[#EF4444]">host.0.storage.try_borrow_mut failed</code>). Workaround: build
-              the <code className="mono-tabular text-slate-200">SorobanAuthorizationEntry</code> explicitly, sign its
+              <code className="mono-tabular text-[#EF4444]">host.0.storage.try_borrow_mut failed</code>). The fix is merged
+              upstream (
+              <a
+                href="https://github.com/stellar/rs-soroban-env/pull/1783"
+                target="_blank"
+                rel="noreferrer"
+                className="underline decoration-slate-500"
+              >
+                rs-soroban-env #1783
+              </a>
+              ) but not on the public Testnet RPC yet. Workaround: build the <code className="mono-tabular text-slate-200">SorobanAuthorizationEntry</code> explicitly, sign its
               preimage with ML-DSA-65, and simulate in enforcing mode. <code className="mono-tabular">ParsecTreasury::__check_auth</code>{" "}
               then runs on-chain for <span className="mono-tabular text-slate-100">{formatInt(cpu)}</span> CPU instructions.
             </p>
@@ -208,7 +227,7 @@ export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx
             <p data-testid="p30-skip-note" className="text-slate-400">
               {plain
                 ? "The vault's post-quantum guardian key never lives on this server, so a fresh signature cannot be made here. The recorded Testnet transaction is still checked live."
-                : "SKIPPED is not a failure: the vault custody guardian stays offline by design, so the hosted API cannot sign a fresh enforcing-mode simulation. The recorded Testnet tx is verified live via RPC, the on-chain guardian commitment matches, and the recording-mode bug reproduces live. Run scripts/prove-custom-account-auth.mjs locally with the guardian seed for a fresh enforcing proof."}
+                : "SKIPPED is not a failure: the vault custody guardian stays offline by design, so the hosted API cannot sign a fresh enforcing-mode simulation. The recorded Testnet tx is verified live via RPC, the on-chain guardian commitment matches, and recording mode behaves as documented. Run scripts/prove-custom-account-auth.mjs locally with the guardian seed for a fresh enforcing proof."}
             </p>
           )}
         </div>

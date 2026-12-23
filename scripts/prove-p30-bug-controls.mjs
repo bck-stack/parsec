@@ -244,6 +244,12 @@ async function main() {
     "Control B2: VaultAlpha.get_state() - ExternalRef vault, read-only, no authorization"
   );
 
+  if (baseline.outcome === "SUCCESS") {
+    console.log("Recording mode now works for the ExternalRef vault: this RPC runs the upstream host fix (rs-soroban-env #1783).");
+    console.log(`Kept the recorded controls in ${path.relative(ROOT, OUT_PATH)}.`);
+    return;
+  }
+
   const isolated =
     baseline.outcome === "FAILED" &&
     baseline.reproducesTryBorrowMut &&

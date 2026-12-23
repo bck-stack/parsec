@@ -328,11 +328,13 @@ export interface P30AuthVerification {
   liveEnforcingError: string | null;
   /** True when recording-mode simulation still fails with `host.0.storage.try_borrow_mut`. */
   recordingModeBugConfirmed: boolean;
+  /** `null` when recording mode works, which is the case once the RPC runs the upstream host fix (rs-soroban-env #1783). */
   recordingModeError: string | null;
   /**
    * True when the recorded tx is SUCCESS and the on-chain guardian commitment matches, plus: the
-   * fresh enforcing-mode simulation passes (guardian seed configured), or the recording-mode bug
-   * reproduces live (guardian offline, simulation `SKIPPED`).
+   * fresh enforcing-mode simulation passes (guardian seed configured), or recording mode
+   * behaves as documented (guardian offline, simulation `SKIPPED`): the known host error, or success
+   * on an RPC that has the upstream fix. Any other recording-mode error is not verified.
    */
   liveRpcVerified: boolean;
   submitted: false;
@@ -1517,7 +1519,7 @@ export class LiveStellarRelay implements ParsecRelay {
         .setTimeout(60)
         .build();
 
-    // 1. Recording mode (no auth entries): the Protocol 30 preview host fails on ExternalRef accounts.
+    // 1. Recording mode (no auth entries): hosts without rs-soroban-env #1783 fail on ExternalRef accounts.
     let recordingModeBugConfirmed = false;
     let recordingModeError: string | null = null;
     const recording = await this.rpcClient.server.simulateTransaction(
@@ -1556,9 +1558,10 @@ export class LiveStellarRelay implements ParsecRelay {
         liveEnforcingError: VAULT_GUARDIAN_NOT_CONFIGURED,
         recordingModeBugConfirmed,
         recordingModeError,
-        // The recorded enforcing tx is re-verified on-chain and the recording-mode failure is
-        // reproduced live; only the fresh signature is skipped, which is not a failure.
-        liveRpcVerified: txInfo.status === "SUCCESS" && guardianCommitmentMatches && recordingModeBugConfirmed,
+        // The recorded enforcing tx is re-verified on-chain; only the fresh signature is skipped,
+        // which is not a failure. Recording mode may show the known host error or already work.
+        liveRpcVerified:
+          txInfo.status === "SUCCESS" && guardianCommitmentMatches && (recordingModeBugConfirmed || recordingModeError === null),
         submitted: false,
         xlmSpent: "0",
         latestLedger: latest.sequence,

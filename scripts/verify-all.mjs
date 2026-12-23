@@ -344,15 +344,17 @@ async function main() {
       assert(body.submitted === false && body.xlmSpent === "0", "verification must not submit");
       assert(body.txStatus === "SUCCESS", `txStatus ${body.txStatus}`);
       assert(body.guardianCommitmentMatches === true, "guardian commitment mismatch");
-      assert(body.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
+      // The public RPC may gain the upstream host fix (rs-soroban-env #1783) at any time: both results are valid.
+      assert(body.recordingModeBugConfirmed === true || body.recordingModeError === null, `unexpected recording-mode error: ${body.recordingModeError}`);
+      const recording = body.recordingModeBugConfirmed ? "recording mode still has the host error fixed in rs-soroban-env #1783" : "recording mode works (host fix live)";
       // SKIPPED (offline vault guardian, the hosted and CI default) is not a failure.
       assert(body.liveRpcVerified === true, `liveRpcVerified false (tx ${body.txStatus}, guardian ${body.guardianCommitmentMatches}, enforcing ${body.liveEnforcingSimulation})`);
       if (body.liveEnforcingSimulation === "SKIPPED") {
         assert(/PARSEC_VAULT_GUARDIAN_SEED_HEX is not configured/.test(String(body.liveEnforcingError ?? "")), "SKIPPED without the offline-guardian reason");
-        return `VERIFIED: tx SUCCESS, guardian MATCH, recording-mode bug reproduced in ${body.elapsedMs} ms (enforcing sim SKIPPED: offline vault guardian)`;
+        return `VERIFIED: tx SUCCESS, guardian MATCH, ${recording}, ${body.elapsedMs} ms (enforcing sim SKIPPED: offline vault guardian)`;
       }
       assert(body.liveEnforcingSimulation === "SUCCESS", `enforcing ${body.liveEnforcingSimulation}`);
-      return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, recording-mode bug reproduced`;
+      return `VERIFIED in ${body.elapsedMs} ms, enforcing ${body.liveEnforcingCpuInstructions.toLocaleString("en-US")} CPU, ${recording}`;
     });
 
     await check("6g. POST /mcp remote MCP (initialize, tools/list, tools/call)", async () => {

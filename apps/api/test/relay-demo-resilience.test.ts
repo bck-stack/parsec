@@ -173,7 +173,7 @@ describe("shared demo resilience: AgentHot auto top-up before a live agent spend
 });
 
 describe("verifyP30Auth without the offline vault custody guardian", () => {
-  function p30Relay(recordingError: string) {
+  function p30Relay(recordingError: string | null) {
     const relay = new LiveStellarRelay(config());
     const r = relay as unknown as {
       lookupTxStatus: ReturnType<typeof vi.fn>;
@@ -190,7 +190,11 @@ describe("verifyP30Auth without the offline vault custody guardian", () => {
     r.rpcClient.readContractView = vi.fn(async () => ({ param_set: 65, pk_hash: Buffer.from(PK_HASH, "hex") }));
     r.rpcClient.server.getLatestLedger = vi.fn(async () => ({ sequence: 1000 }));
     r.rpcClient.server.getAccount = vi.fn(async () => new Account(SPONSOR.publicKey(), "1"));
-    r.rpcClient.server.simulateTransaction = vi.fn(async () => ({ error: recordingError, events: [], latestLedger: 1000 }));
+    r.rpcClient.server.simulateTransaction = vi.fn(async () =>
+      recordingError === null
+        ? { transactionData: {}, events: [], latestLedger: 1000 }
+        : { error: recordingError, events: [], latestLedger: 1000 }
+    );
     return relay;
   }
 
@@ -204,7 +208,14 @@ describe("verifyP30Auth without the offline vault custody guardian", () => {
     expect(out).toMatchObject({ submitted: false, xlmSpent: "0", liveEnforcingCpuInstructions: 0 });
   });
 
-  it("is not verified when the recording-mode bug no longer reproduces", async () => {
+  it("stays verified when the RPC runs the upstream host fix and recording mode works", async () => {
+    const out = await p30Relay(null).verifyP30Auth();
+    expect(out.recordingModeBugConfirmed).toBe(false);
+    expect(out.recordingModeError).toBeNull();
+    expect(out.liveRpcVerified).toBe(true);
+  });
+
+  it("is not verified when recording mode fails with an unrelated error", async () => {
     const out = await p30Relay("HostError: Error(Contract, #7)").verifyP30Auth();
     expect(out.liveEnforcingSimulation).toBe("SKIPPED");
     expect(out.recordingModeBugConfirmed).toBe(false);

@@ -244,13 +244,14 @@ async function main() {
       assert(res.json.submitted === false && res.json.xlmSpent === "0", "verification must not submit");
       assert(res.json.txStatus === "SUCCESS", `txStatus ${res.json.txStatus}`);
       assert(res.json.guardianCommitmentMatches === true, "guardian commitment mismatch");
-      assert(res.json.recordingModeBugConfirmed === true, "recording-mode bug not reproduced");
+      // Valid results: the known host error, or success once the RPC runs rs-soroban-env #1783.
+      assert(res.json.recordingModeBugConfirmed === true || res.json.recordingModeError === null, `unexpected recording-mode error: ${res.json.recordingModeError}`);
       // Without the offline vault guardian seed the fresh enforcing simulation is SKIPPED (not a
-      // failure); the proof is still verified from the recorded tx, the guardian and the P30 bug.
+      // failure); the proof is still verified from the recorded tx, the guardian and recording mode.
       assert(res.json.liveRpcVerified === true, `liveRpcVerified false (tx ${res.json.txStatus}, enforcing ${res.json.liveEnforcingSimulation})`);
       if (res.json.liveEnforcingSimulation === "SKIPPED") {
         assert(/PARSEC_VAULT_GUARDIAN_SEED_HEX is not configured/.test(String(res.json.liveEnforcingError ?? "")), "SKIPPED without the offline-guardian reason");
-        return `VERIFIED: tx SUCCESS, guardian MATCH, recording-mode bug reproduced (enforcing sim SKIPPED: offline vault guardian), ${res.json.elapsedMs} ms`;
+        return `VERIFIED: tx SUCCESS, guardian MATCH, recording mode ${res.json.recordingModeBugConfirmed ? "has the known host error" : "works"} (enforcing sim SKIPPED: offline vault guardian), ${res.json.elapsedMs} ms`;
       }
       assert(res.json.liveEnforcingSimulation === "SUCCESS", `enforcing ${res.json.liveEnforcingSimulation}`);
       return `VERIFIED, ${res.json.liveEnforcingCpuInstructions} CPU, ${res.json.elapsedMs} ms`;

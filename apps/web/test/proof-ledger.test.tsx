@@ -91,6 +91,7 @@ describe("P30AuthProofCard live re-verify badges", () => {
         liveEnforcingSimulation: "FAILED",
         liveEnforcingError: "HostError: Error(Auth, InvalidAction)",
         recordingModeBugConfirmed: false,
+        recordingModeError: "HostError: Error(Contract, #7)",
         liveRpcVerified: false,
       })
     );
@@ -100,6 +101,16 @@ describe("P30AuthProofCard live re-verify badges", () => {
     expect(badge(rows[2]!).className).toContain("#EF4444");
     expect(rows[2]!.textContent).toContain("HostError: Error(Auth, InvalidAction)");
     expect(within(result).getByText("NOT VERIFIED")).toBeTruthy();
+  });
+
+  it("keeps the recording-mode row green once the RPC runs the upstream host fix", async () => {
+    for (const mode of ["technical", "plain"] as const) {
+      mockVerify(verification({ recordingModeBugConfirmed: false, recordingModeError: null }));
+      const { rows } = await verifyRows(mode);
+      expect(rows[3]!.dataset.checkStatus).toBe("pass");
+      expect(rows[3]!.textContent).toMatch(mode === "plain" ? /Works: this node runs the fix/ : /upstream fix/);
+      cleanup();
+    }
   });
 
   it("shows the API error instead of badges when verification is unavailable", async () => {

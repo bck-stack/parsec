@@ -81,7 +81,15 @@ export interface StatsInputs {
     xlm: { priceUsd: number; priceE7: string; timestampMedian: string; sourcesUsed: number; spreadBps: number } | null;
     usdc: { priceUsd: number; priceE7: string; timestampMedian: string; sourcesUsed: number; spreadBps: number; depegHealthy: boolean } | null;
   };
-  contracts: { priceGuardId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[] };
+  contracts: {
+    priceGuardId: string;
+    fleetManagerId: string;
+    channelId: string;
+    treasuryVaults: string[];
+    redstoneAdapterId?: string;
+    x402VaultId?: string;
+    fleetVaults?: string[];
+  };
   proofCount: number;
   recorded: LoadedLiveRuns;
   sessionRuns: LiveGuardRun[];
@@ -105,7 +113,7 @@ export function buildStatsPayload(i: StatsInputs) {
     ...i.sessionRuns.map((r) => runLogEntry(r, "S")),
     ...[...recorded].reverse().map((r) => runLogEntry(r, "#")),
   ].slice(0, MAX_RUN_LOG);
-  const deployedContracts = [i.contracts.priceGuardId, i.contracts.fleetManagerId, i.contracts.channelId, ...i.contracts.treasuryVaults].filter(Boolean);
+  const deployedContracts = new Set(Object.values(i.contracts).flat().filter(Boolean));
   const prices = { XLM: i.telemetry.xlm, USDC: i.telemetry.usdc };
 
   return sealStatsPayload({
@@ -114,7 +122,7 @@ export function buildStatsPayload(i: StatsInputs) {
     network: i.network,
     protocolVersion: i.telemetry.protocolVersion,
     latestLedger: i.telemetry.latestLedger,
-    contracts: { deployed: deployedContracts.length, ids: i.contracts },
+    contracts: { deployed: deployedContracts.size, ids: i.contracts },
     proofs: { count: i.proofCount, source: "deployments/testnet.json" },
     heartbeat: {
       file: "deployments/live-runs.json",

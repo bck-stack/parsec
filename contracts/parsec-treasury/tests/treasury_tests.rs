@@ -1476,7 +1476,7 @@ fn test_cap71_delegate_daily_cap_rejected_even_when_vault_policy_allows() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bounded direct SAC.transfer through the CAP-71 delegated path (x402 / MPP smart-account spend)
+// Bounded direct SAC.transfer through the CAP-71 delegated path (x402 smart-account spend)
 // ---------------------------------------------------------------------------------------------
 
 /// `SAC.transfer(vault, to, amount)` authorization context on `token`.

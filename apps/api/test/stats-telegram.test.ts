@@ -170,9 +170,9 @@ describe("GET /api/stats", () => {
     expect(s.schema).toBe("parsec-stats/v1");
     expect(s.protocolVersion).toBe(30);
     expect(s.latestLedger).toBe(6390000);
-    expect(s.contracts.deployed).toBe(6);
+    expect(s.contracts.deployed).toBe(30);
     expect(s.proofs.count).toBe(PROOF_COUNT);
-    expect(PROOF_COUNT).toBe(13);
+    expect(PROOF_COUNT).toBe(14);
     expect(s.heartbeat.recordedRuns).toBe(RECORDED_RUNS.length);
     expect(s.heartbeat.recordedRuns).toBeGreaterThanOrEqual(15);
     expect(s.heartbeat.recordedValidFingerprints).toBe(RECORDED_RUNS.length);
@@ -480,7 +480,7 @@ describe("Telegram command replies (no live token)", () => {
     expect(r.command).toBe("stats");
     expect(r.text).toContain("<b>PARSEC LIVE STATS</b>");
     expect(r.text).toContain("Ledger      <code>6,390,000</code> · Protocol <code>30</code>");
-    expect(r.text).toContain(`Contracts   <code>6</code> · Proof txs <code>${PROOF_COUNT}</code>`);
+    expect(r.text).toContain(`Contracts   <code>30</code> · Proof txs <code>${PROOF_COUNT}</code>`);
     expect(r.text).toContain(`Guard runs  <code>${RECORDED_RUNS.length}</code> (${RECORDED_RUNS.length} recorded + 0 this session)`);
     expect(r.text).toContain("TTL         <code>21/21</code> (min 30.9 days)");
     expect(r.text).toMatch(/<code>SHA-256<\/code> <code>[0-9a-f]{64}<\/code>/);

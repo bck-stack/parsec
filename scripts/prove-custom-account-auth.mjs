@@ -7,15 +7,18 @@ import {
   StellarSdk,
   authorizeEntry,
   buildPqSignatureScVal,
+  contractErrorCodeFromEvents,
+  decodeContractError,
   extractCpuInstructions,
   generatePqKeypair,
   hexToBytes,
+  parseContractErrorCode,
   signPqAction,
 } from "../packages/sdk/dist/index.js";
 
 const {
+  Account,
   Address,
-  Contract,
   Keypair,
   Operation,
   TransactionBuilder,
@@ -90,75 +93,89 @@ async function main() {
 
   const expirationLedger = latestLedger + 1000;
   const validUntil = latestLedger + 100;
-  const nonce = xdr.Int64.fromString(String(BigInt.asIntN(64, BigInt(Date.now()) * 1000n)));
+  let nonceCounter = 0n;
+  let signingMs = 0;
 
-  const args = [
-    Address.fromString(vaultAlphaId).toScVal(),
-    Address.fromString(sponsor.publicKey()).toScVal(),
-    nativeToScVal(100_000n, { type: "i128" }),
+  /**
+   * XLM_SAC.functionName(args) authorized by Vault Alpha with a guardian ML-DSA-65 signature.
+   * Recording-mode simulation of a CAP-85 ExternalRef custom account fails on Protocol 30
+   * (host.0.storage.try_borrow_mut), so the authorization entry is built explicitly and simulated
+   * in enforcing mode, which runs the real __check_auth.
+   */
+  const guardianTx = async (functionName, args) => {
+    const invokeArgs = new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(xlmSacId).toScAddress(),
+      functionName,
+      args,
+    });
+    const unsignedEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(vaultAlphaId).toScAddress(),
+          nonce: xdr.Int64.fromString(String(BigInt.asIntN(64, BigInt(Date.now()) * 1000n + nonceCounter++))),
+          signatureExpirationLedger: validUntil,
+          signature: xdr.ScVal.scvVoid(),
+        })
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(invokeArgs),
+        subInvocations: [],
+      }),
+    });
+    const signedEntry = await authorizeEntry(
+      unsignedEntry,
+      async (preimage) => {
+        const digest = new Uint8Array(sha256(Buffer.from(preimage.toXDR())));
+        const signed = signPqAction(pqKp.secretKey, "ml-dsa-65", digest);
+        signingMs = signed.durationMs;
+        return { signatureScVal: buildPqSignatureScVal(pqKp.publicKey, signed.signature) };
+      },
+      validUntil,
+      networkPassphrase
+    );
+    return new TransactionBuilder(new Account(sponsor.publicKey(), account.sequenceNumber()), {
+      fee: "100000",
+      networkPassphrase,
+    })
+      .addOperation(
+        Operation.invokeHostFunction({
+          func: xdr.HostFunction.hostFunctionTypeInvokeContract(invokeArgs),
+          auth: [signedEntry],
+        })
+      )
+      .setTimeout(60)
+      .build();
+  };
+  const vaultArg = Address.fromString(vaultAlphaId).toScVal();
+  const sponsorArg = Address.fromString(sponsor.publicKey()).toScVal();
+  const approveArgs = (amount) => [
+    vaultArg,
+    sponsorArg,
+    nativeToScVal(amount, { type: "i128" }),
     nativeToScVal(expirationLedger, { type: "u32" }),
   ];
 
-  // Build explicit SorobanAuthorizationEntry for VaultAlpha (enforcing mode).
-  // Note: On Protocol 30 Testnet preview, recording-mode simulation against a
-  // CAP-85 ExternalRef custom account hits host.0.storage.try_borrow_mut; constructing
-  // the SorobanAuthorizationEntry directly exercises real enforcing __check_auth.
-  const rootInvocation = new xdr.SorobanAuthorizedInvocation({
-    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-      new xdr.InvokeContractArgs({
-        contractAddress: Address.fromString(xlmSacId).toScAddress(),
-        functionName: "approve",
-        args,
-      })
-    ),
-    subInvocations: [],
-  });
+  // Even the guardian's own signature cannot move the time-locked reserve, neither with a direct
+  // transfer nor through an allowance. Simulated in enforcing mode, nothing is submitted.
+  const buckets = await client.getBucketBalances(vaultAlphaId, xlmSacId);
+  const intoReserve = BigInt(buckets.cold_pq) + BigInt(buckets.agent_hot) + 1n;
+  const reserveChecks = {};
+  for (const [key, functionName, args] of [
+    ["guardianTransferIntoReserve", "transfer", [vaultArg, sponsorArg, nativeToScVal(intoReserve, { type: "i128" })]],
+    ["guardianApproveIntoReserve", "approve", approveArgs(intoReserve)],
+  ]) {
+    const refused = await client.server.simulateTransaction(await guardianTx(functionName, args), undefined, "enforce");
+    const code = rpc.Api.isSimulationError(refused)
+      ? (parseContractErrorCode(String(refused.error)) ?? contractErrorCodeFromEvents(refused.events))
+      : undefined;
+    if (code !== 16) throw new Error(`${key}: expected TreasuryError #16, got ${code ?? "success"}`);
+    reserveChecks[key] = `rejected in enforcing simulation (ContractError #16 ${decodeContractError(16, "TreasuryError").qualifiedName})`;
+    console.log(`  [verify] ${key}:`, reserveChecks[key]);
+  }
 
-  const unsignedEntry = new xdr.SorobanAuthorizationEntry({
-    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-      new xdr.SorobanAddressCredentials({
-        address: Address.fromString(vaultAlphaId).toScAddress(),
-        nonce,
-        signatureExpirationLedger: validUntil,
-        signature: xdr.ScVal.scvVoid(),
-      })
-    ),
-    rootInvocation,
-  });
+  const tx = await guardianTx("approve", approveArgs(100_000n));
 
-  let signingMs = 0;
-  const signedEntry = await authorizeEntry(
-    unsignedEntry,
-    async (preimage) => {
-      const digest = new Uint8Array(sha256(Buffer.from(preimage.toXDR())));
-      const signed = signPqAction(pqKp.secretKey, "ml-dsa-65", digest);
-      signingMs = signed.durationMs;
-      return { signatureScVal: buildPqSignatureScVal(pqKp.publicKey, signed.signature) };
-    },
-    validUntil,
-    networkPassphrase
-  );
-
-  const invokeOp = Operation.invokeHostFunction({
-    func: xdr.HostFunction.hostFunctionTypeInvokeContract(
-      new xdr.InvokeContractArgs({
-        contractAddress: Address.fromString(xlmSacId).toScAddress(),
-        functionName: "approve",
-        args,
-      })
-    ),
-    auth: [signedEntry],
-  });
-
-  const tx = new TransactionBuilder(account, {
-    fee: "100000",
-    networkPassphrase,
-  })
-    .addOperation(invokeOp)
-    .setTimeout(60)
-    .build();
-
-  const sim = await client.server.simulateTransaction(tx, rpc.Api.SimulationAuthMode?.Enforce);
+  const sim = await client.server.simulateTransaction(tx, undefined, "enforce");
   if (rpc.Api.isSimulationError(sim)) {
     console.log("Enforcing sim events:", JSON.stringify(sim.events ?? [], null, 2).slice(0, 3000));
     throw new Error(`Enforcing simulation failed: ${sim.error}`);
@@ -194,6 +211,7 @@ async function main() {
 
   deploy.proofs = deploy.proofs || {};
   deploy.proofs.customAccountCheckAuth = proofEntry;
+  deploy.redteamVerification = { ...(deploy.redteamVerification ?? {}), ...reserveChecks };
   deploy.recentTxs = [
     proofEntry,
     ...(deploy.recentTxs || []).filter((t) => t.txHash !== sent.hash),

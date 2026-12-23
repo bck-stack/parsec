@@ -272,9 +272,9 @@ async function main() {
       const stats = JSON.parse(await getText(`${base}/api/stats`, "application/json"));
       assert(stats.schema === "parsec-stats/v1", `schema ${stats.schema}`);
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}, protocol ${stats.protocolVersion}`);
-      assert(stats.contracts.deployed === 6, `${stats.contracts.deployed} contracts`);
+      assert(stats.contracts.deployed === deploy.contracts.fleetVaults.length + 5, `${stats.contracts.deployed} contracts`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
-      assert(expectedProofs >= 13 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
+      assert(expectedProofs >= 14 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded fingerprint failed API re-verification");
       assert(stats.prices.XLM?.priceUsd > 0 && stats.prices.USDC?.depegHealthy === true, "live Reflector prices missing");

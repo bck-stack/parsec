@@ -17,10 +17,6 @@ const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
 
-const P30_AUTH_TX = "1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b";
-const RECOVERY_CLI_TX = "2864eb11597a3dbd67c8375715cc65a8dfba95ca5ac4e6d6d315744ab8dfc562";
-/** Proof #13: CAP-71 delegated direct XLM SAC.transfer authorized by ParsecTreasury::__check_auth. */
-const DELEGATED_TRANSFER_TX = "f752fca7f664f40b197d86520f716708cad0f22f381c6955153218e48552f89b";
 const P30_CONTROLS = path.join(ROOT, "deployments/p30-bug-controls.json");
 /** TTL floor (about 7 days); pnpm extend:ttl keeps entries near 1,050,000+ ledgers (about 60 days). */
 const MIN_TTL_LEDGERS = 120_960;
@@ -95,14 +91,26 @@ async function main() {
   const deploy = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8"));
   const server = new rpc.Server(deploy.rpcUrl);
   const c = deploy.contracts;
-  const instances = [
-    ["priceGuard", c.priceGuardId],
-    ["fleetManager", c.fleetManagerId],
-    ["channel", c.channelId],
-    ["vaultAlpha", c.treasuryVaults[0]],
-    ["vaultBeta", c.treasuryVaults[1]],
-    ["vaultGamma", c.treasuryVaults[2]],
-  ];
+  const { buildInstanceAndCodeTargets, buildPersistentDataCandidates, readLiveUntil } = await import(
+    pathToFileURL(path.join(ROOT, "scripts/lib/ttl-targets.mjs")).href
+  );
+  const targets = buildInstanceAndCodeTargets(StellarSdk, deploy);
+  const instances = targets.filter((t) => t.kind === "instance");
+  const proofTx = (key) => {
+    const hash = deploy.proofs?.[key]?.txHash;
+    assert(/^[0-9a-f]{64}$/.test(hash ?? ""), `deployments/testnet.json has no ${key} proof`);
+    return hash;
+  };
+  /** Every listed proof transaction must be SUCCESS on Testnet. */
+  const proofsSucceeded = async (...proofKeys) =>
+    Promise.all(
+      proofKeys.map(async (key) => {
+        const hash = proofTx(key);
+        const tx = await txStatus(server, hash);
+        assert(tx.status === "SUCCESS", `${key} ${short(hash)} is ${tx.status}`);
+        return `${key} ${short(hash)} SUCCESS @${tx.ledger} (${tx.via})`;
+      })
+    );
 
   await check("1. Soroban Testnet RPC on Protocol 30", async () => {
     const [network, latest] = await Promise.all([server.getNetwork(), server.getLatestLedger()]);
@@ -112,83 +120,77 @@ async function main() {
   });
 
   let ttlRows = [];
-  await check("2. 6 deployed contract instances exist", async () => {
-    const keys = instances.map(([, id]) => new Contract(id).getFootprint());
-    const res = await server.getLedgerEntries(...keys);
-    const found = new Map(res.entries.map((e) => [Buffer.from(e.key.toXDR()).toString("base64"), e]));
-    const missing = instances.filter((_, i) => !found.has(Buffer.from(keys[i].toXDR()).toString("base64")));
-    assert(missing.length === 0, `missing: ${missing.map(([n]) => n).join(", ")}`);
-    ttlRows = instances.map(([name], i) => ({
-      name,
-      remaining: found.get(Buffer.from(keys[i].toXDR()).toString("base64")).liveUntilLedgerSeq - res.latestLedger,
-    }));
-    return instances.map(([n]) => n).join(", ");
+  await check(`2. ${instances.length} deployed contract instances exist`, async () => {
+    const { latest, ttl } = await readLiveUntil(server, targets);
+    ttlRows = targets.map((t, n) => ({ name: t.name, kind: t.kind, remaining: ttl[n] === null ? null : ttl[n] - latest }));
+    const missing = ttlRows.filter((r) => r.remaining === null);
+    assert(missing.length === 0, `missing: ${missing.map((r) => r.name).join(", ")}`);
+    return `price guard, RedStone adapter, fleet manager, channel, x402 vault and ${c.fleetVaults.length} fleet vaults`;
   });
 
   await check("2b. Instance + WASM TTL >= 7 days", async () => {
-    const codeKeys = Object.entries(deploy.wasmHashes).map(([name, hash]) => [
-      `${name} wasm`,
-      xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") })),
-    ]);
-    const res = await server.getLedgerEntries(...codeKeys.map(([, k]) => k));
-    const byKey = new Map(res.entries.map((e) => [Buffer.from(e.key.toXDR()).toString("base64"), e.liveUntilLedgerSeq]));
-    const rows = [
-      ...ttlRows,
-      ...codeKeys.map(([name, k]) => ({ name, remaining: (byKey.get(Buffer.from(k.toXDR()).toString("base64")) ?? 0) - res.latestLedger })),
-    ];
-    assert(rows.length === 11, `expected 11 entries, got ${rows.length}`);
-    const low = rows.filter((r) => r.remaining < MIN_TTL_LEDGERS);
+    assert(ttlRows.length === targets.length, "TTL rows were not read");
+    const low = ttlRows.filter((r) => (r.remaining ?? 0) < MIN_TTL_LEDGERS);
     assert(low.length === 0, `below horizon: ${low.map((r) => `${r.name} (${r.remaining})`).join(", ")}; run pnpm extend:ttl`);
-    const min = Math.min(...rows.map((r) => r.remaining));
-    return `11/11 entries, min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
+    const min = Math.min(...ttlRows.map((r) => r.remaining));
+    return `${ttlRows.length}/${targets.length} entries, min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
   });
 
   await check("2c. Persistent contract data TTL >= 7 days", async () => {
-    const { buildPersistentDataCandidates, readLiveUntil } = await import(pathToFileURL(path.join(ROOT, "scripts/lib/ttl-targets.mjs")).href);
     const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
     const { latest, ttl } = await readLiveUntil(server, candidates);
     const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
-    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "channel #1 state"]) {
+    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "x402Vault AgentHot XLM", "channel #1 state"]) {
       assert(live.some((r) => r.name === critical), `critical entry ${critical} not found on-chain`);
     }
-    // Indexed registry (FleetVaultAt #0) on current deployments, the legacy FleetVaults vector before.
-    assert(
-      live.some((r) => r.name === "fleetManager FleetVaultAt #0" || r.name === "fleetManager FleetVaults registry (legacy)"),
-      "fleet registry entry not found on-chain"
-    );
+    const registered = live.filter((r) => r.name.startsWith("fleetManager FleetVaultAt #")).length;
+    assert(registered === c.fleetVaults.length, `${registered}/${c.fleetVaults.length} fleet registry entries found on-chain`);
     const low = live.filter((r) => r.remaining < MIN_TTL_LEDGERS);
     assert(low.length === 0, `below horizon: ${low.map((r) => `${r.name} (${r.remaining})`).join(", ")}; run pnpm extend:ttl`);
     const min = Math.min(...live.map((r) => r.remaining));
     return `${live.length} live data entries (vault buckets, policy, channel #1, fleet registry), min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
   });
 
-  await check("3. Reflector XLM + USDC via parsec-price-guard", async () => {
+  await check("3. Reflector + RedStone agree on XLM and USDC via parsec-price-guard", async () => {
     const client = new ParsecRpcClient({ rpcUrl: deploy.rpcUrl, networkPassphrase: deploy.networkPassphrase, priceGuardId: c.priceGuardId });
     const [xlm, usdc] = await Promise.all([client.getGuardedPriceE7("XLM"), client.getGuardedPriceE7("USDC")]);
+    const minSources = deploy.oracleQuorum.minQuorum;
+    assert(xlm.sources_used >= minSources && usdc.sources_used >= minSources, `sources used: XLM ${xlm.sources_used}, USDC ${usdc.sources_used}, quorum ${minSources}`);
     const xlmUsd = Number(xlm.price_e7) / 1e7;
     const usdcUsd = Number(usdc.price_e7) / 1e7;
     assert(xlmUsd > 0, "XLM price is not positive");
     assert(Math.abs(usdcUsd - 1) <= USDC_DEPEG_TOLERANCE, `USDC depeg: $${usdcUsd}`);
-    return `XLM $${xlmUsd.toFixed(4)}, USDC $${usdcUsd.toFixed(4)} (depeg-healthy, band $0.98 to $1.02)`;
+    return `XLM $${xlmUsd.toFixed(4)}, USDC $${usdcUsd.toFixed(4)} (depeg-healthy, band $0.98 to $1.02), ${xlm.sources_used} independent sources, spread ${xlm.spread_bps} bps`;
+  });
+
+  await check("3b. Fleet: all vaults registered, ACTIVE, and lockdown CPU does not grow with the fleet", async () => {
+    const client = new ParsecRpcClient({ rpcUrl: deploy.rpcUrl, networkPassphrase: deploy.networkPassphrase, fleetManagerId: c.fleetManagerId });
+    const status = await client.getFleetStatus();
+    assert(Number(status.fleet_size) === c.fleetVaults.length, `fleet manager reports ${status.fleet_size} vaults, recorded ${c.fleetVaults.length}`);
+    assert(status.lockdown_active === false, "the fleet is in lockdown");
+    const { vaults3, vaults25 } = deploy.fleetLockdownCpu;
+    const growth = (vaults25 - vaults3) / vaults3;
+    assert(Math.abs(growth) < 0.05, `lockdown CPU moved ${(growth * 100).toFixed(1)}% between 3 and 25 vaults`);
+    await proofsSucceeded("activateFleetLockdown", "restoreFleetNormal");
+    return `${status.fleet_size} vaults, 1 lockdown tx: ${vaults3.toLocaleString("en-US")} CPU at 3 vaults, ${vaults25.toLocaleString("en-US")} at 25 (${(growth * 100).toFixed(2)}%)`;
   });
 
   await check("4. Proof txs __check_auth + recovery pq_withdraw", async () => {
-    const [auth, recovery] = await Promise.all([txStatus(server, P30_AUTH_TX), txStatus(server, RECOVERY_CLI_TX)]);
-    assert(auth.status === "SUCCESS", `${short(P30_AUTH_TX)} is ${auth.status}`);
-    assert(recovery.status === "SUCCESS", `${short(RECOVERY_CLI_TX)} is ${recovery.status}`);
-    assert(deploy.proofs?.customAccountCheckAuth?.txHash === P30_AUTH_TX, "deployments/testnet.json __check_auth proof differs");
-    assert(deploy.proofs?.pqWithdrawRecoveryCli?.txHash === RECOVERY_CLI_TX, "deployments/testnet.json recovery proof differs");
-    return `${short(P30_AUTH_TX)} SUCCESS @${auth.ledger} (${auth.via}), ${short(RECOVERY_CLI_TX)} SUCCESS @${recovery.ledger} (${recovery.via})`;
+    const rows = await proofsSucceeded("customAccountCheckAuth", "pqWithdrawRecoveryCli");
+    const rt = deploy.redteamVerification ?? {};
+    for (const key of ["guardianTransferIntoReserve", "guardianApproveIntoReserve"]) {
+      assert(String(rt[key] ?? "").includes("ContractError #16"), `${key} not recorded as ContractError #16`);
+    }
+    return `${rows.join(", ")}; guardian transfer and approve into the locked reserve #16`;
   });
 
-  await check("4b. Proof #13: CAP-71 delegated XLM SAC.transfer (x402 / MPP smart-account shape)", async () => {
-    const proof = deploy.proofs?.delegatedSacTransfer;
-    assert(proof?.txHash === DELEGATED_TRANSFER_TX, "deployments/testnet.json Proof #13 differs");
-    const tx = await txStatus(server, DELEGATED_TRANSFER_TX);
-    assert(tx.status === "SUCCESS", `${short(DELEGATED_TRANSFER_TX)} is ${tx.status}`);
+  await check("4b. Proof #13: CAP-71 delegated XLM SAC.transfer (x402 smart-account shape)", async () => {
+    const [row] = await proofsSucceeded("delegatedSacTransfer");
+    const proof = deploy.proofs.delegatedSacTransfer;
     const hotDelta = BigInt(proof.agentHotBeforeStroops) - BigInt(proof.agentHotAfterStroops);
     assert(hotDelta === BigInt(proof.amountStroops), `AgentHot dropped ${hotDelta}, expected ${proof.amountStroops}`);
     assert(proof.delegate === deploy.agentPublicKey && proof.delegate !== deploy.sponsorPublicKey, "delegate is not the separate agent key");
+    assert(proof.recipient === deploy.merchantPublicKey, "recipient is not the independent merchant");
     const rt = deploy.redteamVerification ?? {};
     for (const [key, code] of [
       ["delegatedApprove", "#7"],
@@ -198,7 +200,21 @@ async function main() {
     ]) {
       assert(String(rt[key] ?? "").includes(`ContractError ${code}`), `${key} not recorded as ContractError ${code}`);
     }
-    return `${short(DELEGATED_TRANSFER_TX)} SUCCESS @${tx.ledger} (${tx.via}), AgentHot -${hotDelta} stroops only; approve #7, unlisted #10, beyond AgentHot #15, unregistered token #7`;
+    return `${row}, AgentHot -${hotDelta} stroops only; approve #7, unlisted #10, beyond AgentHot #15, unregistered token #7`;
+  });
+
+  await check("4d. Proof #14: x402 v2 payment from a Parsec vault", async () => {
+    const [row] = await proofsSucceeded("x402AgentPayment");
+    const proof = deploy.proofs.x402AgentPayment;
+    assert(proof.payer === c.x402VaultId && proof.payTo === deploy.merchantPublicKey, "payer or payTo differs from the deployment");
+    // The recorded hash must really be that transfer, not just any successful transaction.
+    const effects = await fetch(`${HORIZON_URL}/transactions/${proof.txHash}/operations`, { signal: AbortSignal.timeout(15_000) });
+    assert(effects.ok, `Horizon operations HTTP ${effects.status}`);
+    const changes = (await effects.json())._embedded.records.flatMap((op) => op.asset_balance_changes ?? []);
+    const moved = changes.find((x) => x.type === "transfer" && x.from === proof.payer && x.to === proof.payTo);
+    assert(moved && BigInt(Math.round(Number(moved.amount) * 1e7)) === BigInt(proof.amountStroops), "the transaction does not move the recorded amount from the vault to the merchant");
+    assert(proof.blocked.overCap.contractError.includes("#13") && proof.blocked.attackerPayTo.contractError.includes("#10"), "refusals are not recorded as #13 and #10");
+    return `${row}, ${Number(proof.amountStroops) / 1e7} XLM vault to merchant; 20 XLM refused #13, other payee refused #10`;
   });
 
   await check("4c. P30 recording-mode bug controls (live re-run of Control A)", async () => {
@@ -248,7 +264,7 @@ async function main() {
     const sdkHex = bytesToHex(buildPqWithdrawPayloadHash(proof.withdrawParams));
     assert(offlineHex === proof.payloadHashHex, `offline signer hash ${offlineHex} != recorded ${proof.payloadHashHex}`);
     assert(sdkHex === offlineHex, "SDK and offline signer payload hashes differ");
-    return `${Buffer.byteLength(html).toLocaleString("en-US")} bytes, 0 <script src>, 0 CDN, payload_hash ${short(offlineHex)} matches tx ${short(RECOVERY_CLI_TX)}`;
+    return `${Buffer.byteLength(html).toLocaleString("en-US")} bytes, 0 <script src>, 0 CDN, payload_hash ${short(offlineHex)} matches tx ${short(proof.txHash)}`;
   });
 
   await check("5b. deployments/live-runs.json: >= 15 valid SHA-256 heartbeat runs", async () => {
@@ -280,11 +296,11 @@ async function main() {
       const text = await res.text();
       assert(res.status === 200, `HTTP ${res.status}`);
       assert(res.headers.get("content-type")?.startsWith("text/plain"), `content-type ${res.headers.get("content-type")}`);
-      for (const id of [c.priceGuardId, c.fleetManagerId, c.channelId, ...c.treasuryVaults]) {
+      for (const id of [c.priceGuardId, c.redstoneAdapterId, c.fleetManagerId, c.channelId, c.x402VaultId, ...c.treasuryVaults]) {
         assert(text.includes(id), `missing contract ${id}`);
       }
       assert(!/[\u2013\u2014]/.test(text), "contains an em or en dash");
-      return `${text.length.toLocaleString("en-US")} chars, all 6 contract IDs`;
+      return `${text.length.toLocaleString("en-US")} chars, every contract ID`;
     });
 
     await check("6c. GET /skill.md", async () => {
@@ -386,8 +402,8 @@ async function main() {
       const stats = await (await fetch(`${base}/api/stats`)).json();
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
-      assert(expectedProofs >= 13, `deployments/testnet.json records only ${expectedProofs} proofs`);
-      assert(stats.contracts.deployed === 6 && stats.proofs.count === expectedProofs, `${stats.contracts.deployed} contracts, ${stats.proofs.count}/${expectedProofs} proofs`);
+      assert(expectedProofs >= 14, `deployments/testnet.json records only ${expectedProofs} proofs`);
+      assert(stats.contracts.deployed === instances.length && stats.proofs.count === expectedProofs, `${stats.contracts.deployed} contracts, ${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded run fails API re-verification");
       assert(stats.liveErrors.length === 0, `live errors: ${stats.liveErrors.join("; ")}`);

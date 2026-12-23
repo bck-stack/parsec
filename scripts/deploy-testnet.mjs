@@ -4,7 +4,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  DEMO_MPP_ED25519_SEED_HEX,
   ParsecRpcClient,
   StellarSdk,
   StreamSession,
@@ -51,6 +50,18 @@ const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 const XLM_SAC_ID = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const USDC_SAC_ID = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const REFLECTOR_ORACLE_ID = "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63";
+/** RedStone multi-feed adapter on Testnet, read through `parsec-redstone-adapter`. */
+const REDSTONE_MULTI_FEED_ID = "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3";
+/** Reflector publishes every 5 minutes; RedStone pushes on price moves and at least once a day. */
+const REFLECTOR_STALENESS_SECS = 3_600;
+const REDSTONE_STALENESS_SECS = 90_000;
+const MIN_ORACLE_QUORUM = 2;
+const MAX_ORACLE_DEVIATION_BPS = 500;
+/** Showcase vaults (Alpha, Beta, Gamma) plus empty fleet members that prove the O(1) lockdown. */
+const SHOWCASE_VAULTS = 3;
+const FLEET_SIZE = 25;
+/** The 20% reserve of every vault stays locked for 90 days. */
+const RESERVE_LOCK_SECS = 90 * 86_400;
 const CLI_ALIAS = process.env.PARSEC_STELLAR_CLI_ALIAS || "parsec-dev";
 /** Fleet upgrade timelock: 14 days (1,209,600 s). */
 const FLEET_UPGRADE_TIMELOCK_SECS = 1_209_600;
@@ -141,6 +152,16 @@ function explorerTx(txHash) {
   return `https://stellar.expert/explorer/testnet/tx/${txHash}`;
 }
 
+/** Polls a submitted transaction for up to 90 s; a failed poll is retried, never treated as a verdict. */
+async function waitForTx(server, hash) {
+  let res = { status: "NOT_FOUND" };
+  for (let i = 0; i < 75 && res.status === "NOT_FOUND"; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 1200));
+    res = await server.getTransaction(hash).catch(() => res);
+  }
+  return res;
+}
+
 async function sendAndWait(server, tx, signer) {
   const sim = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) {
@@ -155,11 +176,7 @@ async function sendAndWait(server, tx, signer) {
     throw new Error(`Send failed: ${JSON.stringify(sent.errorResult)}`);
   }
 
-  let res = await server.getTransaction(sent.hash);
-  for (let i = 0; i < 30 && res.status === "NOT_FOUND"; i++) {
-    await new Promise((r) => setTimeout(r, 1200));
-    res = await server.getTransaction(sent.hash);
-  }
+  const res = await waitForTx(server, sent.hash);
   if (res.status !== "SUCCESS") {
     throw new Error(`Tx ${sent.hash} failed with status ${res.status}`);
   }
@@ -173,6 +190,20 @@ async function invoke(server, kp, contractId, method, args) {
     .setTimeout(60)
     .build();
   return sendAndWait(server, tx, kp);
+}
+
+/** CPU instructions of a call that is only simulated, never submitted. */
+async function simulateCpu(server, kp, contractId, method, args) {
+  const acc = await server.getAccount(kp.publicKey());
+  const tx = new TransactionBuilder(acc, { fee: "100000", networkPassphrase: NETWORK_PASSPHRASE })
+    .addOperation(new Contract(contractId).call(method, ...args))
+    .setTimeout(60)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(`${method} simulation failed: ${String(sim.error).split("\n")[0]}`);
+  }
+  return extractCpuInstructions(sim);
 }
 
 /** Simulates a call that MUST fail and returns the decoded contract error. */
@@ -307,11 +338,7 @@ async function submitDelegated(server, kp, agentKp, account, contractId, method,
   if (sent.status === "ERROR") {
     throw new Error(`Send failed: ${JSON.stringify(sent.errorResult)}`);
   }
-  let res = await server.getTransaction(sent.hash);
-  for (let i = 0; i < 30 && res.status === "NOT_FOUND"; i++) {
-    await new Promise((r) => setTimeout(r, 1200));
-    res = await server.getTransaction(sent.hash);
-  }
+  const res = await waitForTx(server, sent.hash);
   if (res.status !== "SUCCESS") {
     throw new Error(`Tx ${sent.hash} failed with status ${res.status}`);
   }
@@ -337,6 +364,16 @@ async function main() {
   }
   await fundWithFriendbot(server, agent);
   console.log(`Using separate Testnet CAP-71 agent key: ${agent}`);
+
+  // Independent payee of every agent payment: neither the fee payer nor the agent.
+  const merchantSecret =
+    process.env.PARSEC_MERCHANT_SECRET || localEnv.PARSEC_MERCHANT_SECRET || Keypair.random().secret();
+  const merchant = Keypair.fromSecret(merchantSecret).publicKey();
+  if (merchant === sponsor || merchant === agent) {
+    throw new Error("PARSEC_MERCHANT_SECRET must differ from the fee payer and agent keys (role separation)");
+  }
+  await fundWithFriendbot(server, merchant);
+  console.log(`Using separate Testnet merchant key: ${merchant}`);
 
   // Two independent ML-DSA-65 guardians, never hardcoded or published. Each deployment generates
   // fresh random 32-byte seeds (unless supplied) and writes them only to the gitignored .env.
@@ -370,10 +407,13 @@ async function main() {
   if (fleetGuardianSeedHex === vaultGuardianSeedHex) {
     throw new Error("The fleet and vault guardian seeds must differ (key separation)");
   }
-  // The channel signer defaults to the public demo key so browsers and `parsec pay` can sign
-  // their own vouchers (the API only verifies them). Override for a private channel key.
+  // Private voucher signer of channel #1. The API countersigns a visitor's session vouchers with it
+  // at settlement. The all-0x0d seed of earlier deployments was public and is never reused.
+  const publishedSeed = "0d".repeat(32);
+  const localMppSeed = localEnv.PARSEC_MPP_ED25519_SEED_HEX?.toLowerCase();
   const mppSeedHex =
-    process.env.PARSEC_MPP_ED25519_SEED_HEX || localEnv.PARSEC_MPP_ED25519_SEED_HEX || DEMO_MPP_ED25519_SEED_HEX;
+    process.env.PARSEC_MPP_ED25519_SEED_HEX ||
+    (localMppSeed && localMppSeed !== publishedSeed ? localMppSeed : randomSeedHex());
   const fleetKp = generatePqKeypair("ml-dsa-65", hexToBytes(fleetGuardianSeedHex));
   const vaultKp = generatePqKeypair("ml-dsa-65", hexToBytes(vaultGuardianSeedHex));
   const mppEdKp = Keypair.fromRawEd25519Seed(Buffer.from(hexToBytes(mppSeedHex)));
@@ -394,31 +434,38 @@ async function main() {
     console.log(`  [proof] ${label}: ${txHash}`);
   }
 
-  // 1. Upload all 5 WASMs
+  // 1. Upload all 6 WASMs
   const wasmDir = path.join(ROOT, "target/wasm32v1-none/release");
-  console.log("Uploading 5 Soroban WASMs to Stellar Testnet...");
+  console.log("Uploading 6 Soroban WASMs to Stellar Testnet...");
   const wasmHashes = {
     priceGuard: stellarUpload(path.join(wasmDir, "parsec_price_guard.wasm")),
     treasury: stellarUpload(path.join(wasmDir, "parsec_treasury.wasm")),
     lockdown: stellarUpload(path.join(wasmDir, "parsec_lockdown_wasm.wasm")),
     channel: stellarUpload(path.join(wasmDir, "parsec_channel.wasm")),
     fleetManager: stellarUpload(path.join(wasmDir, "parsec_fleet_manager.wasm")),
+    redstoneAdapter: stellarUpload(path.join(wasmDir, "parsec_redstone_adapter.wasm")),
   };
   console.log("WASM Hashes:", wasmHashes);
 
-  // 2. parsec-price-guard wired to the live Reflector SEP-40 oracle
+  // 2. parsec-price-guard over two independent oracle networks: Reflector (SEP-40) and RedStone
+  // (through parsec-redstone-adapter). Both must be fresh and agree, otherwise spends fail closed.
+  // Its only admin is the ML-DSA-65 vault custody guardian.
+  console.log("Deploying parsec-redstone-adapter...");
+  const redstoneAdapterId = stellarDeploy(wasmHashes.redstoneAdapter, ["--redstone", REDSTONE_MULTI_FEED_ID]);
+  console.log("parsec-redstone-adapter:", redstoneAdapterId);
   console.log("Deploying parsec-price-guard...");
   const priceGuardId = stellarDeploy(wasmHashes.priceGuard, [
-    "--admin",
-    sponsor,
+    "--guardian",
+    JSON.stringify({ param_set: 65, pk_hash: vaultKp.pkHashHex }),
     "--oracles",
-    JSON.stringify([REFLECTOR_ORACLE_ID]),
+    JSON.stringify([
+      { oracle: REFLECTOR_ORACLE_ID, max_staleness_secs: REFLECTOR_STALENESS_SECS },
+      { oracle: redstoneAdapterId, max_staleness_secs: REDSTONE_STALENESS_SECS },
+    ]),
     "--min_quorum",
-    "1",
-    "--max_staleness_secs",
-    "3600",
+    String(MIN_ORACLE_QUORUM),
     "--max_deviation_bps",
-    "500",
+    String(MAX_ORACLE_DEVIATION_BPS),
   ]);
   console.log("parsec-price-guard:", priceGuardId);
 
@@ -455,9 +502,10 @@ async function main() {
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("hot_bps"), val: xdr.ScVal.scvU32(split.hotBps) }),
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("reserve_bps"), val: xdr.ScVal.scvU32(split.reserveBps) }),
   ]);
-  for (let i = 1; i <= 3; i++) {
+  const reserveUnlock = () => BigInt(Math.floor(Date.now() / 1000) + RESERVE_LOCK_SECS);
+  const deployFleetVault = async (i) => {
     const salt = new Uint8Array(crypto.randomBytes(32));
-    const taxUnlock = BigInt(Math.floor(Date.now() / 1000) + 86400);
+    const taxUnlock = reserveUnlock();
     const fleetNonce = BigInt((await client.getFleetStatus()).pq_nonce ?? 0);
     const deployHash = buildDeployFleetVaultPayloadHash({
       salt,
@@ -477,14 +525,15 @@ async function main() {
       signGovernance(fleetKp, fleetManagerId, "dep_vault", fleetNonce, deployHash),
     ]);
     const vaultAddr = String(scValToNative(res.returnValue));
-    vaults.push(vaultAddr);
     console.log(`Deployed Fleet Vault #${i}: ${vaultAddr}`);
-    record(null, `Deploy Fleet Vault #${i} (ML-DSA-65 dep_vault)`, txHash);
-  }
+    if (i <= SHOWCASE_VAULTS) record(null, `Deploy Fleet Vault #${i} (ML-DSA-65 dep_vault)`, txHash);
+    return vaultAddr;
+  };
+  for (let i = 1; i <= SHOWCASE_VAULTS; i++) vaults.push(await deployFleetVault(i));
   const vaultAlpha = vaults[0];
 
   // 4b. Guardian-signed token registry: agent_spend prices each SAC with its registered symbol.
-  for (const [vi, vaultId] of vaults.entries()) {
+  const registerTokens = async (vaultId, name) => {
     for (const [tokenId, symbol] of [
       [XLM_SAC_ID, "XLM"],
       [USDC_SAC_ID, "USDC"],
@@ -496,13 +545,14 @@ async function main() {
         nativeToScVal(nonce, { type: "u64" }),
         signGovernance(vaultKp, vaultId, "reg_token", nonce, buildRegisterTokenPayloadHash(tokenId, symbol)),
       ]);
-      record(null, `pq_register_token (${symbol} SAC -> "${symbol}", vault #${vi + 1})`, txHash);
+      record(null, `pq_register_token (${symbol} SAC -> "${symbol}", ${name})`, txHash);
     }
-  }
+  };
+  for (const [vi, vaultId] of vaults.entries()) await registerTokens(vaultId, `vault #${vi + 1}`);
 
   // 4c. Guardian-signed reconciler: only the sponsor (also the API relayer) may call
   // reconcile_direct_muxed_deposit, so third parties cannot attribute untracked balances.
-  for (const [vi, vaultId] of vaults.entries()) {
+  const setReconciler = async (vaultId, name) => {
     const nonce = BigInt(await client.readContractView(vaultId, "get_nonce"));
     const reconcilerScVal = Address.fromString(sponsor).toScVal();
     const payloadHash = new Uint8Array(sha256(Buffer.from(reconcilerScVal.toXDR())));
@@ -511,8 +561,27 @@ async function main() {
       nativeToScVal(nonce, { type: "u64" }),
       signGovernance(vaultKp, vaultId, "set_recon", nonce, payloadHash),
     ]);
-    record(null, `pq_set_reconciler (sponsor, vault #${vi + 1})`, txHash);
-  }
+    record(null, `pq_set_reconciler (sponsor, ${name})`, txHash);
+  };
+  for (const [vi, vaultId] of vaults.entries()) await setReconciler(vaultId, `vault #${vi + 1}`);
+
+  // 4d. x402 vault: the same treasury WASM as a normal (non-ExternalRef) contract, because x402
+  // clients simulate in recording mode and Protocol 30 cannot record an ExternalRef account yet.
+  // Agent payments from it go only to the merchant.
+  console.log("Deploying the normal-Wasm x402 vault...");
+  const x402VaultId = stellarDeploy(wasmHashes.treasury, [
+    "--guardian",
+    JSON.stringify({ param_set: 65, pk_hash: vaultKp.pkHashHex }),
+    "--price_guard",
+    priceGuardId,
+    "--default_split",
+    JSON.stringify({ cold_bps: split.coldBps, reserve_bps: split.reserveBps, hot_bps: split.hotBps }),
+    "--tax_unlock_timestamp",
+    String(reserveUnlock()),
+  ]);
+  console.log("x402 vault:", x402VaultId);
+  await registerTokens(x402VaultId, "x402 vault");
+  await setReconciler(x402VaultId, "x402 vault");
 
   // 5. parsec-channel: the deposit USD cap uses only the deploy-time price guard and the
   // guardian-registered token symbols, never caller-supplied values. The token registry guardian
@@ -565,6 +634,34 @@ async function main() {
     record(null, `deposit_muxed (Vault ${vi === 0 ? "Beta" : "Gamma"} W... #4021, 5 XLM -> 70/20/10)`, txHash);
   }
 
+  // 6c. Fund the x402 vault (100 XLM -> 70/20/10) and register the agent with a merchant-only
+  // allowlist, $1 per payment and $5 per day.
+  {
+    const { txHash } = await invoke(server, kp, x402VaultId, "deposit_muxed", [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(encodeSubAccountAddress(x402VaultId, 4021)).toScVal(),
+      Address.fromString(XLM_SAC_ID).toScVal(),
+      nativeToScVal(1_000_000_000n, { type: "i128" }),
+    ]);
+    record(null, "deposit_muxed (x402 vault W... #4021, 100 XLM -> 70/20/10)", txHash);
+    const policy = buildAgentPolicyScVal({
+      agent,
+      dailyUsdCapE7: 50_000_000n, // $5.00
+      perTxUsdCapE7: 10_000_000n, // $1.00
+      minIntervalSecs: 0n,
+      allowlist: [merchant],
+      expiresAt: BigInt(Math.floor(Date.now() / 1000)) + 86_400n * 365n,
+      revoked: false,
+    });
+    const nonce = BigInt(await client.readContractView(x402VaultId, "get_nonce"));
+    const set = await invoke(server, kp, x402VaultId, "pq_set_agent_policy", [
+      policy,
+      nativeToScVal(nonce, { type: "u64" }),
+      signGovernance(vaultKp, x402VaultId, "set_agent", nonce, new Uint8Array(sha256(Buffer.from(policy.toXDR())))),
+    ]);
+    record(null, "pq_set_agent_policy (x402 vault, $1/tx, $5/day, allowlist = merchant)", set.txHash);
+  }
+
   // 7. ML-DSA-65 signed pq_set_agent_policy + one bounded agent_spend proof
   {
     const nowSecs = BigInt(Math.floor(Date.now() / 1000));
@@ -573,7 +670,7 @@ async function main() {
       dailyUsdCapE7: 50_000_000n, // $5.00
       perTxUsdCapE7: 10_000_000n, // $1.00
       minIntervalSecs: 0n,
-      allowlist: [sponsor],
+      allowlist: [merchant],
       expiresAt: nowSecs + 86_400n * 365n,
       revoked: false,
     });
@@ -589,12 +686,12 @@ async function main() {
     const spend = await invoke(server, kp, vaultAlpha, "agent_spend", [
       Address.fromString(sponsor).toScVal(),
       Address.fromString(XLM_SAC_ID).toScVal(),
-      Address.fromString(sponsor).toScVal(),
+      Address.fromString(merchant).toScVal(),
       nativeToScVal(100_000n, { type: "i128" }),
       nativeToScVal("XLM", { type: "symbol" }),
     ]);
     const usdE7 = String(scValToNative(spend.res.returnValue));
-    record("agentSpend", "agent_spend (0.01 XLM, SEP-40 bounded)", spend.txHash, { usdE7 });
+    record("agentSpend", "agent_spend (0.01 XLM -> merchant, two-oracle USD cap)", spend.txHash, { usdE7 });
   }
 
   // 7b. Proof #12: live CAP-71 delegate_auth agent_spend. Vault Alpha authorizes its own
@@ -611,7 +708,7 @@ async function main() {
       dailyUsdCapE7: 50_000_000n, // $5.00
       perTxUsdCapE7: 10_000_000n, // $1.00
       minIntervalSecs: 0n,
-      allowlist: [sponsor],
+      allowlist: [merchant],
       expiresAt: nowSecs + 86_400n * 365n,
       revoked: false,
     });
@@ -622,14 +719,14 @@ async function main() {
       nativeToScVal(agentNonce, { type: "u64" }),
       signGovernance(vaultKp, vaultAlpha, "set_agent", agentNonce, agentPolicyHash),
     ]);
-    record(null, "pq_set_agent_policy (separate CAP-71 agent key, $1/tx, $5/day, allowlist = sponsor)", setAgent.txHash);
+    record(null, "pq_set_agent_policy (separate CAP-71 agent key, $1/tx, $5/day, allowlist = merchant)", setAgent.txHash);
 
     const vaultPolicy = buildAgentPolicyScVal({
       agent: vaultAlpha,
       dailyUsdCapE7: 50_000_000n, // $5.00
       perTxUsdCapE7: 10_000_000n, // $1.00
       minIntervalSecs: 0n,
-      allowlist: [sponsor],
+      allowlist: [merchant],
       expiresAt: nowSecs + 86_400n * 365n,
       revoked: false,
     });
@@ -645,7 +742,7 @@ async function main() {
     const spendArgs = [
       Address.fromString(vaultAlpha).toScVal(),
       Address.fromString(XLM_SAC_ID).toScVal(),
-      Address.fromString(sponsor).toScVal(),
+      Address.fromString(merchant).toScVal(),
       nativeToScVal(100_000n, { type: "i128" }),
       nativeToScVal("XLM", { type: "symbol" }),
     ];
@@ -655,14 +752,14 @@ async function main() {
     const usdE7 = String(scValToNative(delegated.res.returnValue));
     record(
       "delegatedAgentSpend",
-      "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted sponsor recipient, authorized by separate CAP-71 agent key, 0.01 XLM)",
+      "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted merchant, authorized by separate CAP-71 agent key, 0.01 XLM)",
       delegated.txHash,
       { usdE7, cpuInstructions: delegated.cpuInsns, delegate: agent }
     );
 
-    // Proof #13: a direct XLM SAC.transfer(Vault Alpha -> allowlisted sponsor, 0.05 XLM) authorized
+    // Proof #13: a direct XLM SAC.transfer(Vault Alpha -> allowlisted merchant, 0.05 XLM) authorized
     // by ParsecTreasury::__check_auth through the same CAP-71 delegated path. This is the call shape
-    // an x402 / MPP smart-account client produces when it pays straight from the vault. The vault
+    // an x402 smart-account client produces when it pays straight from the vault. The vault
     // debits AgentHot inside __check_auth, so ColdPq and TaxReserve must not change.
     const directAmount = 500_000n;
     const before = await client.getBucketBalances(vaultAlpha, XLM_SAC_ID);
@@ -675,7 +772,7 @@ async function main() {
       "transfer",
       [
         Address.fromString(vaultAlpha).toScVal(),
-        Address.fromString(sponsor).toScVal(),
+        Address.fromString(merchant).toScVal(),
         nativeToScVal(directAmount, { type: "i128" }),
       ],
       { submit: true }
@@ -694,13 +791,13 @@ async function main() {
     }
     record(
       "delegatedSacTransfer",
-      "Proof #13: Live CAP-71 delegated XLM SAC.transfer authorized by ParsecTreasury::__check_auth (Vault Alpha -> allowlisted sponsor, 0.05 XLM, x402 / MPP smart-account shape)",
+      "Proof #13: Live CAP-71 delegated XLM SAC.transfer authorized by ParsecTreasury::__check_auth (Vault Alpha -> allowlisted merchant, 0.05 XLM, x402 smart-account shape)",
       direct.txHash,
       {
         cpuInstructions: direct.cpuInsns,
         delegate: agent,
         amountStroops: directAmount.toString(),
-        recipient: sponsor,
+        recipient: merchant,
         agentHotBeforeStroops: String(before.agent_hot),
         agentHotAfterStroops: String(after.agent_hot),
         coldPqStroops: String(after.cold_pq),
@@ -738,7 +835,7 @@ async function main() {
         "transfer",
         [
           Address.fromString(vaultAlpha).toScVal(),
-          Address.fromString(sponsor).toScVal(),
+          Address.fromString(merchant).toScVal(),
           nativeToScVal(BigInt(after.agent_hot) + 1n, { type: "i128" }),
         ],
       ],
@@ -749,7 +846,7 @@ async function main() {
         "transfer",
         [
           Address.fromString(vaultAlpha).toScVal(),
-          Address.fromString(sponsor).toScVal(),
+          Address.fromString(merchant).toScVal(),
           nativeToScVal(100_000n, { type: "i128" }),
         ],
       ],
@@ -909,32 +1006,47 @@ async function main() {
   }
 
   // 10. ML-DSA-65 activate_fleet_lockdown -> verify lockdown image + #100 -> restore
+  // The CPU cost is simulated with 3 registered vaults first, then 22 more vaults join the fleet and
+  // the same call is submitted, so the two numbers show that the cost does not grow with the fleet.
   let mldsaLockdownCpu = 0;
+  let lockdownCpuAt3 = 0;
+  const fleetVaults = [...vaults];
   let lockdownVerification = null;
   {
     const status = await client.getFleetStatus();
-    const lockNonce = BigInt(status.pq_nonce ?? 0);
-    const locked = await invoke(server, kp, fleetManagerId, "activate_fleet_lockdown", [
-      nativeToScVal(lockNonce, { type: "u64" }),
+    const lockArgs = (nonce) => [
+      nativeToScVal(nonce, { type: "u64" }),
       signGovernance(
         fleetKp,
         fleetManagerId,
         "fleet_lock",
-        lockNonce,
+        nonce,
         new Uint8Array(sha256(Buffer.from("FLEET_LOCKDOWN", "utf8")))
       ),
-    ]);
+    ];
+    lockdownCpuAt3 = await simulateCpu(
+      server,
+      kp,
+      fleetManagerId,
+      "activate_fleet_lockdown",
+      lockArgs(BigInt(status.pq_nonce ?? 0))
+    );
+    console.log(`  [verify] activate_fleet_lockdown at ${vaults.length} vaults: ${lockdownCpuAt3} CPU (simulated)`);
+    for (let i = vaults.length + 1; i <= FLEET_SIZE; i++) fleetVaults.push(await deployFleetVault(i));
+    const lockNonce = BigInt((await client.getFleetStatus()).pq_nonce ?? 0);
+    const locked = await invoke(server, kp, fleetManagerId, "activate_fleet_lockdown", lockArgs(lockNonce));
     mldsaLockdownCpu = locked.cpuInsns;
     if (!(mldsaLockdownCpu > 0)) {
       throw new Error("activate_fleet_lockdown reported zero CPU instructions");
     }
-    record("activateFleetLockdown", "activate_fleet_lockdown (ML-DSA-65, 3 vaults, 1 ledger)", locked.txHash, {
+    record("activateFleetLockdown", `activate_fleet_lockdown (ML-DSA-65, ${fleetVaults.length} vaults, 1 ledger)`, locked.txHash, {
       cpuInstructions: mldsaLockdownCpu,
     });
 
-    const isLockdownImage = await client.readContractView(vaultAlpha, "is_lockdown_image");
-    if (isLockdownImage !== true) {
-      throw new Error("Vault Alpha did not switch to parsec-lockdown-wasm");
+    for (const vaultId of fleetVaults) {
+      if ((await client.readContractView(vaultId, "is_lockdown_image")) !== true) {
+        throw new Error(`Fleet vault ${vaultId} did not switch to parsec-lockdown-wasm`);
+      }
     }
     const lockedSpend = await simulateExpectError(
       server,
@@ -944,7 +1056,7 @@ async function main() {
       [
         Address.fromString(sponsor).toScVal(),
         Address.fromString(XLM_SAC_ID).toScVal(),
-        Address.fromString(sponsor).toScVal(),
+        Address.fromString(merchant).toScVal(),
         nativeToScVal(100_000n, { type: "i128" }),
         nativeToScVal("XLM", { type: "symbol" }),
       ],
@@ -955,6 +1067,7 @@ async function main() {
     }
     lockdownVerification = {
       vaultAlphaIsLockdownImage: true,
+      vaultsOnLockdownImage: fleetVaults.length,
       agentSpendDuringLockdown: `ContractError #${lockedSpend.code} (${lockedSpend.qualifiedName})`,
     };
     // Read-only views stay available on the lockdown image (guard checks never crash).
@@ -981,7 +1094,7 @@ async function main() {
         new Uint8Array(sha256(Buffer.from("FLEET_RESTORE", "utf8")))
       ),
     ]);
-    record("restoreFleetNormal", "restore_fleet_normal (ML-DSA-65, 3 vaults restored)", restored.txHash, {
+    record("restoreFleetNormal", `restore_fleet_normal (ML-DSA-65, ${fleetVaults.length} vaults restored)`, restored.txHash, {
       cpuInstructions: restored.cpuInsns,
     });
   }
@@ -992,7 +1105,7 @@ async function main() {
     const overCap = await simulateExpectError(server, kp, vaultAlpha, "agent_spend", [
       Address.fromString(sponsor).toScVal(),
       Address.fromString(XLM_SAC_ID).toScVal(),
-      Address.fromString(sponsor).toScVal(),
+      Address.fromString(merchant).toScVal(),
       nativeToScVal(100_000_000_000n, { type: "i128" }),
       nativeToScVal("XLM", { type: "symbol" }),
     ], "TreasuryError");
@@ -1017,7 +1130,7 @@ async function main() {
     const spoofed = await simulateExpectError(server, kp, vaultAlpha, "agent_spend", [
       Address.fromString(sponsor).toScVal(),
       Address.fromString(USDC_SAC_ID).toScVal(),
-      Address.fromString(sponsor).toScVal(),
+      Address.fromString(merchant).toScVal(),
       nativeToScVal(100_000n, { type: "i128" }),
       nativeToScVal("XLM", { type: "symbol" }),
     ], "TreasuryError");
@@ -1053,7 +1166,12 @@ async function main() {
     sponsorPublicKey: sponsor,
     // Separate CAP-71 delegated agent key (public key only); its secret stays in the local .env.
     agentPublicKey: agent,
+    // Independent payee of the agent payments (public key only).
+    merchantPublicKey: merchant,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
+    fleetSize: fleetVaults.length,
+    fleetLockdownCpu: { vaults3: lockdownCpuAt3, vaults25: mldsaLockdownCpu },
+    oracleQuorum: { minQuorum: MIN_ORACLE_QUORUM, sources: ["Reflector", "RedStone"] },
     // Public commitments only (SHA-256 of each ML-DSA-65 public key); the live guard check flags
     // any on-chain guardian that differs from them. `guardianPkHashHex` is the vault custody
     // guardian, kept for older readers.
@@ -1066,6 +1184,10 @@ async function main() {
       fleetManagerId,
       channelId,
       treasuryVaults: vaults,
+      fleetVaults,
+      x402VaultId,
+      redstoneAdapterId,
+      redstoneMultiFeedId: REDSTONE_MULTI_FEED_ID,
       xlmSacId: XLM_SAC_ID,
       usdcSacId: USDC_SAC_ID,
       reflectorOracleId: REFLECTOR_ORACLE_ID,
@@ -1103,6 +1225,8 @@ async function main() {
     `PARSEC_FEE_PAYER_SECRET=${secret}`,
     // Separate CAP-71 delegated agent key (Proofs #12 and #13). Local only.
     `PARSEC_AGENT_SECRET=${agentSecret}`,
+    // Independent merchant that receives the agent payments. Local only.
+    `PARSEC_MERCHANT_SECRET=${merchantSecret}`,
     `PARSEC_MPP_ED25519_SEED_HEX=${mppSeedHex}`,
     // Fleet lockdown guardian: the only guardian seed the hosted API may hold.
     `PARSEC_FLEET_GUARDIAN_SEED_HEX=${fleetGuardianSeedHex}`,

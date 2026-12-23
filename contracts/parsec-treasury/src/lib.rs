@@ -197,7 +197,7 @@ where
 /// - `agent_spend` on this vault with the vault itself as the `agent` argument;
 /// - a direct `transfer(from, to, amount)` on a guardian-registered token (`DataKey::TokenSymbol`)
 ///   with exactly 3 arguments, `from` equal to this vault and `amount > 0`. This is the bounded
-///   smart-account spend that x402 / MPP clients produce when they pay straight from the vault.
+///   smart-account spend that x402 clients produce when they pay straight from the vault.
 ///
 /// `approve`, `transfer_from`, `burn`, transfers from any other address, calls on unregistered
 /// contracts, `pq_*` governance calls and contract creation are rejected. Returns one

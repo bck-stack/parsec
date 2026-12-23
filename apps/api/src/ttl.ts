@@ -40,7 +40,12 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     ["vaultAlpha", c.treasuryVaults[0]],
     ["vaultBeta", c.treasuryVaults[1]],
     ["vaultGamma", c.treasuryVaults[2]],
+    ["x402Vault", c.x402VaultId],
+    ["redstoneAdapter", c.redstoneAdapterId],
   ];
+  (c.fleetVaults ?? []).slice(c.treasuryVaults.length).forEach((id, i) => {
+    instances.push([`fleetVault${c.treasuryVaults.length + i + 1}`, id]);
+  });
   for (const [name, id] of instances) {
     if (id) out.push({ name, kind: "instance", key: new Contract(id).getFootprint(), required: true });
   }
@@ -63,8 +68,9 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
   const sampleId = nativeToScVal(4021n, { type: "u64" });
   const add = (name: string, contractId: string, key: xdr.ScVal) =>
     out.push({ name, kind: "data", key: persistentKey(contractId, key), required: false });
-  c.treasuryVaults.forEach((vaultId, i) => {
-    const v = vaultNames[i] ?? `vault${i + 1}`;
+  const funded: Array<[string, string]> = c.treasuryVaults.map((id, i) => [vaultNames[i] ?? `vault${i + 1}`, id]);
+  if (c.x402VaultId) funded.push(["x402Vault", c.x402VaultId]);
+  funded.forEach(([v, vaultId]) => {
     add(`${v} ColdPq XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(0), xlm));
     add(`${v} TaxReserve XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(1), xlm));
     add(`${v} AgentHot XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(2), xlm));
@@ -96,7 +102,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     if (usdc) add("channel TokenSymbol USDC", c.channelId, dataKey("TokenSymbol", usdc));
   }
   if (c.fleetManagerId) {
-    c.treasuryVaults.forEach((_, i) =>
+    (c.fleetVaults ?? c.treasuryVaults).forEach((_, i) =>
       add(`fleetManager FleetVaultAt #${i}`, c.fleetManagerId, dataKey("FleetVaultAt", xdr.ScVal.scvU32(i)))
     );
     add("fleetManager FleetVaults registry (legacy)", c.fleetManagerId, dataKey("FleetVaults"));

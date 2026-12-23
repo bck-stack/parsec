@@ -1,5 +1,5 @@
-// Ledger keys whose TTL keeps the live Parsec Testnet deployment usable: the 6 contract
-// instances, the 5 WASM code entries, and the persistent contract data the demo relies on
+// Ledger keys whose TTL keeps the live Parsec Testnet deployment usable: every contract
+// instance (all fleet vaults included), the WASM code entries, and the persistent data the demo relies on
 // (vault buckets, sub-account totals, agent policies, channel #1 state, fleet registry).
 // Shared by scripts/extend-ttl.mjs and scripts/verify-all.mjs.
 
@@ -24,7 +24,15 @@ export function keyId(key) {
   return Buffer.from(key.toXDR()).toString("base64");
 }
 
-/** 6 instances + 5 WASM code entries (all must exist). */
+/** The funded vaults with their data entries: Alpha, Beta, Gamma and the x402 vault. */
+function fundedVaults(c) {
+  const names = ["vaultAlpha", "vaultBeta", "vaultGamma"];
+  const out = c.treasuryVaults.map((id, i) => [names[i] ?? `vault${i + 1}`, id]);
+  if (c.x402VaultId) out.push(["x402Vault", c.x402VaultId]);
+  return out;
+}
+
+/** Contract instances + WASM code entries (all must exist). */
 export function buildInstanceAndCodeTargets(StellarSdk, deploy) {
   const { Contract, xdr } = StellarSdk;
   const c = deploy.contracts;
@@ -35,6 +43,9 @@ export function buildInstanceAndCodeTargets(StellarSdk, deploy) {
     ["vaultAlpha", c.treasuryVaults[0]],
     ["vaultBeta", c.treasuryVaults[1]],
     ["vaultGamma", c.treasuryVaults[2]],
+    ...(c.x402VaultId ? [["x402Vault", c.x402VaultId]] : []),
+    ...(c.redstoneAdapterId ? [["redstoneAdapter", c.redstoneAdapterId]] : []),
+    ...(c.fleetVaults ?? []).slice(c.treasuryVaults.length).map((id, i) => [`fleetVault${c.treasuryVaults.length + i + 1}`, id]),
   ].map(([name, id]) => {
     if (!id) throw new Error(`deployments/testnet.json is missing the ${name} contract ID`);
     return { name, kind: "instance", ref: id, key: new Contract(id).getFootprint(), required: true };
@@ -60,7 +71,6 @@ export function buildInstanceAndCodeTargets(StellarSdk, deploy) {
 export function buildPersistentDataCandidates(StellarSdk, deploy) {
   const { Address, nativeToScVal, xdr } = StellarSdk;
   const c = deploy.contracts;
-  const vaultNames = ["vaultAlpha", "vaultBeta", "vaultGamma"];
   const xlm = Address.fromString(c.xlmSacId).toScVal();
   const usdc = c.usdcSacId ? Address.fromString(c.usdcSacId).toScVal() : null;
   const agent = deploy.sponsorPublicKey ? Address.fromString(deploy.sponsorPublicKey).toScVal() : null;
@@ -71,8 +81,7 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   const add = (name, contractId, keyScVal) =>
     out.push({ name, kind: "data", ref: contractId, key: persistentKey(StellarSdk, contractId, keyScVal), required: false });
 
-  c.treasuryVaults.forEach((vaultId, i) => {
-    const v = vaultNames[i] ?? `vault${i + 1}`;
+  fundedVaults(c).forEach(([v, vaultId]) => {
     add(`${v} ColdPq XLM`, vaultId, dataKey(StellarSdk, "BucketBalance", xdr.ScVal.scvU32(0), xlm));
     add(`${v} TaxReserve XLM`, vaultId, dataKey(StellarSdk, "BucketBalance", xdr.ScVal.scvU32(1), xlm));
     add(`${v} AgentHot XLM`, vaultId, dataKey(StellarSdk, "BucketBalance", xdr.ScVal.scvU32(2), xlm));
@@ -101,7 +110,7 @@ export function buildPersistentDataCandidates(StellarSdk, deploy) {
   // Guardian-registered (pq_register_token) token symbols: open_channel and top_up need them to price the deposit.
   add("channel TokenSymbol XLM", c.channelId, dataKey(StellarSdk, "TokenSymbol", xlm));
   if (usdc) add("channel TokenSymbol USDC", c.channelId, dataKey(StellarSdk, "TokenSymbol", usdc));
-  c.treasuryVaults.forEach((_, i) =>
+  (c.fleetVaults ?? c.treasuryVaults).forEach((_, i) =>
     add(`fleetManager FleetVaultAt #${i}`, c.fleetManagerId, dataKey(StellarSdk, "FleetVaultAt", xdr.ScVal.scvU32(i)))
   );
   add("fleetManager FleetVaults registry (legacy)", c.fleetManagerId, dataKey(StellarSdk, "FleetVaults"));

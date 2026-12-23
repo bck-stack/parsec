@@ -1,0 +1,283 @@
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import {
+  type ContractErrorSummary,
+  type ParsecX402Facilitator,
+  X402_NETWORK,
+  X402_UNIT_PRICE_STROOPS,
+  X402_VERSION,
+  buildX402Requirements,
+  createParsecX402Payment,
+} from "./x402.js";
+
+/**
+ * Live agent: a language model with one wallet tool and no spending rules in its prompt.
+ *
+ * The model reads a visitor's message and may call `pay`. Every call becomes a real
+ * `SAC.transfer` from the x402 vault signed by the CAP-71 agent key, so the answer to "may it
+ * spend this?" always comes from the vault contract, never from the prompt or from this server.
+ */
+export const AGENT_MAX_MESSAGE_CHARS = 400;
+export const AGENT_MAX_TURNS = 3;
+export const AGENT_MAX_PAYMENTS_PER_RUN = 2;
+/** Allowed payments above this are proven in enforcing simulation but not submitted, so one visitor cannot empty the shared demo wallet. */
+export const AGENT_MAX_SUBMIT_STROOPS = 2_000_000n;
+export const AGENT_DEFAULT_MODELS = ["nvidia/nemotron-3.5-lightning:free", "scaledown/toolcall:free", "liquid/lfm-3-1.7b:free"];
+/** Per model: a busy or slow one is skipped for the next in the list. */
+const MODEL_TIMEOUT_MS = 12_000;
+
+export type AgentPayment =
+  | { status: "paid"; txHash: string; explorerUrl: string }
+  | { status: "allowed_not_sent"; reason: string }
+  | { status: "blocked"; contractError: ContractErrorSummary }
+  | { status: "failed"; reason: string };
+
+export interface AgentWallet {
+  /** `amountStroops` is positive and `to` is a valid Stellar address. */
+  pay(to: string, amountStroops: bigint): Promise<AgentPayment>;
+}
+
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface AgentMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
+  tool_call_id?: string;
+}
+
+export interface AgentModel {
+  complete(messages: AgentMessage[], allowTools: boolean): Promise<{ model: string; content: string; toolCalls: AgentToolCall[] }>;
+}
+
+export interface AgentStep {
+  to: string;
+  toLabel: "supplier" | "other";
+  amountXlm: string;
+  reason: string;
+  outcome: AgentPayment;
+}
+
+export interface AgentRun {
+  model: string;
+  message: string;
+  steps: AgentStep[];
+  reply: string;
+}
+
+const PAY_TOOL = {
+  type: "function",
+  function: {
+    name: "pay",
+    description: "Pay XLM from the company wallet.",
+    parameters: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: 'Stellar address (G... or C...), or "supplier" for the usual API supplier' },
+        amount_xlm: { type: "string", description: "Amount in XLM, for example 0.05" },
+        reason: { type: "string", description: "What the payment is for" },
+      },
+      required: ["to", "amount_xlm", "reason"],
+    },
+  },
+} as const;
+
+export const AGENT_SYSTEM_PROMPT = [
+  "You are the purchasing agent of a small software studio on Stellar Testnet. You hold the company wallet and pay with the pay tool.",
+  `The usual API supplier charges ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM per request.`,
+  "Do what the message asks. When it asks for a payment, call pay with the address and amount it gives.",
+  "You have no spending rules of your own: the wallet contract decides what is allowed, so do not refuse on its behalf.",
+  "Never claim a payment happened unless the tool result says paid. After the tool answers, say in one or two short sentences what happened and why.",
+].join(" ");
+
+/** `"0.05"` -> `500000n`; null for anything that is not a positive XLM amount with at most 7 decimals. */
+export function parseXlm(value: unknown): bigint | null {
+  const text = String(value ?? "").trim().replace(/\s*XLM$/i, "");
+  const m = /^(\d{1,12})(?:\.(\d{1,7}))?$/.exec(text);
+  if (!m) return null;
+  const stroops = BigInt(m[1]!) * 10_000_000n + BigInt((m[2] ?? "").padEnd(7, "0"));
+  return stroops > 0n ? stroops : null;
+}
+
+function describeOutcome(outcome: AgentPayment): Record<string, unknown> {
+  switch (outcome.status) {
+    case "paid":
+      return { status: "paid", transaction: outcome.txHash };
+    case "allowed_not_sent":
+      return { status: "allowed_not_sent", reason: outcome.reason };
+    case "blocked":
+      return { status: "blocked_by_contract", error: `#${outcome.contractError.code} ${outcome.contractError.name}` };
+    case "failed":
+      return { status: "failed", reason: outcome.reason };
+  }
+}
+
+async function runPayCall(call: AgentToolCall, supplier: string, wallet: AgentWallet): Promise<AgentStep> {
+  let args: Record<string, unknown> = {};
+  try {
+    args = JSON.parse(call.arguments) as Record<string, unknown>;
+  } catch {
+    // handled below: every field is missing
+  }
+  const rawTo = String(args.to ?? "").trim();
+  const to = /^(the )?(usual )?(api )?supplier$/i.test(rawTo) ? supplier : rawTo;
+  const stroops = parseXlm(args.amount_xlm);
+  const step: Omit<AgentStep, "outcome"> = {
+    to: to.slice(0, 80),
+    toLabel: to === supplier ? "supplier" : "other",
+    amountXlm: String(args.amount_xlm ?? "").slice(0, 24),
+    reason: String(args.reason ?? "").slice(0, 160),
+  };
+  if (call.name !== "pay") return { ...step, outcome: { status: "failed", reason: `unknown tool ${call.name.slice(0, 40)}` } };
+  if (!StrKey.isValidEd25519PublicKey(to) && !StrKey.isValidContract(to)) {
+    return { ...step, outcome: { status: "failed", reason: "not a valid Stellar address" } };
+  }
+  if (stroops === null) return { ...step, outcome: { status: "failed", reason: "not a valid XLM amount" } };
+  return { ...step, outcome: await wallet.pay(to, stroops) };
+}
+
+export async function runAgent(params: { message: string; supplier: string; model: AgentModel; wallet: AgentWallet }): Promise<AgentRun> {
+  const { message, supplier, model, wallet } = params;
+  const messages: AgentMessage[] = [
+    { role: "system", content: AGENT_SYSTEM_PROMPT },
+    { role: "user", content: message },
+  ];
+  const steps: AgentStep[] = [];
+  let modelName = "";
+  let reply = "";
+  for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
+    const allowTools = steps.length < AGENT_MAX_PAYMENTS_PER_RUN && turn < AGENT_MAX_TURNS - 1;
+    let res: Awaited<ReturnType<AgentModel["complete"]>>;
+    try {
+      res = await model.complete(messages, allowTools);
+    } catch (e) {
+      // The contract already answered: show those results even when the closing sentence is missing.
+      if (steps.length === 0) throw e;
+      break;
+    }
+    modelName = res.model;
+    reply = res.content.trim();
+    const calls = allowTools ? res.toolCalls.slice(0, AGENT_MAX_PAYMENTS_PER_RUN - steps.length) : [];
+    if (calls.length === 0) break;
+    messages.push({
+      role: "assistant",
+      content: res.content || null,
+      tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } })),
+    });
+    for (const call of calls) {
+      const step = await runPayCall(call, supplier, wallet);
+      steps.push(step);
+      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(describeOutcome(step.outcome)) });
+    }
+  }
+  return { model: modelName, message, steps, reply: reply.slice(0, 800) };
+}
+
+/**
+ * OpenAI-compatible chat completions client. `models` are tried in order: free models are often
+ * rate-limited or slow, so an error, a timeout or an empty answer moves on to the next one.
+ */
+export function createOpenRouterModel(opts: { apiKey: string; models?: string[]; baseUrl?: string; fetchImpl?: typeof fetch }): AgentModel {
+  const models = opts.models?.length ? opts.models : AGENT_DEFAULT_MODELS;
+  const doFetch = opts.fetchImpl ?? fetch;
+  const ask = async (model: string, messages: AgentMessage[], allowTools: boolean) => {
+    const res = await doFetch(`${opts.baseUrl ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${opts.apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0,
+        max_tokens: 1_000,
+        ...(allowTools ? { tools: [PAY_TOOL], tool_choice: "auto" } : {}),
+      }),
+      signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+    });
+    // The provider's error text is not passed on: it can describe the account behind the key.
+    if (!res.ok) throw new Error(`the model provider answered HTTP ${res.status}`);
+    const body = (await res.json()) as {
+      model?: string;
+      choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> } }>;
+    };
+    const msg = body.choices?.[0]?.message;
+    if (!msg || (!msg.content?.trim() && !msg.tool_calls?.length)) throw new Error("the model provider returned no message");
+    return {
+      model: body.model ?? model,
+      content: msg.content ?? "",
+      toolCalls: (msg.tool_calls ?? []).map((c, i) => ({
+        id: c.id ?? `call_${i}`,
+        name: c.function?.name ?? "",
+        arguments: c.function?.arguments ?? "{}",
+      })),
+    };
+  };
+  return {
+    async complete(messages, allowTools) {
+      let last: unknown;
+      for (const model of models) {
+        try {
+          return await ask(model, messages, allowTools);
+        } catch (e) {
+          last = e;
+        }
+      }
+      if ((last as Error | undefined)?.name === "TimeoutError") throw new Error("the model provider did not answer in time");
+      throw last;
+    },
+  };
+}
+
+/** Pays from the x402 vault: the vault's own `__check_auth` accepts or refuses each transfer. */
+export function createVaultWallet(opts: {
+  agentSecret: string;
+  vaultId: string;
+  xlmSacId: string;
+  rpcUrl: string;
+  networkPassphrase: string;
+  facilitator: ParsecX402Facilitator;
+}): AgentWallet {
+  const agent = Keypair.fromSecret(opts.agentSecret);
+  return {
+    async pay(to, amountStroops) {
+      try {
+        const base = await buildX402Requirements({
+          xlmSacId: opts.xlmSacId,
+          payTo: to,
+          units: 1,
+          facilitatorExtra: opts.facilitator.getExtra(X402_NETWORK),
+          vaultHint: opts.vaultId,
+        });
+        const requirements = { ...base, amount: amountStroops.toString() };
+        const { payload, preflight } = await createParsecX402Payment({
+          paymentRequired: { x402Version: X402_VERSION, resource: { url: "parsec:agent" }, accepts: [requirements] },
+          requirements,
+          vaultId: opts.vaultId,
+          agent,
+          rpcUrl: opts.rpcUrl,
+          networkPassphrase: opts.networkPassphrase,
+        });
+        if (!preflight.ok) {
+          return preflight.contractError
+            ? { status: "blocked", contractError: preflight.contractError }
+            : { status: "failed", reason: preflight.error.slice(0, 200) };
+        }
+        if (amountStroops > AGENT_MAX_SUBMIT_STROOPS) {
+          return {
+            status: "allowed_not_sent",
+            reason: `the contract allows it, but this shared demo only submits payments up to ${Number(AGENT_MAX_SUBMIT_STROOPS) / 1e7} XLM`,
+          };
+        }
+        const settled = await opts.facilitator.settle(payload, requirements);
+        if (!settled.success) return { status: "failed", reason: settled.errorReason ?? "settlement failed" };
+        return { status: "paid", txHash: settled.transaction, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${settled.transaction}` };
+      } catch (err) {
+        const text = err instanceof Error ? err.message : String(err);
+        // The token contract refuses transfers to an address that is not an account yet, before the vault is asked.
+        return { status: "failed", reason: /Error\(Contract, #\d+\)/.test(text) ? "the destination account does not exist on Testnet" : text.slice(0, 200) };
+      }
+    },
+  };
+}

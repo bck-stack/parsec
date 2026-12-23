@@ -26,7 +26,7 @@ export function LockdownBanner({ lockdownActive, autoRestoreAt, busy, error, pla
   const secs = autoRestoreAt ? Math.max(0, Math.ceil((Date.parse(autoRestoreAt) - now) / 1000)) : null;
   const restoreText =
     secs === null
-      ? "Click Restore Normal Fleet to return all 3 vaults to the treasury image."
+      ? "Click Restore Normal Fleet to return every vault to the treasury image."
       : secs > 0
         ? `It auto-restores in ~${secs}s, or click Restore Normal Fleet.`
         : "The auto-restore is being submitted now; you can also click Restore Normal Fleet.";

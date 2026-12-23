@@ -1172,11 +1172,13 @@ export class LiveStellarRelay implements ParsecRelay {
       return {
         attack,
         rejected: false,
-        errorCode: "PRECONDITION_SINGLE_SOURCE",
+        errorCode: price.sources_used > 1 ? "PRECONDITION_SOURCES_AGREE" : "PRECONDITION_SINGLE_SOURCE",
         errorName: "NONE",
         diagnostic: `Live XLM quote uses ${price.sources_used} oracle source(s) with ${price.spread_bps} bps spread.`,
         explanation:
-          "The Testnet price guard is wired to a single live Reflector feed, so cross-source divergence cannot occur live. GuardError::OracleDivergence (#5) is covered by the Rust test suite with multiple mock oracles.",
+          price.sources_used > 1
+            ? "Reflector and RedStone agree right now, so the guard quotes a price. If they drift apart by more than the configured limit, it returns GuardError::OracleDivergence (#5) and every agent spend stops; the Rust suite covers that path with mock oracles."
+            : "This price guard has one live source, so cross-source divergence cannot occur live. GuardError::OracleDivergence (#5) is covered by the Rust test suite with mock oracles.",
       };
     }
 
@@ -1191,7 +1193,7 @@ export class LiveStellarRelay implements ParsecRelay {
         errorName: "NONE",
         diagnostic: "parsec-fleet-manager reports lockdown_active = false.",
         explanation:
-          "Fleet is currently NORMAL. Trigger the lockdown in Tab 3 (Emergency Freeze) first, then re-run this attack to observe LockdownError #100 (FleetEmergencyLockdown) live on-chain.",
+          "Fleet is currently NORMAL. Trigger the lockdown in Tab 2 first, then re-run this attack to observe LockdownError #100 (FleetEmergencyLockdown) live on-chain.",
       };
     }
     return this.simulateForRejection(
@@ -1200,7 +1202,7 @@ export class LiveStellarRelay implements ParsecRelay {
       "agent_spend",
       [agentScVal, tokenScVal, agentScVal, nativeToScVal(100_000n, { type: "i128" }), xlmSymbol],
       "LockdownError",
-      "The fleet ExternalRef now points at parsec_lockdown_wasm. Every classical and agent entry point on all 3 vaults aborts unconditionally; only ML-DSA pq_withdraw and pq_detach_from_fleet remain."
+      "The fleet ExternalRef now points at parsec_lockdown_wasm. Every classical and agent entry point on every fleet vault aborts unconditionally; only ML-DSA pq_withdraw and pq_detach_from_fleet remain."
     );
   }
 
@@ -1230,7 +1232,7 @@ export class LiveStellarRelay implements ParsecRelay {
       throw new Error("No treasury vault deployed");
     }
     const agent = this.agentPublicKey();
-    const recipient = params.recipient ?? agent;
+    const recipient = params.recipient ?? this.cfg.deployment.merchantPublicKey ?? agent;
     const stroops = BigInt(Math.round(params.amountXlm * 1e7));
 
     const [account, capUsd, livePrice] = await Promise.all([

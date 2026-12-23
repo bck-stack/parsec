@@ -103,6 +103,16 @@ import {
   paymentRequiredFor,
   sameRequirements,
 } from "./x402.js";
+import {
+  AGENT_MAX_MESSAGE_CHARS,
+  AGENT_MAX_SUBMIT_STROOPS,
+  AGENT_SYSTEM_PROMPT,
+  type AgentModel,
+  type AgentWallet,
+  createOpenRouterModel,
+  createVaultWallet,
+  runAgent,
+} from "./agent.js";
 
 /** Reads the recovery HTML bundle once per file version (mtime + size); null when it is not built. */
 const recoveryHtmlCache = new Map<string, { key: string; html: string }>();
@@ -140,7 +150,7 @@ export interface CreateAppOptions {
   /** Starts a non-blocking `GET /api/state` warm-up load right away (the live server sets this). */
   warmStateCache?: boolean;
   /**
-   * When a Q-Day lockdown is signed with the public demo guardian seed, schedule an automatic
+   * When a Q-Day lockdown is signed with the server-held fleet guardian key, schedule an automatic
    * guardian-signed `restore_fleet_normal` after this many milliseconds so the shared live demo
    * never stays frozen. `0` (the default) disables it; the live server passes 120 seconds.
    * A manual restore cancels the pending timer.
@@ -159,6 +169,8 @@ export interface CreateAppOptions {
    * disables settlement (402 challenges still work).
    */
   x402Facilitator?: ParsecX402Facilitator | null;
+  /** Model and wallet of `POST /api/agent/run`; null disables it, undefined builds them from the config. */
+  agentRuntime?: AgentRuntime | null;
   /** Self-service vault deploy limits (`POST /api/vaults/deploy-custom`). */
   customVaultLimits?: { perIpPerHour?: number; globalPerDay?: number };
 }
@@ -223,6 +235,16 @@ class GuardianNotConfiguredError extends Error {
     super("PARSEC_FLEET_GUARDIAN_SEED_HEX (or legacy PARSEC_GUARDIAN_SEED_HEX) is not configured on this API");
   }
 }
+
+interface AgentRuntime {
+  model: AgentModel;
+  wallet: AgentWallet;
+}
+/** Limits of the shared live agent: per visitor, per day, and waiting behind the current run. */
+const AGENT_WINDOW_MS = 10 * 60_000;
+const AGENT_RUNS_PER_WINDOW = 6;
+const AGENT_RUNS_PER_DAY = 300;
+const AGENT_MAX_WAITING = 4;
 
 export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
@@ -861,7 +883,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
   });
 
   /**
-   * Client-signed MPP stream. The client (browser Tab 1 or `parsec pay`) signs one Ed25519 voucher
+   * Client-signed MPP stream. The client (browser or `parsec pay`) signs one Ed25519 voucher
    * per token with its channel key; this server never holds that key. Each voucher must extend the
    * cursor by exactly one sequence and one token's price and must verify against the channel's
    * on-chain `commitment_ed25519_pk` before the matching token is released. The last verified
@@ -1330,6 +1352,98 @@ export function createApp(opts: CreateAppOptions): express.Express {
       },
       buckets: { before, after },
     });
+  });
+
+  // ------------------------------------------------------------------------------------------
+  // Live agent: a language model with a wallet tool. The vault contract judges every payment.
+  // ------------------------------------------------------------------------------------------
+  let agentRuntime: AgentRuntime | null | undefined = opts.agentRuntime;
+  function getAgentRuntime(): AgentRuntime | null {
+    if (agentRuntime !== undefined) return agentRuntime;
+    const { agentSecret, llmApiKey, llmModels, deployment } = opts.config;
+    const { x402VaultId, xlmSacId } = deployment.contracts;
+    const facilitator = getX402Facilitator();
+    agentRuntime =
+      agentSecret && llmApiKey && x402VaultId && facilitator && isStellarAddress(deployment.merchantPublicKey)
+        ? {
+            model: createOpenRouterModel({ apiKey: llmApiKey, models: llmModels }),
+            wallet: createVaultWallet({ agentSecret, vaultId: x402VaultId, xlmSacId, rpcUrl: opts.config.rpcUrl, networkPassphrase: opts.config.networkPassphrase, facilitator }),
+          }
+        : null;
+    return agentRuntime;
+  }
+  const agentHits = new Map<string, number[]>();
+  const agentGlobal: number[] = [];
+  let agentQueue: Promise<unknown> = Promise.resolve();
+  let agentWaiting = 0;
+
+  app.get("/api/agent", (_req, res) => {
+    const { deployment } = opts.config;
+    const attacker = (deployment.proofs?.x402AgentPayment as { blocked?: { attackerPayTo?: { payTo?: string } } } | undefined)?.blocked?.attackerPayTo?.payTo;
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({
+      enabled: getAgentRuntime() !== null,
+      vaultId: deployment.contracts.x402VaultId ?? null,
+      supplier: deployment.merchantPublicKey ?? null,
+      strangerExample: attacker ?? null,
+      maxMessageChars: AGENT_MAX_MESSAGE_CHARS,
+      maxSubmitXlm: Number(AGENT_MAX_SUBMIT_STROOPS) / 1e7,
+      systemPrompt: AGENT_SYSTEM_PROMPT,
+    });
+  });
+
+  app.post("/api/agent/run", rateLimit, async (req, res) => {
+    const parsed = z.object({ message: z.string().trim().min(1).max(AGENT_MAX_MESSAGE_CHARS) }).safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: `message must be 1 to ${AGENT_MAX_MESSAGE_CHARS} characters` });
+    const runtime = getAgentRuntime();
+    const { merchantPublicKey, contracts } = opts.config.deployment;
+    if (!runtime || !isStellarAddress(merchantPublicKey)) {
+      return res.status(503).json({ error: "The live agent is not configured on this API (PARSEC_LLM_API_KEY, PARSEC_AGENT_SECRET)" });
+    }
+    const now = Date.now();
+    const ip = req.ip || "local";
+    const recent = (agentHits.get(ip) ?? []).filter((t) => now - t < AGENT_WINDOW_MS);
+    while (agentGlobal.length > 0 && now - agentGlobal[0]! > 86_400_000) agentGlobal.shift();
+    if (recent.length >= AGENT_RUNS_PER_WINDOW || agentGlobal.length >= AGENT_RUNS_PER_DAY || agentWaiting >= AGENT_MAX_WAITING) {
+      return res.status(429).json({ error: "The shared demo agent is busy. Please try again in a few minutes." });
+    }
+    agentHits.set(ip, [...recent, now]);
+    agentGlobal.push(now);
+    const buckets = () =>
+      contracts.x402VaultId && opts.relay.getVaultBuckets ? opts.relay.getVaultBuckets(contracts.x402VaultId).catch(() => null) : Promise.resolve(null);
+    agentWaiting += 1;
+    // One run at a time: two payments signed in the same ledger would race for the same AgentHot balance.
+    const job = agentQueue.then(async () => {
+      const before = await buckets();
+      const run = await runAgent({ message: parsed.data.message, supplier: merchantPublicKey, model: runtime.model, wallet: runtime.wallet });
+      return { ...run, buckets: { before, after: await buckets() } };
+    });
+    agentQueue = job.catch(() => undefined);
+    try {
+      const result = await job;
+      for (const step of result.steps) {
+        const o = step.outcome;
+        if (o.status !== "paid" && o.status !== "blocked") continue;
+        if (o.status === "blocked") counters.spendBlocks += 1;
+        recordSession({
+          kind: o.status === "paid" ? "agent_payment" : "agent_blocked",
+          label: o.status === "paid" ? `Live agent paid ${step.amountXlm} XLM` : `Live agent refused by the vault (${o.contractError.qualifiedName})`,
+          function: "transfer",
+          contract: contracts.xlmSacId,
+          txHash: o.status === "paid" ? o.txHash : "",
+          ledger: null,
+          cpuInstructions: null,
+          detail: `pay_to=${step.to}; amount_xlm=${step.amountXlm}`,
+        });
+      }
+      if (result.steps.some((s) => s.outcome.status === "paid")) invalidateState();
+      return res.status(200).json(result);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "unknown error";
+      return res.status(502).json({ error: `The agent run failed: ${reason}` });
+    } finally {
+      agentWaiting -= 1;
+    }
   });
 
   // ------------------------------------------------------------------------------------------
@@ -2219,6 +2333,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
         fleetManagerId: contracts.fleetManagerId,
         channelId: contracts.channelId,
         treasuryVaults: contracts.treasuryVaults,
+        ...(contracts.redstoneAdapterId ? { redstoneAdapterId: contracts.redstoneAdapterId } : {}),
+        ...(contracts.x402VaultId ? { x402VaultId: contracts.x402VaultId } : {}),
+        ...(contracts.fleetVaults ? { fleetVaults: contracts.fleetVaults } : {}),
       },
       proofCount: Object.keys(opts.config.deployment.proofs ?? {}).length,
       recorded: liveRuns.load(),

@@ -244,7 +244,7 @@ export function StatsView({
             <Counter
               label={plain ? "Smart contracts live" : "Deployed contracts"}
               value={String(payload.contracts.deployed)}
-              sub="price guard, fleet manager, channel, 3 vaults"
+              sub="price guard, RedStone adapter, fleet manager, channel, vaults"
               testId="stats-contracts"
             />
             <Counter label={plain ? "Recorded proofs" : "Proof txs"} value={String(payload.proofs.count)} sub="all SUCCESS on Testnet" testId="stats-proofs" />

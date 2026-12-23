@@ -21,8 +21,9 @@ export interface DeploymentInfo {
   mldsaLockdownCpuInstructions?: number;
   sponsorPublicKey?: string;
   /**
-   * Public key of the separate Testnet CAP-71 delegated agent (Proofs #12 and #13). Its secret
-   * (`PARSEC_AGENT_SECRET`) stays in the local `.env`; the hosted API never needs it.
+   * Public key of the separate Testnet CAP-71 delegated agent (Proofs #12, #13 and #14). The API
+   * only needs its secret (`PARSEC_AGENT_SECRET`) for the optional live agent, and whoever holds
+   * it is limited by the vaults' on-chain policies.
    */
   agentPublicKey?: string;
   /**
@@ -86,6 +87,12 @@ export interface ApiConfig {
   networkPassphrase: string;
   feePayerSecret: string;
   mppEd25519SeedHex: string;
+  /** Testnet CAP-71 agent key (`PARSEC_AGENT_SECRET`) of the live agent; unset disables it. */
+  agentSecret?: string;
+  /** OpenRouter key (`PARSEC_LLM_API_KEY`) of the live agent; unset disables it. */
+  llmApiKey?: string;
+  /** Model IDs tried in order (`PARSEC_LLM_MODELS`, comma separated). */
+  llmModels?: string[];
   deployment: DeploymentInfo;
   recoveryHtmlPath: string;
   /** Directory containing the built Mission Control UI (`apps/web/dist`), if present. */
@@ -212,6 +219,9 @@ export function loadApiConfig(): ApiConfig {
     networkPassphrase: deployment.networkPassphrase,
     feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET || "",
     mppEd25519SeedHex: process.env.PARSEC_MPP_ED25519_SEED_HEX || "",
+    agentSecret: process.env.PARSEC_AGENT_SECRET?.trim() || undefined,
+    llmApiKey: process.env.PARSEC_LLM_API_KEY?.trim() || undefined,
+    llmModels: process.env.PARSEC_LLM_MODELS?.split(",").map((m) => m.trim()).filter(Boolean),
     deployment,
     recoveryHtmlPath: findRootFile("recovery/parsec-recovery.html"),
     webDistDir: fs.existsSync(webIndex) ? path.dirname(webIndex) : undefined,

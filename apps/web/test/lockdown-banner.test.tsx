@@ -51,7 +51,7 @@ describe("LockdownBanner", () => {
     const onRestore = vi.fn();
     render(<LockdownBanner {...props} lockdownActive autoRestoreAt={null} onRestore={onRestore} />);
     expect(screen.getByTestId("lockdown-banner").textContent).toContain(
-      "Click Restore Normal Fleet to return all 3 vaults to the treasury image."
+      "Click Restore Normal Fleet to return every vault to the treasury image."
     );
     fireEvent.click(screen.getByRole("button", { name: "Restore Normal Fleet" }));
     expect(onRestore).toHaveBeenCalledTimes(1);

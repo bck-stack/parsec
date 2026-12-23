@@ -17,7 +17,7 @@ import type { ParsecRelay } from "../src/relay.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const DEPLOYMENT = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8")) as DeploymentInfo;
-const P30_TX = "1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b";
+const P30_TX = "72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369";
 
 const CONFIG: ApiConfig = {
   port: 0,
@@ -178,18 +178,19 @@ describe("agent discovery documents", () => {
     expect(res.body.mpp.challenge.url).toBe("http://parsec.example:8799/api/mpp/inference");
     expect(res.body.docs.auditCsv).toBe("http://parsec.example:8799/api/audit-log.csv");
     expect(res.body.mcp.tools.map((t: { name: string }) => t.name)).toEqual(PARSEC_MCP_TOOLS.map((t) => t.name));
-    expect(Object.keys(res.body.proofs)).toHaveLength(13);
+    expect(Object.keys(res.body.proofs)).toHaveLength(14);
   });
 });
 
 describe("audit log", () => {
-  it("maps all 13 deployment proofs to their Soroban functions and contracts, newest first", () => {
+  it("maps all 14 deployment proofs to their Soroban functions and contracts, newest first", () => {
     const records = buildProofAuditRecords(DEPLOYMENT);
-    expect(records).toHaveLength(13);
-    expect(records[0]!.txHash).toBe(P30_TX);
+    expect(records).toHaveLength(14);
+    expect(records[0]!.txHash).toBe(DEPLOYMENT.proofs!.x402AgentPayment!.txHash);
     const auth = records.find((r) => r.kind === "customAccountCheckAuth")!;
     expect(auth.function).toBe("__check_auth");
-    expect(auth.cpuInstructions).toBe(4032919);
+    expect(auth.txHash).toBe(P30_TX);
+    expect(auth.cpuInstructions).toBe(4806187);
     const direct = records.find((r) => r.kind === "delegatedSacTransfer")!;
     expect(direct.function).toBe("transfer");
     expect(direct.contract).toBe(DEPLOYMENT.contracts.xlmSacId);
@@ -207,12 +208,12 @@ describe("audit log", () => {
     const res = await request(app).get("/api/audit-log");
     expect(res.status).toBe(200);
     expect(res.body.protocolVersion).toBe(30);
-    expect(res.body.counts).toEqual({ proofs: 13, session: 1, rpcEvents: 1 });
+    expect(res.body.counts).toEqual({ proofs: 14, session: 1, rpcEvents: 1 });
     expect(res.body.session[0].kind).toBe("spend_simulation");
     expect(res.body.session[0].detail).toBe("usd_e7=2231230");
     expect(res.body.rpcEvents.status).toBe("ok");
     expect(res.body.rpcEvents.records[0].label).toBe("Vault Alpha: deposit_split_event");
-    expect(res.body.records).toHaveLength(15);
+    expect(res.body.records).toHaveLength(16);
     expect(r.getRecentContractEvents).toHaveBeenCalledWith({
       contractIds: [DEPLOYMENT.contracts.treasuryVaults[0], DEPLOYMENT.contracts.fleetManagerId],
       limit: 100,
@@ -229,7 +230,7 @@ describe("audit log", () => {
     expect(res.body.rpcEvents.status).toBe("unavailable");
     expect(res.body.rpcEvents.reason).toContain("startLedger must be within the ledger range");
     expect(res.body.rpcEvents.reason).toContain("7 days");
-    expect(res.body.counts.proofs).toBe(13);
+    expect(res.body.counts.proofs).toBe(14);
   });
 
   it("times out a slow getEvents query instead of hanging", async () => {
@@ -251,7 +252,7 @@ describe("audit log", () => {
     expect(r.getRecentContractEvents).toHaveBeenCalledTimes(1);
   });
 
-  it("exports GET /api/audit-log.csv with headers, a download name and 13 proof rows", async () => {
+  it("exports GET /api/audit-log.csv with headers, a download name and 14 proof rows", async () => {
     const res = await request(createApp({ config: CONFIG, relay: relay() })).get("/api/audit-log.csv");
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toBe("text/csv; charset=utf-8");
@@ -259,7 +260,7 @@ describe("audit log", () => {
     const rows = parseCsv(res.text);
     expect(rows[0]).toEqual([...AUDIT_CSV_COLUMNS]);
     expect(rows.every((r) => r.length === AUDIT_CSV_COLUMNS.length)).toBe(true);
-    expect(rows.filter((r) => r[0] === "deployment-proof")).toHaveLength(13);
+    expect(rows.filter((r) => r[0] === "deployment-proof")).toHaveLength(14);
     const event = rows.find((r) => r[0] === "rpc-event")!;
     expect(event[9]).toBe('topics=4021|CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC; value={"amount":"30000","cold":"21000","hot":"3000","reserve":"6000"}');
   });

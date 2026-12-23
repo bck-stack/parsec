@@ -5,7 +5,7 @@ import type { P30AuthVerification } from "../src/types.js";
 
 function verification(overrides: Partial<P30AuthVerification> = {}): P30AuthVerification {
   return {
-    txHash: "1aefde95097eee43f2f9ed9e6b277813f7c32adbf5fdbf474ec95bafce822c4b",
+    txHash: "72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369",
     ledger: 123456,
     txStatus: "SUCCESS",
     txVerifiedVia: "soroban-rpc",

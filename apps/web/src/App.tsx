@@ -14,6 +14,7 @@ import {
   signVoucherBatch,
 } from "@parsec/sdk/browser";
 import { DeployOwnVault } from "./components/DeployOwnVault.js";
+import { LiveAgent } from "./components/LiveAgent.js";
 import { X402Arena } from "./components/X402Arena.js";
 import { AgentQuickConnect } from "./components/AgentQuickConnect.js";
 import { CpuCostComparison } from "./components/CpuCostComparison.js";
@@ -386,7 +387,7 @@ export default function App() {
   const [statsPayload, setStatsPayload] = useState<StatsPayload | null>(null);
   const onLiveStats = useCallback((p: StatsPayload) => setStatsPayload(p), []);
 
-  // Tab 1: MPP streaming
+  // MPP streaming
   const [prompt, setPrompt] = useState("Verify post-quantum treasury invariants on Protocol 30");
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState("");
@@ -405,14 +406,14 @@ export default function App() {
   /** `POST /api/mpp/session` id of this browser's ephemeral voucher key (sent again on settle). */
   const [mppSessionId, setMppSessionId] = useState<string | null>(null);
 
-  // Tab 2: Red-team arena
+  // Red-team arena
   const [redteamBusy, setRedteamBusy] = useState<string | null>(null);
   const [redteamResult, setRedteamResult] = useState<RedteamResult | null>(null);
   const [redteamError, setRedteamError] = useState<string | null>(null);
   const [policyBuilderOpen, setPolicyBuilderOpen] = useState(false);
   const [webhookInspectorOpen, setWebhookInspectorOpen] = useState(true);
 
-  // Tab 3: Q-Day fleet lockdown. The shared demo fleet's guardian key stays on the API server
+  // Q-Day fleet lockdown. The shared demo fleet's guardian key stays on the API server
   // (PARSEC_FLEET_GUARDIAN_SEED_HEX); this bundle never contains it.
   const [qdayBusy, setQdayBusy] = useState(false);
   const [qdayMetrics, setQdayMetrics] = useState<{
@@ -442,7 +443,7 @@ export default function App() {
   /** ISO time of the scheduled demo auto-restore (lockdown signed with the server guardian key). */
   const [autoRestoreAt, setAutoRestoreAt] = useState<string | null>(null);
 
-  // Tab 4: W... studio and offline recovery
+  // W... studio and offline recovery
   const [studioContract, setStudioContract] = useState("");
   const [studioId, setStudioId] = useState("4021");
   const [depositStroops, setDepositStroops] = useState("10000000");
@@ -997,6 +998,8 @@ export default function App() {
           onRestore={() => void executeQdayAction(true)}
         />
 
+        <LiveAgent mode={mode} />
+
         <LiveSelfTest mode={mode} />
 
         <section
@@ -1450,7 +1453,7 @@ export default function App() {
                 Emergency lockdown repoints the shared{" "}
                 <code className="mono-tabular text-slate-200">ExternalRef</code> to the pre-registered{" "}
                 <code className="mono-tabular text-[#F59E0B]">parsec_lockdown_wasm</code> in one ledger, O(1)
-                for all 3 vaults.
+                for every vault in the fleet.
               </p>
               <p className="text-[11px] leading-relaxed text-slate-400">
                 The shared demo fleet&apos;s guardian key is held by the API server, not shipped to browsers, so
@@ -1465,7 +1468,7 @@ export default function App() {
                   onClick={() => void executeQdayAction(false)}
                   className="rounded-lg bg-[#EF4444] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EF4444]/90 disabled:opacity-40"
                 >
-                  {qdayBusy && !lockdownActive ? "Signing and broadcasting..." : "Lock All 3 Vaults (1 Ledger)"}
+                  {qdayBusy && !lockdownActive ? "Signing and broadcasting..." : `Lock All ${state?.fleet?.fleetSize ?? state?.fleetSize ?? 3} Vaults (1 Ledger)`}
                 </button>
                 <button
                   type="button"
@@ -1567,7 +1570,7 @@ export default function App() {
                   </div>
                 </div>
                 <p className="text-xs text-slate-400">
-                  After locking, run the Post-Lockdown preset in Tab 2 ({copy.tabs.redteam[0].replace(/^2\. /, "")}) to see LockdownError #100 live.
+                  After locking, run the Post-Lockdown preset in Tab 1 ({copy.tabs.redteam[0].replace(/^1\. /, "")}) to see LockdownError #100 live.
                 </p>
               </Panel>
               <Panel title={copy.panels.bench}>

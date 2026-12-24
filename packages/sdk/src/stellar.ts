@@ -208,6 +208,21 @@ export const TREASURY_ERRORS: Record<number, string> = {
   22: "ReconcilerNotSet",
   23: "TooManyAllowances",
   24: "FleetLockedDown",
+  25: "TokenDecimalsUnsupported",
+  26: "PayeeIdNotAllowed",
+  27: "InvalidValidity",
+  28: "FleetNotReadable",
+  29: "TooManyPayeeIds",
+};
+
+export const SWITCH_ERRORS: Record<number, string> = {
+  1: "InvalidNonce",
+  2: "PqAuthFailed",
+  3: "ArithmeticOverflow",
+  4: "Frozen",
+  5: "SignerMissing",
+  6: "AlreadyAttached",
+  7: "NotAttached",
 };
 
 export const LOCKDOWN_ERRORS: Record<number, string> = {
@@ -269,7 +284,8 @@ export type ParsecErrorDomain =
   | "LockdownError"
   | "GuardError"
   | "ChannelError"
-  | "FleetError";
+  | "FleetError"
+  | "SwitchError";
 
 const ERROR_TABLES: Record<ParsecErrorDomain, Record<number, string>> = {
   TreasuryError: TREASURY_ERRORS,
@@ -277,6 +293,7 @@ const ERROR_TABLES: Record<ParsecErrorDomain, Record<number, string>> = {
   GuardError: GUARD_ERRORS,
   ChannelError: CHANNEL_ERRORS,
   FleetError: FLEET_ERRORS,
+  SwitchError: SWITCH_ERRORS,
 };
 
 export interface DecodedContractError {
@@ -379,35 +396,6 @@ export function buildAgentPolicyScVal(policy: AgentPolicyInput): xdr.ScVal {
   );
 }
 
-/**
- * The two guardian messages a self-service vault needs right after deployment, in nonce order:
- * `pq_set_agent_policy(policy)` at nonce 0 (tag `set_agent`) and `pq_register_token(XLM SAC, "XLM")`
- * at nonce 1 (tag `reg_token`). The browser signs both with its own ML-DSA key; the API verifies
- * them off-chain before it spends any fee and submits them unchanged.
- */
-export function buildCustomVaultGovernanceMessages(params: {
-  networkPassphrase: string;
-  contractId: string;
-  policy: AgentPolicyInput;
-  xlmSacId: string;
-}): { setAgentMessage: Uint8Array; registerTokenMessage: Uint8Array; policyHash: Uint8Array } {
-  const policyHash = new Uint8Array(hash(Buffer.from(buildAgentPolicyScVal(params.policy).toXDR())));
-  const setAgentMessage = buildPqActionMessage({
-    networkPassphrase: params.networkPassphrase,
-    contractId: params.contractId,
-    actionTag: "set_agent",
-    nonce: 0n,
-    payloadHash: policyHash,
-  });
-  const registerTokenMessage = buildPqActionMessage({
-    networkPassphrase: params.networkPassphrase,
-    contractId: params.contractId,
-    actionTag: "reg_token",
-    nonce: 1n,
-    payloadHash: buildRegisterTokenPayloadHash(params.xlmSacId, "XLM"),
-  });
-  return { setAgentMessage, registerTokenMessage, policyHash };
-}
 export interface ChannelCursor {
   channelId: string;
   lastSeq: number;

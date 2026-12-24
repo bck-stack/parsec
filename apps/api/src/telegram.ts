@@ -221,7 +221,7 @@ export const TELEGRAM_PROFILE = {
   description:
     "An AI agent holds the key to a wallet, and nobody told it what it may spend. Try to talk it into overspending.\n\n" +
     "The wallet on Stellar refuses whatever breaks its limits: $1 per payment, $5 per day, approved addresses only. Test network, test money.",
-  shortDescription: "Cap what your AI agents spend. Try to talk a live agent into overspending. Stellar Testnet.",
+  shortDescription: "Stop every AI agent you run with one signature. Try to talk a live agent into overspending.",
 } as const;
 
 /** Minimal Telegram Bot API client (messages, button answers, the bot's own profile). The token never appears in errors. */

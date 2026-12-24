@@ -21,7 +21,7 @@ function setup(over: Partial<ParsecRelay> = {}) {
   const config = {
     networkPassphrase: NETWORK,
     feePayerSecret: Keypair.random().secret(),
-    deployment: { contracts: { priceGuardId: XLM_SAC, xlmSacId: XLM_SAC }, wasmHashes: { treasury: "ab" } },
+    deployment: { contracts: { priceGuardId: XLM_SAC, xlmSacId: XLM_SAC, usdcSacId: VAULT }, wasmHashes: { treasury: "ab" } },
   } as unknown as ApiConfig;
   const app = express();
   app.use(express.json());
@@ -56,6 +56,21 @@ describe("POST /api/vaults/custom/:contractId/actions", () => {
     const out = { to: PAYEE, bucket: "ColdPq", amountStroops: "140000000" } as const;
     expect((await order({ type: "withdraw", ...out }, { type: "withdraw", ...out, tokenId: XLM_SAC, amountStroops: 140_000_000n })).status).toBe(200);
     expect(submitVaultAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("submits a one-time approval, sub-account rules and a USDC withdrawal", async () => {
+    const { order, submitVaultAction } = setup();
+    const validUntil = EXPIRES;
+    const approve = { agent: PAYEE, to: PAYEE, amountStroops: "10000000", validUntil };
+    const payment = { agent: PAYEE, to: PAYEE, tokenId: XLM_SAC, amountStroops: 10_000_000n, validUntil: BigInt(validUntil) };
+    expect((await order({ type: "approve_payment", ...approve }, { type: "approve_payment", payment })).body.method).toBe("pq_approve_payment");
+    // The same signature does not approve the amount in another token.
+    expect((await order({ type: "approve_payment", ...approve, asset: "USDC" }, { type: "approve_payment", payment })).status).toBe(401);
+    const ids = { type: "set_payee_ids", agent: PAYEE, payee: PAYEE } as const;
+    expect((await order({ ...ids, ids: ["77"] }, { ...ids, ids: [77n] })).body.method).toBe("pq_set_payee_ids");
+    const out = { to: PAYEE, bucket: "ColdPq", amountStroops: "5" } as const;
+    expect((await order({ type: "withdraw", asset: "USDC", ...out }, { type: "withdraw", ...out, tokenId: VAULT, amountStroops: 5n })).status).toBe(200);
+    expect(submitVaultAction).toHaveBeenCalledTimes(3);
   });
 
   it("spends nothing on a signature that covers other arguments, another key or an old nonce", async () => {

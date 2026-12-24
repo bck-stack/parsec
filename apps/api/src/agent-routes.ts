@@ -5,6 +5,7 @@ import {
   AGENT_MAX_MESSAGE_CHARS,
   AGENT_MAX_SUBMIT_STROOPS,
   AGENT_SYSTEM_PROMPT,
+  PRICE_SELLER,
   type AgentModel,
   type AgentWallet,
   createVaultWallet,
@@ -61,6 +62,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   const usesLocalVault = !config.agentSecret && agentSecret !== undefined;
   const feePayerSecret = config.feePayerSecret || config.local?.feePayerSecret || "";
   const withFeePayer = <T>(job: () => Promise<T>): Promise<T> => (relay.withFeePayer ? relay.withFeePayer(job) : job());
+  const seller = deployment.foreignSellers?.find((s) => s.url === PRICE_SELLER.url);
   const refusals = feePayerSecret
     ? createRefusalRecorder({ feePayerSecret, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase, submit: withFeePayer })
     : undefined;
@@ -79,13 +81,13 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     });
 
   const canPay = () => Boolean(agentSecret && merchant && xlmSacId && deps.getModel() && deps.getFacilitator());
-  const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.deployCustomVault : x402VaultId) : deps.agentRuntime !== null);
+  const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.openWallet : x402VaultId) : deps.agentRuntime !== null);
 
   // A copy without secrets: one vault per process, made on the first message and kept until exit.
   let localVault: Promise<string> | null = null;
   let localVaultId: string | null = null;
   const openLocalVault = (): Promise<string> => {
-    localVault ??= deployLocalVault({ config, relay, agent: agentPublicKey!, payee: merchant! }).then(
+    localVault ??= deployLocalVault({ config, relay, agent: agentPublicKey!, payees: [merchant!, ...(seller ? [seller.payTo] : [])] }).then(
       (id) => (localVaultId = id),
       (e: unknown) => {
         localVault = null;
@@ -155,6 +157,8 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       firstRunSetup: usesLocalVault && localVaultId === null,
       agentPublicKey,
       supplier: deployment.merchantPublicKey ?? null,
+      /** The outside company the agent can buy the XLM price from, with the address it is paid at. */
+      outsideSeller: seller ? { name: PRICE_SELLER.name, payTo: seller.payTo } : null,
       strangerExample: attacker ?? null,
       maxMessageChars: AGENT_MAX_MESSAGE_CHARS,
       systemPrompt: AGENT_SYSTEM_PROMPT,
@@ -212,6 +216,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       const queuedWallet: AgentWallet = {
         pay: (to, amountStroops) => pays(() => wallet.pay(to, amountStroops)),
         ...(wallet.buyReport ? { buyReport: (address: string, url: string) => pays(() => wallet.buyReport!(address, url)) } : {}),
+        ...(wallet.buyPrice ? { buyPrice: () => pays(() => wallet.buyPrice!()) } : {}),
       };
       const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
       const run = await runAgent({ message: parsed.data.message, supplier: merchant, model: vault.model, wallet: queuedWallet, baseUrl });
@@ -222,13 +227,13 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
         if (o.status === "blocked") deps.onBlocked();
         deps.recordSession({
           kind: o.status === "paid" ? "agent_payment" : "agent_blocked",
-          label: o.status === "paid" ? `Live agent paid ${step.amountXlm} XLM` : `Live agent refused by the vault (${o.contractError.qualifiedName})`,
+          label: o.status === "paid" ? `Live agent paid ${step.amountXlm} ${step.asset ?? "XLM"}` : `Live agent refused by the vault (${o.contractError.qualifiedName})`,
           function: "transfer",
-          contract: xlmSacId,
+          contract: step.asset ? deployment.contracts.usdcSacId : xlmSacId,
           txHash: o.txHash ?? "",
           ledger: null,
           cpuInstructions: null,
-          detail: `vault=${vaultId}; pay_to=${step.to}; amount_xlm=${step.amountXlm}`,
+          detail: `vault=${vaultId}; pay_to=${step.to}; amount=${step.amountXlm} ${step.asset ?? "XLM"}`,
         });
       }
       if (run.steps.some((s) => s.outcome.status === "paid")) {

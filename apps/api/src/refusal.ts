@@ -1,5 +1,6 @@
-import { Address, Keypair, Networks, SorobanDataBuilder, type Transaction, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
-import { readRefusal, sendSigned, withRpcRetry } from "@parsec/sdk";
+import { Address, Keypair, Networks, SorobanDataBuilder, type Transaction, TransactionBuilder, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { paymentOwnKeys, readRefusal, withRpcRetry } from "@parsec/sdk";
+import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 
 /**
  * Puts a payment the vault refuses on the ledger.
@@ -9,8 +10,9 @@ import { readRefusal, sendSigned, withRpcRetry } from "@parsec/sdk";
  * transaction, returns the same error, and the transaction is recorded as FAILED with its hash.
  *
  * A failed simulation does not return the ledger entries the check reads. They are the same as for a
- * payment that passes, so the footprint comes from the last payment of that vault that did, plus the
- * nonce of the refused authorization.
+ * payment that passes, so the footprint comes from the last payment of that vault that did, in the
+ * same token, plus the nonce of the refused authorization and the two entries that belong to one
+ * payment only (`paymentOwnKeys`).
  */
 export interface LedgerRefusal {
   txHash: string;
@@ -23,24 +25,23 @@ export interface RefusalRecorder {
   /** Keeps the footprint and resources of a payment that passed enforcing simulation. */
   remember(vaultId: string, transactionXdr: string): void;
   /** `probe` builds a small payment the vault allows; it is simulated for its footprint and never sent. */
-  record(params: { vaultId: string; transactionXdr: string; probe: () => Promise<string | null> }): Promise<LedgerRefusal | null>;
+  record(params: { vaultId: string; agent: string; transactionXdr: string; probe: () => Promise<string | null> }): Promise<LedgerRefusal | null>;
 }
 
-const INCLUSION_FEE_STROOPS = 100_000n;
-const POLL_ATTEMPTS = 30;
-/** Vaults whose footprint is kept; the oldest goes first. */
+/** Footprints that are kept, one per vault and token; the oldest goes first. */
 const REMEMBERED_VAULTS = 500;
-
-const sorobanDataOf = (tx: Transaction): xdr.SorobanTransactionData => {
-  const data = (tx.toEnvelope() as unknown as { v1: { tx: { ext: { sorobanData?: xdr.SorobanTransactionData } } } }).v1.tx.ext.sorobanData;
-  if (!data) throw new Error("the payment carries no Soroban resources");
-  return data;
-};
 
 /** Nonce of the vault's auth entry. */
 const authNonceOf = (tx: Transaction): xdr.Int64 => {
   const { auth } = tx.operations[0] as unknown as { auth: Array<{ credentials: { address: { nonce: xdr.Int64 } } }> };
   return auth[0]!.credentials.address.nonce;
+};
+
+/** Token, recipient and amount of the transfer in `tx`. */
+const transferOf = (tx: Transaction): { asset: string; payTo: string; amount: bigint } => {
+  const op = tx.operations[0] as unknown as { func: { value: { contractAddress: xdr.ScAddress; args: xdr.ScVal[] } } };
+  const { contractAddress, args } = op.func.value;
+  return { asset: Address.fromScAddress(contractAddress).toString(), payTo: Address.fromScVal(args[1]!).toString(), amount: scValToNative(args[2]!) as bigint };
 };
 
 /** The entry the host writes so that an authorization is used once. */
@@ -67,37 +68,32 @@ export function createRefusalRecorder(opts: {
 
   return {
     remember(vaultId, transactionXdr) {
-      passed.delete(vaultId);
-      passed.set(vaultId, sorobanDataOf(parse(transactionXdr)).toXDR("base64"));
+      const tx = parse(transactionXdr);
+      const key = `${vaultId}:${transferOf(tx).asset}`;
+      passed.delete(key);
+      passed.set(key, sorobanDataOf(tx).toXDR("base64"));
       if (passed.size > REMEMBERED_VAULTS) passed.delete(passed.keys().next().value!);
     },
-    async record({ vaultId, transactionXdr, probe }) {
-      if (!passed.has(vaultId)) {
+    async record({ vaultId, agent, transactionXdr, probe }) {
+      const refused = parse(transactionXdr);
+      const transfer = transferOf(refused);
+      const key = `${vaultId}:${transfer.asset}`;
+      if (!passed.has(key)) {
         const probed = await probe();
         if (!probed) return null;
         this.remember(vaultId, probed);
+        if (!passed.has(key)) return null;
       }
-      const refused = parse(transactionXdr);
-      const op = (refused.toEnvelope() as unknown as { v1: { tx: { operations: xdr.Operation[] } } }).v1.tx.operations[0]!;
-      const good = new SorobanDataBuilder(passed.get(vaultId)!);
-      const data = good.setReadWrite([...good.getReadWrite(), nonceKey(vaultId, authNonceOf(refused))]).build();
+      const good = new SorobanDataBuilder(passed.get(key)!);
+      const listed = new Set([...good.getReadOnly(), ...good.getReadWrite()].map((k) => k.toXDR("base64")));
+      const own = paymentOwnKeys({ vaultId, agent, ...transfer }).filter((k) => !listed.has(k.toXDR("base64")));
+      const data = good
+        .setReadOnly([...good.getReadOnly(), ...own])
+        .setReadWrite([...good.getReadWrite(), nonceKey(vaultId, authNonceOf(refused))])
+        .build();
 
       return opts.submit(async () => {
-        const tx = new TransactionBuilder(await server.getAccount(payer.publicKey()), {
-          fee: INCLUSION_FEE_STROOPS.toString(),
-          networkPassphrase: opts.networkPassphrase,
-        })
-          .addOperation(op)
-          .setSorobanData(data)
-          .setTimeout(60)
-          .build();
-        tx.sign(payer);
-        const { hash } = await sendSigned(server, tx);
-        let final = await server.getTransaction(hash);
-        for (let i = 0; i < POLL_ATTEMPTS && final.status === "NOT_FOUND"; i++) {
-          await new Promise((r) => setTimeout(r, 1000));
-          final = await server.getTransaction(hash);
-        }
+        const { hash, final } = await submitOperation({ server, payer, networkPassphrase: opts.networkPassphrase, operation: firstOperation(refused), data });
         if (final.status !== "FAILED") return null;
         const events = (final as { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }).diagnosticEventsXdr ?? [];
         return {

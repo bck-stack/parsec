@@ -2,9 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { Keypair } from "@stellar/stellar-sdk";
 import {
-  buildCustomVaultGovernanceMessages,
   bytesToHex,
-  computeDeployedContractId,
   generatePqKeypair,
   signPqAction,
 } from "@parsec/sdk";
@@ -161,95 +159,5 @@ describe("x402 v2 agent-service (POST /api/x402/agent-service)", () => {
       x402Facilitator: null,
     });
     expect((await request(noMerchant).post("/api/x402/agent-service").send({})).status).toBe(503);
-  });
-});
-
-describe("Deploy Your Own Vault (POST /api/vaults/deploy-custom)", () => {
-  const guardian = generatePqKeypair("ml-dsa-65");
-  const agent = Keypair.random().publicKey();
-  const recipient = Keypair.random().publicKey();
-
-  function signedBody(overrides: Record<string, unknown> = {}) {
-    const salt = new Uint8Array(32).map((_, i) => i + 1);
-    const contractId = computeDeployedContractId({ deployer: FEE_PAYER.publicKey(), salt, networkPassphrase: PASSPHRASE });
-    const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 7 * 86_400);
-    const policy = {
-      agent,
-      dailyUsdCapE7: 50_000_000n,
-      perTxUsdCapE7: 10_000_000n,
-      minIntervalSecs: 0n,
-      allowlist: [recipient],
-      expiresAt,
-      revoked: false,
-      keySigns: true,
-    };
-    const msgs = buildCustomVaultGovernanceMessages({ networkPassphrase: PASSPHRASE, contractId, policy, xlmSacId: XLM_SAC });
-    return {
-      saltHex: bytesToHex(salt),
-      contractId,
-      guardianPublicKeyHex: bytesToHex(guardian.publicKey),
-      perTxUsd: 1,
-      dailyUsd: 5,
-      agent,
-      allowlist: [recipient],
-      expiresAt: expiresAt.toString(),
-      setAgentSigHex: bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", msgs.setAgentMessage).signature),
-      registerTokenSigHex: bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", msgs.registerTokenMessage).signature),
-      ...overrides,
-    };
-  }
-
-  it("publishes the deploy parameters", async () => {
-    const app = createApp({ config: CONFIG, relay: relay({ deployCustomVault: vi.fn() } as Partial<ParsecRelay>) });
-    const res = await request(app).get("/api/vaults/deploy-custom");
-    expect(res.body).toMatchObject({ deployer: FEE_PAYER.publicKey(), xlmSacId: XLM_SAC, guardianAlgorithm: "ml-dsa-65", enabled: true });
-  });
-
-  it("verifies the visitor's ML-DSA-65 signatures off-chain, then deploys", async () => {
-    const deployCustomVault = vi.fn(async (p: { expectedContractId: string }) => ({
-      contractId: p.expectedContractId,
-      explorerUrl: "",
-      executable: "contractExecutableWasm" as const,
-      wasmHash: "ab".repeat(32),
-      txs: [{ label: "createCustomContract", txHash: "ef".repeat(32), explorerUrl: "" }],
-    }));
-    const app = createApp({ config: CONFIG, relay: relay({ deployCustomVault } as Partial<ParsecRelay>) });
-    const body = signedBody();
-    const res = await request(app).post("/api/vaults/deploy-custom").send(body);
-    expect(res.status).toBe(201);
-    expect(res.body.contractId).toBe(body.contractId);
-    expect(res.body.guardianPkHashHex).toBe(guardian.pkHashHex);
-    const call = deployCustomVault.mock.calls[0]![0] as unknown as { policy: { perTxUsdCapE7: bigint }; guardianPkHashHex: string };
-    expect(call.policy.perTxUsdCapE7).toBe(10_000_000n);
-    expect(call.guardianPkHashHex).toBe(guardian.pkHashHex);
-  });
-
-  it("rejects forged signatures, wrong contract IDs, bad caps and then rate-limits", async () => {
-    const deployCustomVault = vi.fn(async (p: { expectedContractId: string }) => ({
-      contractId: p.expectedContractId,
-      explorerUrl: "",
-      executable: "contractExecutableWasm" as const,
-      wasmHash: "",
-      txs: [],
-    }));
-    const app = createApp({
-      config: CONFIG,
-      relay: relay({ deployCustomVault } as Partial<ParsecRelay>),
-      customVaultLimits: { perIpPerHour: 1, globalPerDay: 10 },
-    });
-    const good = signedBody();
-    const forged = { ...good, perTxUsd: 2 }; // signatures cover a $1 policy
-    expect((await request(app).post("/api/vaults/deploy-custom").send(forged)).status).toBe(401);
-    expect((await request(app).post("/api/vaults/deploy-custom").send({ ...good, contractId: X402_VAULT })).status).toBe(400);
-    expect((await request(app).post("/api/vaults/deploy-custom").send({ ...good, perTxUsd: 500 })).status).toBe(400);
-    expect((await request(app).post("/api/vaults/deploy-custom").send({ ...good, dailyUsd: 0.5 })).status).toBe(400);
-    expect(deployCustomVault).not.toHaveBeenCalled();
-    expect((await request(app).post("/api/vaults/deploy-custom").send(good)).status).toBe(201);
-    expect((await request(app).post("/api/vaults/deploy-custom").send(good)).status).toBe(429);
-  });
-
-  it("returns 503 when no fee payer is configured", async () => {
-    const app = createApp({ config: { ...CONFIG, feePayerSecret: "" }, relay: relay({ deployCustomVault: vi.fn() } as Partial<ParsecRelay>) });
-    expect((await request(app).post("/api/vaults/deploy-custom").send(signedBody())).status).toBe(503);
   });
 });

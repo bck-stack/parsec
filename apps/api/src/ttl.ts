@@ -2,13 +2,15 @@ import { Address, Contract, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import type { DeploymentInfo } from "./config.js";
 
 /**
- * Ledger keys that keep the live deployment usable. Mirrors `scripts/lib/ttl-targets.mjs`
- * (used by `pnpm extend:ttl` and `pnpm verify:live`); a unit test checks both produce
- * byte-identical keys.
+ * Ledger keys that keep the live deployment usable: every contract instance (all fleet vaults
+ * included), the WASM code entries, and the persistent data the demo relies on. `pnpm extend:ttl`
+ * and `pnpm verify:live` read the same list from the built API.
  */
 export interface TtlTarget {
   name: string;
   kind: "instance" | "code" | "data";
+  /** Contract ID, or the hash of a WASM entry. */
+  ref: string;
   key: xdr.LedgerKey;
   required: boolean;
 }
@@ -42,18 +44,20 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     ["vaultGamma", c.treasuryVaults[2]],
     ["x402Vault", c.x402VaultId],
     ["redstoneAdapter", c.redstoneAdapterId],
+    ["batch", c.batchId],
   ];
   (c.fleetVaults ?? []).slice(c.treasuryVaults.length).forEach((id, i) => {
     instances.push([`fleetVault${c.treasuryVaults.length + i + 1}`, id]);
   });
   for (const [name, id] of instances) {
-    if (id) out.push({ name, kind: "instance", key: new Contract(id).getFootprint(), required: true });
+    if (id) out.push({ name, kind: "instance", ref: id, key: new Contract(id).getFootprint(), required: true });
   }
   for (const [name, hash] of Object.entries(deploy.wasmHashes)) {
     if (!/^[0-9a-f]{64}$/.test(hash)) continue;
     out.push({
       name: `${name} wasm`,
       kind: "code",
+      ref: hash,
       key: xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") })),
       required: true,
     });
@@ -68,18 +72,19 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
   const hostedAgent = deploy.hostedAgentPublicKey ? Address.fromString(deploy.hostedAgentPublicKey).toScVal() : null;
   const sampleId = nativeToScVal(4021n, { type: "u64" });
   const add = (name: string, contractId: string, key: xdr.ScVal) =>
-    out.push({ name, kind: "data", key: persistentKey(contractId, key), required: false });
+    out.push({ name, kind: "data", ref: contractId, key: persistentKey(contractId, key), required: false });
   const funded: Array<[string, string]> = c.treasuryVaults.map((id, i) => [vaultNames[i] ?? `vault${i + 1}`, id]);
   if (c.x402VaultId) funded.push(["x402Vault", c.x402VaultId]);
   funded.forEach(([v, vaultId]) => {
-    add(`${v} ColdPq XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(0), xlm));
-    add(`${v} TaxReserve XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(1), xlm));
-    add(`${v} AgentHot XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(2), xlm));
-    add(`${v} TotalTracked XLM`, vaultId, dataKey("TotalTracked", xlm));
-    add(`${v} SubAccountTotal #4021`, vaultId, dataKey("SubAccountTotal", sampleId, xlm));
     add(`${v} SubAccount #4021`, vaultId, dataKey("SubAccount", sampleId));
-    add(`${v} TokenSymbol XLM`, vaultId, dataKey("TokenSymbol", xlm));
-    if (usdc) add(`${v} TokenSymbol USDC`, vaultId, dataKey("TokenSymbol", usdc));
+    for (const [symbol, token] of [["XLM", xlm], ["USDC", usdc]] as const) {
+      if (!token) continue;
+      ["ColdPq", "TaxReserve", "AgentHot"].forEach((bucket, i) => add(`${v} ${bucket} ${symbol}`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(i), token)));
+      add(`${v} TotalTracked ${symbol}`, vaultId, dataKey("TotalTracked", token));
+      add(`${v} SubAccountTotal #4021 ${symbol}`, vaultId, dataKey("SubAccountTotal", sampleId, token));
+      add(`${v} TokenSymbol ${symbol}`, vaultId, dataKey("TokenSymbol", token));
+      add(`${v} TokenDecimals ${symbol}`, vaultId, dataKey("TokenDecimals", token));
+    }
     if (agent) {
       add(`${v} AgentPolicy`, vaultId, dataKey("AgentPolicyKey", agent));
       add(`${v} DelegateSigner`, vaultId, dataKey("DelegateSigner", agent));
@@ -109,6 +114,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     add(`${v} SubAccountTotal #4021`, vaultId, dataKey("SubAccountTotal", sampleId, xlm));
     add(`${v} SubAccount #4021`, vaultId, dataKey("SubAccount", sampleId));
     add(`${v} TokenSymbol XLM`, vaultId, dataKey("TokenSymbol", xlm));
+    add(`${v} TokenDecimals XLM`, vaultId, dataKey("TokenDecimals", xlm));
     for (const entry of ["AgentPolicyKey", "DelegateSigner", "AgentLastTx", "AgentSpendWindow"]) add(`${v} ${entry}`, vaultId, dataKey(entry, key));
   });
   if (c.channelId) {

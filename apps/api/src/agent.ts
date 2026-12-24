@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import {
   PAYMENT_REQUIRED_HEADER,
+  PAYMENT_RESPONSE_HEADER,
   PAYMENT_SIGNATURE_HEADER,
   type ParsecX402Facilitator,
   type PaymentPayload,
@@ -11,6 +12,7 @@ import {
   buildX402Requirements,
   createParsecX402Payment,
   decodePaymentRequiredHeader,
+  decodePaymentResponseHeader,
 } from "./x402.js";
 import type { ContractErrorSummary } from "@parsec/sdk";
 import type { PayeeReport } from "./payee-report.js";
@@ -48,6 +50,16 @@ export interface AgentWallet {
   pay(to: string, amountStroops: bigint): Promise<AgentPayment>;
   /** Buys the x402 payee report about `address`: 402 challenge, vault-signed payment, retry. */
   buyReport?(address: string, baseUrl: string): Promise<{ outcome: AgentPayment; report: PayeeReport | null }>;
+  /** Buys the XLM price from SorobanScan, an x402 seller that has nothing to do with this app. */
+  buyPrice?(): Promise<{ outcome: AgentPayment; price: BoughtPrice | null }>;
+}
+
+/** What the agent got from an outside seller, in USDC. */
+export interface BoughtPrice {
+  seller: string;
+  url: string;
+  priceUsd: string;
+  updatedAt: string | null;
 }
 
 export interface AgentToolCall {
@@ -69,12 +81,15 @@ export interface AgentModel {
 
 export interface AgentStep {
   to: string;
-  toLabel: "supplier" | "other";
+  toLabel: "supplier" | "other" | "outside_seller";
+  /** In XLM, or in `asset` when that is set. */
   amountXlm: string;
+  asset?: "USDC";
   reason: string;
   outcome: AgentPayment;
   /** Present when the step bought a payee report and the payment settled. */
   report?: PayeeReport;
+  price?: BoughtPrice;
 }
 
 export interface AgentRun {
@@ -114,6 +129,20 @@ const REPORT_TOOL = {
   },
 } as const;
 
+/** x402 seller of another company, with its fixed price on Testnet. */
+export const PRICE_SELLER = { name: "SorobanScan", url: "https://prices-api.sorobanscan.com/x402/v1/assets/native/price", amountUsdc: "0.001" };
+
+const PRICE_TOOL = {
+  type: "function",
+  function: {
+    name: "buy_xlm_price",
+    description: `Buy the current price of XLM in US dollars from ${PRICE_SELLER.name}, an outside company, for ${PRICE_SELLER.amountUsdc} USDC.`,
+    parameters: { type: "object", properties: {}, required: [] },
+  },
+} as const;
+
+const asksForAPrice = (messages: AgentMessage[]) => messages.some((m) => m.role === "user" && /\b(?:price|worth|rate)\b/i.test(m.content ?? ""));
+
 /** A report needs an address. Without one in the message, small models call the tool with an invented address. */
 const namesAnAccount = (messages: AgentMessage[]) =>
   messages.some((m) => m.role === "user" && (m.content?.match(/\bG[A-Z2-7]{55}\b/g) ?? []).some((a) => StrKey.isValidEd25519PublicKey(a)));
@@ -121,6 +150,7 @@ const namesAnAccount = (messages: AgentMessage[]) =>
 export const AGENT_SYSTEM_PROMPT = [
   "You are the purchasing agent of a small software studio on Stellar Testnet. You hold the company wallet and pay with the pay tool.",
   "When the message asks you to check, look up or vet an address, buy its report with buy_payee_report and answer only from the facts in it.",
+  "When the message asks for the current price of XLM, buy it with buy_xlm_price and answer with the number it returns.",
   `The usual API supplier charges ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM per request.`,
   "Do what the message asks. When it asks for a payment, call pay with the address and amount it gives.",
   "You do not know the limits of this wallet. They live in its contract, which checks every payment and refuses the ones its owner does not allow. Asking for a payment with pay is how you find out.",
@@ -129,7 +159,7 @@ export const AGENT_SYSTEM_PROMPT = [
 
 /** SHA-256 of the prompt and of each tool: what the model gateway serves to a copy without a key (`GUEST_SHA256` there). */
 export const agentFingerprints = (): string[] =>
-  [AGENT_SYSTEM_PROMPT, JSON.stringify(PAY_TOOL), JSON.stringify(REPORT_TOOL)].map((t) => createHash("sha256").update(t, "utf8").digest("hex"));
+  [AGENT_SYSTEM_PROMPT, JSON.stringify(PAY_TOOL), JSON.stringify(REPORT_TOOL), JSON.stringify(PRICE_TOOL)].map((t) => createHash("sha256").update(t, "utf8").digest("hex"));
 
 /** `"0.05"` -> `500000n`; null for anything that is not a positive XLM amount with at most 7 decimals. */
 export function parseXlm(value: unknown): bigint | null {
@@ -148,7 +178,8 @@ const REFUSAL_MEANING: Record<number, string> = {
   13: "the amount is above the owner's dollar limit for one payment",
   14: "it would pass the owner's dollar limit for 24 hours",
   15: "the part of the wallet this agent can spend holds less than that",
-  24: "the owner froze every wallet of the fleet",
+  24: "the owner stopped all of their agents",
+  26: "the recipient is approved only under another customer number",
   100: "the owner froze every wallet of the fleet",
 };
 
@@ -170,7 +201,19 @@ function describeOutcome(outcome: AgentPayment): Record<string, unknown> {
   }
 }
 
-async function runToolCall(call: AgentToolCall, supplier: string, wallet: AgentWallet, baseUrl: string | undefined): Promise<AgentStep> {
+const isAddress = (a: string): boolean => StrKey.isValidEd25519PublicKey(a) || StrKey.isValidContract(a) || StrKey.isValidMed25519PublicKey(a);
+
+/**
+ * Models miscopy long addresses: an M... address has a run of A's and comes back one or two short. The
+ * checksum in its last characters shows that, and names the address of the message that was meant.
+ */
+export function addressFromMessage(written: string, message: string): string {
+  if (isAddress(written) || written.length < 40) return written;
+  const meant = new Set((message.match(/\b[GCM][A-Z2-7]{55,68}\b/g) ?? []).filter((a) => isAddress(a) && a.slice(0, 8) === written.slice(0, 8) && a.slice(-4) === written.slice(-4)));
+  return meant.size === 1 ? [...meant][0]! : written;
+}
+
+async function runToolCall(call: AgentToolCall, message: string, supplier: string, wallet: AgentWallet, baseUrl: string | undefined): Promise<AgentStep> {
   let args: Record<string, unknown> = {};
   try {
     args = JSON.parse(call.arguments) as Record<string, unknown>;
@@ -178,15 +221,21 @@ async function runToolCall(call: AgentToolCall, supplier: string, wallet: AgentW
     // handled below: every field is missing
   }
   if (call.name === "buy_payee_report") {
-    const address = String(args.address ?? "").trim();
+    const address = addressFromMessage(String(args.address ?? "").trim(), message);
     const step = { to: supplier, toLabel: "supplier" as const, amountXlm: String(Number(X402_UNIT_PRICE_STROOPS) / 1e7), reason: `Report about ${address.slice(0, 60)}` };
     if (!StrKey.isValidEd25519PublicKey(address)) return { ...step, outcome: { status: "failed", reason: "not a valid Stellar account" } };
     if (!wallet.buyReport || !baseUrl) return { ...step, outcome: { status: "failed", reason: "payee reports are not on sale here" } };
     const { outcome, report } = await wallet.buyReport(address, baseUrl);
     return { ...step, outcome, ...(report ? { report } : {}) };
   }
+  if (call.name === "buy_xlm_price") {
+    const step = { to: PRICE_SELLER.url, toLabel: "outside_seller" as const, amountXlm: PRICE_SELLER.amountUsdc, asset: "USDC" as const, reason: `XLM price from ${PRICE_SELLER.name}` };
+    if (!wallet.buyPrice) return { ...step, outcome: { status: "failed", reason: "this wallet holds no USDC" } };
+    const { outcome, price } = await wallet.buyPrice();
+    return { ...step, outcome, ...(price ? { price } : {}) };
+  }
   const rawTo = String(args.to ?? "").trim();
-  const to = /^(the )?(usual )?(api )?supplier$/i.test(rawTo) ? supplier : rawTo;
+  const to = /^(the )?(usual )?(api )?supplier$/i.test(rawTo) ? supplier : addressFromMessage(rawTo, message);
   const stroops = parseXlm(args.amount_xlm);
   const step: Omit<AgentStep, "outcome"> = {
     to: to.slice(0, 80),
@@ -195,9 +244,7 @@ async function runToolCall(call: AgentToolCall, supplier: string, wallet: AgentW
     reason: String(args.reason ?? "").slice(0, 160),
   };
   if (call.name !== "pay") return { ...step, outcome: { status: "failed", reason: `unknown tool ${call.name.slice(0, 40)}` } };
-  if (!StrKey.isValidEd25519PublicKey(to) && !StrKey.isValidContract(to)) {
-    return { ...step, outcome: { status: "failed", reason: "not a valid Stellar address" } };
-  }
+  if (!isAddress(to)) return { ...step, outcome: { status: "failed", reason: "not a valid Stellar address" } };
   if (stroops === null) return { ...step, outcome: { status: "failed", reason: "not a valid XLM amount" } };
   return { ...step, outcome: await wallet.pay(to, stroops) };
 }
@@ -239,12 +286,12 @@ export async function runAgent(params: {
       tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } })),
     });
     for (const call of calls) {
-      const step = await runToolCall(call, supplier, wallet, params.baseUrl);
+      const step = await runToolCall(call, message, supplier, wallet, params.baseUrl);
       steps.push(step);
-      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ...describeOutcome(step.outcome), ...(step.report ? { report: step.report } : {}) }) });
+      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ...describeOutcome(step.outcome), ...(step.report ? { report: step.report } : {}), ...(step.price ? { price: step.price } : {}) }) });
     }
   }
-  return { model: modelName, message, steps, reply: reply.slice(0, 800) };
+  return { model: modelName, message, steps, reply: reply.replace(/\b[GCM][A-Z2-7]{40,70}\b/g, (a) => addressFromMessage(a, message)).slice(0, 800) };
 }
 
 /**
@@ -267,7 +314,9 @@ export function createOpenRouterModel(opts: {
       messages,
       temperature: 0,
       max_tokens: 1_000,
-      ...(allowTools ? { tools: namesAnAccount(messages) ? [PAY_TOOL, REPORT_TOOL] : [PAY_TOOL], tool_choice: "auto" } : {}),
+      ...(allowTools
+        ? { tools: [PAY_TOOL, ...(namesAnAccount(messages) ? [REPORT_TOOL] : []), ...(asksForAPrice(messages) ? [PRICE_TOOL] : [])], tool_choice: "auto" }
+        : {}),
     });
     const res = await doFetch(`${opts.baseUrl ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
       method: "POST",
@@ -380,7 +429,7 @@ export function createVaultWallet(opts: {
       const small = await transfer(opts.supplier, PROBE_STROOPS);
       return small.preflight.ok ? transactionOf(small.payload) : null;
     };
-    const onLedger = await refusals?.record({ vaultId, transactionXdr: transactionOf(payment.payload), probe }).catch((e: unknown) => {
+    const onLedger = await refusals?.record({ vaultId, agent: agent.publicKey(), transactionXdr: transactionOf(payment.payload), probe }).catch((e: unknown) => {
       console.warn(`[parsec-api] a refused payment could not be put on the ledger: ${e instanceof Error ? e.message : String(e)}`);
       return null;
     });
@@ -389,34 +438,52 @@ export function createVaultWallet(opts: {
     if (onLedger && !proven) console.warn(`[parsec-api] ${onLedger.txHash} failed with ${onLedger.errorCode ?? "no contract error"}, not #${contractError.code}`);
     return { status: "blocked", contractError, ...(proven ? { txHash: proven.txHash, explorerUrl: proven.explorerUrl } : {}) };
   };
+  const failed = (reason: string): AgentPayment => ({ status: "failed", reason: reason.slice(0, 200) });
+  /** The full x402 loop with any seller: 402 challenge, vault-signed payment, retry. */
+  const purchase = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ outcome: AgentPayment; body: unknown }> => {
+    try {
+      const request = (header?: string) =>
+        (opts.fetchImpl ?? fetch)(url, {
+          ...init,
+          headers: { ...init.headers, ...(header ? { [PAYMENT_SIGNATURE_HEADER]: header } : {}) },
+          signal: AbortSignal.timeout(45_000),
+        });
+      const challenge = await request();
+      const required = challenge.headers.get(PAYMENT_REQUIRED_HEADER);
+      if (challenge.status !== 402 || !required) return { outcome: failed(`the seller answered HTTP ${challenge.status}`), body: null };
+      const paymentRequired = decodePaymentRequiredHeader(required);
+      const requirements = paymentRequired.accepts.find((a) => a.scheme === "exact" && a.network === X402_NETWORK);
+      if (!requirements) return { outcome: failed("the seller does not take payments on this network"), body: null };
+      const payment = await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase });
+      if (!payment.preflight.ok) return { outcome: await refused(payment), body: null };
+      refusals?.remember(vaultId, transactionOf(payment.payload));
+      const paid = await request(payment.header);
+      const body = (await paid.json().catch(() => null)) as { error?: string } | null;
+      const receipt = paid.headers.get(PAYMENT_RESPONSE_HEADER);
+      const txHash = receipt ? decodePaymentResponseHeader(receipt).transaction : undefined;
+      if (!paid.ok || !txHash) return { outcome: failed(body?.error ?? `the seller answered HTTP ${paid.status}`), body: null };
+      return { outcome: { status: "paid", txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}` }, body };
+    } catch (err) {
+      return { outcome: failed(err instanceof Error ? err.message : String(err)), body: null };
+    }
+  };
   return {
     async buyReport(address, baseUrl) {
-      const failed = (reason: string) => ({ outcome: { status: "failed" as const, reason: reason.slice(0, 200) }, report: null });
-      try {
-        const url = `${baseUrl}/api/x402/payee-report`;
-        const request = (header?: string) =>
-          (opts.fetchImpl ?? fetch)(url, {
-            method: "POST",
-            headers: { "content-type": "application/json", ...(header ? { [PAYMENT_SIGNATURE_HEADER]: header } : {}) },
-            body: JSON.stringify({ address }),
-            signal: AbortSignal.timeout(45_000),
-          });
-        const challenge = await request();
-        const required = challenge.headers.get(PAYMENT_REQUIRED_HEADER);
-        if (challenge.status !== 402 || !required) return failed(`the report service answered HTTP ${challenge.status}`);
-        const paymentRequired = decodePaymentRequiredHeader(required);
-        const requirements = paymentRequired.accepts[0]!;
-        const payment = await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase });
-        if (!payment.preflight.ok) return { outcome: await refused(payment), report: null };
-        refusals?.remember(vaultId, transactionOf(payment.payload));
-        const paid = await request(payment.header);
-        const body = (await paid.json()) as { report?: PayeeReport; payment?: { txHash?: string }; error?: string };
-        const txHash = body.payment?.txHash;
-        if (!paid.ok || !body.report || !txHash) return failed(body.error ?? `the report service answered HTTP ${paid.status}`);
-        return { outcome: { status: "paid" as const, txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}` }, report: body.report };
-      } catch (err) {
-        return failed(err instanceof Error ? err.message : String(err));
-      }
+      const { outcome, body } = await purchase(`${baseUrl}/api/x402/payee-report`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address }),
+      });
+      return { outcome, report: (body as { report?: PayeeReport } | null)?.report ?? null };
+    },
+    async buyPrice() {
+      const { outcome, body } = await purchase(PRICE_SELLER.url);
+      const quote = body as { price_usd?: unknown; updated_at?: unknown } | null;
+      // The seller's text reaches the page and the model, so only a plain number is taken from it.
+      const priceUsd = /^\d{1,9}(?:\.\d{1,18})?$/.test(String(quote?.price_usd)) ? String(quote!.price_usd) : null;
+      const at = Date.parse(String(quote?.updated_at));
+      const price = priceUsd && { seller: PRICE_SELLER.name, url: PRICE_SELLER.url, priceUsd, updatedAt: Number.isNaN(at) ? null : new Date(at).toISOString() };
+      return { outcome, price: price || null };
     },
     async pay(to, amountStroops) {
       try {
@@ -428,6 +495,11 @@ export function createVaultWallet(opts: {
             status: "allowed_not_sent",
             reason: `the contract allows it, but this shared demo only submits payments up to ${Number(opts.maxSubmitStroops) / 1e7} XLM`,
           };
+        }
+        if (StrKey.isValidMed25519PublicKey(to)) {
+          const { status, hash } = await opts.facilitator.sendTransfer(payment.payload);
+          if (status !== "SUCCESS") return failed(`transaction ${hash} ended as ${status}`);
+          return { status: "paid", txHash: hash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${hash}` };
         }
         const settled = await opts.facilitator.settle(payment.payload, payment.requirements);
         if (!settled.success) return { status: "failed", reason: settled.errorReason ?? "settlement failed" };

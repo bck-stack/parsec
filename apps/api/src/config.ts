@@ -38,6 +38,8 @@ export interface DeploymentInfo {
    * x402 `agent-service`. Distinct from the sponsor and the agent; its secret stays in `.env`.
    */
   merchantPublicKey?: string;
+  /** x402 sellers run by others, with the address each named in its 402 answer at deployment. */
+  foreignSellers?: Array<{ name: string; what: string; url: string; payTo: string }>;
   /** Fleet vaults that each have a hosted agent of their own (public keys only). */
   fleetAgents?: Array<{ vaultId: string; agent: string }>;
   /** Number of CAP-85 vaults registered under `parsec-fleet-manager` (25 on the live deployment). */
@@ -60,6 +62,8 @@ export interface DeploymentInfo {
     redstoneAdapterId?: string;
     /** Live RedStone multi-feed adapter the parsec adapter reads. */
     redstoneMultiFeedId?: string;
+    /** `parsec-batch`: opens a self-service wallet in one transaction. */
+    batchId?: string;
     xlmSacId: string;
     usdcSacId: string;
     reflectorOracleId: string;
@@ -71,6 +75,8 @@ export interface DeploymentInfo {
     channel: string;
     fleetManager: string;
     redstoneAdapter?: string;
+    killSwitch?: string;
+    batch?: string;
   };
   sampleMuxedAddress: string;
   activeChannelId: string;

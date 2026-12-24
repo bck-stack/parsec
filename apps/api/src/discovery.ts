@@ -25,6 +25,10 @@ export const PROOF_FUNCTIONS: Record<string, string> = {
   x402AgentPayment: "transfer",
   // Proof #15: the order that stopped eight paying agents.
   fleetAgentsFreeze: "activate_fleet_lockdown",
+  // Proof #16: the order that stopped two Parsec wallets and an OpenZeppelin smart account.
+  killSwitch: "pq_freeze_all",
+  // Proof #17: USDC SAC.transfer(x402 vault -> a seller run by another company).
+  outsideSellers: "transfer",
   openChannel: "open_channel",
   settleVoucher: "settle_voucher",
   reconcile: "reconcile_direct_muxed_deposit",
@@ -74,6 +78,9 @@ function proofContract(key: string, deployment: DeploymentInfo): string {
   if (key === "openChannel" || key === "settleVoucher") return contracts.channelId;
   if (key === "activateFleetLockdown" || key === "restoreFleetNormal" || key === "fleetAgentsFreeze") return contracts.fleetManagerId;
   if (key === "customAccountCheckAuth" || key === "delegatedSacTransfer" || key === "x402AgentPayment") return contracts.xlmSacId;
+  if (key === "outsideSellers") return contracts.usdcSacId ?? "";
+  // Each owner has a switch of their own, so the proof itself names the one it signed for.
+  if (key === "killSwitch") return (deployment.proofs?.killSwitch as { killSwitchId?: string } | undefined)?.killSwitchId ?? "";
   return contracts.treasuryVaults[0] ?? "";
 }
 
@@ -165,6 +172,7 @@ export function buildWellKnown(deployment: DeploymentInfo, origin: string) {
       fleetManager: contracts.fleetManagerId,
       channel: contracts.channelId,
       ...(contracts.redstoneAdapterId ? { redstoneAdapter: contracts.redstoneAdapterId } : {}),
+      ...(contracts.batchId ? { batch: contracts.batchId } : {}),
       ...(contracts.x402VaultId ? { x402Vault: contracts.x402VaultId } : {}),
       ...(contracts.fleetVaults ? { fleetVaults: contracts.fleetVaults } : {}),
       vaults: contracts.treasuryVaults.map((id, i) => ({ name: VAULT_NAMES[i] ?? `Vault ${i + 1}`, contractId: id })),

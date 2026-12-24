@@ -2153,6 +2153,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
         channelId: contracts.channelId,
         treasuryVaults: contracts.treasuryVaults,
         ...(contracts.redstoneAdapterId ? { redstoneAdapterId: contracts.redstoneAdapterId } : {}),
+        ...(contracts.batchId ? { batchId: contracts.batchId } : {}),
         ...(contracts.x402VaultId ? { x402VaultId: contracts.x402VaultId } : {}),
         ...(contracts.fleetVaults ? { fleetVaults: contracts.fleetVaults } : {}),
       },

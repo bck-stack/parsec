@@ -18,7 +18,7 @@
  * `ExactStellarScheme` with `{ ...createEd25519Signer(agentSecret, network), address: vaultId }` pays
  * the same way and only reports refusals less precisely.
  */
-import { Address, type Keypair, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { Address, Keypair, type Transaction, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
@@ -47,6 +47,7 @@ import {
   signVaultTransfer,
   withRpcRetry,
 } from "@parsec/sdk";
+import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 
 export {
   decodePaymentRequiredHeader,
@@ -81,6 +82,12 @@ export const X402_MAX_FEE_STROOPS = 2_000_000;
 export interface ParsecX402Facilitator {
   verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
   settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse>;
+  /**
+   * Sends a transfer this API built itself, without a seller. `@x402/stellar` compares the payee with
+   * the `to` of the transfer event, and the ledger writes the plain address there and the customer
+   * number next to it, so a payment to an `M...` address never passes its check.
+   */
+  sendTransfer(payload: PaymentPayload): Promise<{ status: "SUCCESS" | "FAILED" | "NOT_FOUND"; hash: string }>;
   getExtra(network: string): Record<string, unknown> | undefined;
   /** Decoded Parsec contract error (`TreasuryError::...`) of a payment that fails simulation. */
   explainSimulationFailure(payload: PaymentPayload): Promise<ContractErrorSummary | null>;
@@ -106,10 +113,18 @@ export function createParsecX402Facilitator(opts: {
     maxTransactionFeeStroops: X402_MAX_FEE_STROOPS,
   });
   const server = new rpc.Server(opts.rpcUrl);
+  const payer = Keypair.fromSecret(opts.feePayerSecret);
+  const queued = opts.submit ?? ((job) => job());
 
   return {
     verify: (payload, requirements) => scheme.verify(payload, requirements),
-    settle: (payload, requirements) => (opts.submit ?? ((job) => job()))(() => scheme.settle(payload, requirements)),
+    settle: (payload, requirements) => queued(() => scheme.settle(payload, requirements)),
+    sendTransfer: (payload) =>
+      queued(async () => {
+        const tx = TransactionBuilder.fromXDR((payload.payload as { transaction: string }).transaction, opts.networkPassphrase) as Transaction;
+        const { hash, final } = await submitOperation({ server, payer, networkPassphrase: opts.networkPassphrase, operation: firstOperation(tx), data: sorobanDataOf(tx) });
+        return { status: final.status, hash };
+      }),
     getExtra: (network) => scheme.getExtra(network as never),
     async explainSimulationFailure(payload) {
       const txXdr = (payload.payload as { transaction?: unknown }).transaction;

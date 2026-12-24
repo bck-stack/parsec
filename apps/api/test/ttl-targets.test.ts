@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import type { DeploymentInfo } from "../src/config.js";
 import { buildTtlTargets } from "../src/ttl.js";
-// @ts-expect-error plain JS module shared by the extend:ttl and verify:live scripts
-import { buildInstanceAndCodeTargets, buildPersistentDataCandidates } from "../../../scripts/lib/ttl-targets.mjs";
 
 const contractId = (n: number) => StellarSdk.StrKey.encodeContract(Buffer.alloc(32, n));
 
@@ -32,23 +30,27 @@ function deployment(extra: Partial<DeploymentInfo["contracts"]> = {}): Deploymen
   };
 }
 
-const ids = (targets: Array<{ name: string; key: { toXDR(): Buffer } }>) =>
-  targets.map((t) => `${t.name} ${Buffer.from(t.key.toXDR()).toString("base64")}`).sort();
+describe("TTL targets", () => {
+  it("cover every contract, every WASM and the balances in both tokens, each key once", () => {
+    const deploy = deployment({
+      x402VaultId: contractId(7),
+      redstoneAdapterId: contractId(8),
+      batchId: contractId(9),
+      fleetVaults: Array.from({ length: 25 }, (_, i) => contractId(10 + i)),
+    });
+    const targets = buildTtlTargets(deploy);
+    const required = targets.filter((t) => t.required);
+    // 6 shared contracts and 25 fleet vaults, the first 3 of which are Alpha, Beta and Gamma.
+    expect(required.filter((t) => t.kind === "instance").map((t) => t.ref).sort()).toEqual(
+      [...Object.values({ ...deploy.contracts, xlmSacId: "", usdcSacId: "", reflectorOracleId: "" }).flat().filter(Boolean)].filter((id, i, all) => all.indexOf(id) === i).sort()
+    );
+    expect(required.filter((t) => t.kind === "code").map((t) => t.ref)).toEqual(Object.values(deploy.wasmHashes));
+    const names = targets.map((t) => t.name);
+    for (const entry of ["AgentHot XLM", "AgentHot USDC", "TokenDecimals USDC"]) expect(names).toContain(`x402Vault ${entry}`);
+    expect(new Set(targets.map((t) => t.key.toXDR("base64"))).size).toBe(targets.length);
+  });
 
-describe("TTL targets of the API and of the maintenance scripts", () => {
-  it.each([
-    ["3 vaults only", {}],
-    [
-      "25-vault fleet, x402 vault and RedStone adapter",
-      {
-        x402VaultId: contractId(7),
-        redstoneAdapterId: contractId(8),
-        fleetVaults: Array.from({ length: 25 }, (_, i) => contractId(10 + i)),
-      },
-    ],
-  ])("produce byte-identical ledger keys: %s", (_name, extra) => {
-    const deploy = deployment(extra);
-    const scripts = [...buildInstanceAndCodeTargets(StellarSdk, deploy), ...buildPersistentDataCandidates(StellarSdk, deploy)];
-    expect(ids(buildTtlTargets(deploy))).toEqual(ids(scripts));
+  it("leave out what a small deployment does not have", () => {
+    expect(buildTtlTargets(deployment()).filter((t) => t.kind === "instance")).toHaveLength(6);
   });
 });

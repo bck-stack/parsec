@@ -6,11 +6,14 @@ import {
   StrKey,
   TransactionBuilder,
   authorizeEntry,
+  hash,
   nativeToScVal,
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
 import { withRpcRetry } from "./rpc-retry.js";
+import { parsePayee } from "./vault-actions.js";
+import { concatBytes, i128ToBeBytes } from "./pq-payloads.js";
 import { contractErrorCodeFromEvents, decodeContractError } from "./stellar.js";
 
 /**
@@ -139,6 +142,29 @@ export async function signVaultTransfer(params: {
       contractError: decoded && { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine },
     },
   };
+}
+
+/**
+ * The two ledger entries of a vault that only one payment's check reads: the owner's approval of
+ * exactly this payment, and the sub-accounts its payee is limited to. Every other entry is the same
+ * for all payments of an agent in one token.
+ */
+export function paymentOwnKeys(p: { vaultId: string; agent: string; asset: string; payTo: string; amount: bigint }): xdr.LedgerKey[] {
+  const address = (a: string) => Address.fromString(a).toScVal();
+  const raw = [address(p.agent), address(p.asset), address(p.payTo)].map((v) => new Uint8Array(v.toXDR()));
+  const payment = hash(Buffer.from(concatBytes(...raw, i128ToBeBytes(p.amount))));
+  const entry = (name: string, args: xdr.ScVal[], durability: xdr.ContractDataDurability) =>
+    xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: Address.fromString(p.vaultId).toScAddress(),
+        key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(name), ...args]),
+        durability,
+      })
+    );
+  return [
+    entry("ApprovedPayment", [xdr.ScVal.scvBytes(payment)], xdr.ContractDataDurability.temporary),
+    entry("PayeeIds", [address(p.agent), address(parsePayee(p.payTo).address)], xdr.ContractDataDurability.persistent),
+  ];
 }
 
 interface X402Accept extends VaultTransfer {

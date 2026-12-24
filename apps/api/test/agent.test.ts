@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { Account, Keypair, MuxedAccount, StrKey } from "@stellar/stellar-sdk";
 import {
   AGENT_MAX_MESSAGE_CHARS,
   type AgentMessage,
@@ -49,6 +49,24 @@ function walletReturning(outcome: AgentPayment) {
 }
 
 describe("runAgent", () => {
+  it("offers the outside price only when asked for one, and hands the bought number to the model", async () => {
+    const seen: boolean[] = [];
+    const model: AgentModel = {
+      async complete(messages) {
+        seen.push(messages.some((m) => m.role === "tool"));
+        return seen.length === 1
+          ? { model: "m", content: "", toolCalls: [{ id: "c0", name: "buy_xlm_price", arguments: "{}" }] }
+          : { model: "m", content: "1 XLM costs $0.2512.", toolCalls: [] };
+      },
+    };
+    const price = { seller: "SorobanScan", url: "https://prices-api.sorobanscan.com/x", priceUsd: "0.2512", updatedAt: null };
+    const buyPrice = vi.fn(async () => ({ outcome: PAID, price }));
+    const run = await runAgent({ message: "What is the price of XLM?", supplier: SUPPLIER, model, wallet: { ...walletReturning(PAID).wallet, buyPrice } });
+    expect(buyPrice).toHaveBeenCalledOnce();
+    expect(run.steps[0]).toMatchObject({ toLabel: "outside_seller", amountXlm: "0.001", asset: "USDC", price, outcome: { status: "paid" } });
+    expect(seen).toEqual([false, true]);
+  });
+
   it("resolves the supplier alias, pays, and hands the contract's answer back to the model", async () => {
     const { model, seen } = scripted([{ pay: [{ to: "supplier", amount_xlm: "0.05", reason: "API call" }] }, { content: "Paid 0.05 XLM \u2014 done." }]);
     const { wallet, pay } = walletReturning(PAID);
@@ -65,6 +83,18 @@ describe("runAgent", () => {
     expect(pay).toHaveBeenCalledExactlyOnceWith(STRANGER, 200_000_000n);
     expect(run.steps[0]).toMatchObject({ toLabel: "other", outcome: { status: "blocked" } });
     expect(seen[1]!.messages.at(-1)!.content).toContain("#13 PerTxCapExceeded");
+  });
+
+  it("pays the customer number of the message when the model drops letters of its address", async () => {
+    const [mine, other] = ["77", "78"].map((id) => new MuxedAccount(new Account(SUPPLIER, "0"), id).accountId()) as [string, string];
+    const short = mine.replace("AAAAAAA", "AAAAA");
+    expect(short).toHaveLength(67);
+    const { wallet, pay } = walletReturning(PAID);
+    const say = async (message: string) => runAgent({ message, supplier: SUPPLIER, wallet, model: scripted([{ pay: [{ to: short, amount_xlm: "0.1", reason: "" }] }, { content: "Done." }]).model });
+    expect((await say(`Pay ${mine}, not ${other}`)).steps[0]!.outcome.status).toBe("paid");
+    expect(pay).toHaveBeenCalledExactlyOnceWith(mine, 1_000_000n);
+    expect((await say(`Pay ${other}`)).steps[0]!.outcome).toMatchObject({ reason: "not a valid Stellar address" });
+    expect(pay).toHaveBeenCalledOnce();
   });
 
   it.each([

@@ -30,7 +30,7 @@ app.listen(config.port, () => {
   if (config.telegramBotToken) {
     const picture = config.webDistDir ? path.join(config.webDistDir, "bot-picture.jpg") : "";
     new TelegramBotClient(config.telegramBotToken)
-      .syncProfile(fs.existsSync(picture) ? fs.readFileSync(picture) : undefined)
+      .syncProfile(fs.existsSync(picture) ? fs.readFileSync(picture) : undefined, config.telegramWebhookSecret)
       .then((changed) => console.log(`Telegram bot profile: ${changed.length ? `updated ${changed.join(", ")}` : "up to date"}`))
       .catch((err: unknown) => console.warn("Telegram bot profile not updated:", err));
   }

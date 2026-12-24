@@ -253,9 +253,22 @@ export class TelegramBotClient implements TelegramSender {
     await this.call("answerCallbackQuery", body);
   }
 
-  /** Writes the profile texts when they differ and uploads `pictureJpg` when the bot has no picture yet. */
-  async syncProfile(pictureJpg?: Uint8Array): Promise<string[]> {
+  /**
+   * Writes the profile texts when they differ, uploads `pictureJpg` when the bot has no picture yet,
+   * and asks for button presses when the webhook was set for messages only: without them Telegram
+   * shows the buttons and never tells the server that one was pressed.
+   */
+  async syncProfile(pictureJpg?: Uint8Array, webhookSecret?: string): Promise<string[]> {
     const changed: string[] = [];
+    const hook = (await this.call("getWebhookInfo", {})) as { url?: string; allowed_updates?: string[] };
+    if (hook.url && hook.allowed_updates && !hook.allowed_updates.includes("callback_query")) {
+      await this.call("setWebhook", {
+        url: hook.url,
+        allowed_updates: [...hook.allowed_updates, "callback_query"],
+        ...(webhookSecret ? { secret_token: webhookSecret } : {}),
+      });
+      changed.push("button presses");
+    }
     const now = (await this.call("getMyDescription", {})) as { description?: string };
     if (now.description !== TELEGRAM_PROFILE.description) {
       await this.call("setMyDescription", { description: TELEGRAM_PROFILE.description });
@@ -283,12 +296,24 @@ export class TelegramBotClient implements TelegramSender {
   private async call(method: string, payload: Record<string, unknown> | FormData): Promise<unknown> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      const res = await this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
+    const send = () =>
+      this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
         method: "POST",
         ...(payload instanceof FormData ? { body: payload } : { headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }),
         signal: controller.signal,
       });
+    try {
+      // Telegram does not deliver the update again, so a dropped connection (a TypeError from fetch)
+      // would leave the user without an answer.
+      let res: Awaited<ReturnType<typeof send>> | undefined;
+      for (let left = 2; !res; left--) {
+        try {
+          res = await send();
+        } catch (err) {
+          if (left === 0 || !(err instanceof TypeError)) throw err;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
       const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string; result?: unknown } | null;
       if (!res.ok || body?.ok !== true) {
         throw new Error(`Telegram ${method} failed: HTTP ${res.status}${body?.description ? ` ${body.description}` : ""}`);

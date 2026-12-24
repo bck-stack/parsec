@@ -468,11 +468,15 @@ describe("TelegramBotClient HTML and callbacks", () => {
 
     expect(TELEGRAM_PROFILE.description.length).toBeLessThanOrEqual(512);
     expect(TELEGRAM_PROFILE.shortDescription.length).toBeLessThanOrEqual(120);
-    const profile = { getMyDescription: { description: "old" }, getMyShortDescription: { short_description: "" }, getMe: { id: 7 }, getUserProfilePhotos: { total_count: 0 } } as Record<string, unknown>;
+    const profile = { getMyDescription: { description: "old" }, getMyShortDescription: { short_description: "" }, getMe: { id: 7 }, getUserProfilePhotos: { total_count: 0 }, getWebhookInfo: { url: "https://p.example/hook", allowed_updates: ["message"] } } as Record<string, unknown>;
     const seen: string[] = [];
     const bot = new TelegramBotClient("123:ABC", (async (url: string, init: RequestInit) => {
       const method = url.split("/").pop()!;
       seen.push(method);
+      if (method === "setWebhook") {
+        expect(JSON.parse(String(init.body))).toEqual({ url: "https://p.example/hook", allowed_updates: ["message", "callback_query"], secret_token: "s3cret" });
+        profile.getWebhookInfo = JSON.parse(String(init.body));
+      }
       if (method === "setMyDescription") profile.getMyDescription = JSON.parse(String(init.body));
       if (method === "setMyShortDescription") profile.getMyShortDescription = JSON.parse(String(init.body));
       if (method === "setMyProfilePhoto") {
@@ -483,17 +487,26 @@ describe("TelegramBotClient HTML and callbacks", () => {
       }
       return new Response(JSON.stringify({ ok: true, result: profile[method] ?? true }), { status: 200 });
     }) as unknown as typeof fetch);
-    expect(await bot.syncProfile(new Uint8Array(3))).toEqual(["description", "short description", "picture"]);
+    expect(await bot.syncProfile(new Uint8Array(3), "s3cret")).toEqual(["button presses", "description", "short description", "picture"]);
     seen.length = 0;
     expect(await bot.syncProfile(new Uint8Array(3))).toEqual([]);
     expect(seen.every((m) => m.startsWith("get"))).toBe(true);
+
+    // A dropped connection is tried again.
+    let drops = 2;
+    const shaky = new TelegramBotClient("123:ABC", (async () => {
+      if (drops-- > 0) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }) as unknown as typeof fetch);
+    await shaky.answerCallbackQuery("cbq-3");
+    expect(drops).toBe(-1);
 
     // Every address of the host timed out: the cause carries a code and no message.
     const refused = Object.assign(new AggregateError([new Error("connect ETIMEDOUT")]), { code: "ETIMEDOUT" });
     const offline = new TelegramBotClient("123:ABC", (async () => {
       throw new TypeError("fetch failed", { cause: refused });
     }) as unknown as typeof fetch);
-    await expect(offline.syncProfile()).rejects.toThrow("Telegram getMyDescription: fetch failed: ETIMEDOUT");
+    await expect(offline.syncProfile()).rejects.toThrow("Telegram getWebhookInfo: fetch failed: ETIMEDOUT");
   });
 
   it("falls back to plain text for an HTML card over the limit instead of cutting a tag", () => {

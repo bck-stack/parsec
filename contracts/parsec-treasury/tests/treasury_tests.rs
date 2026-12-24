@@ -1618,6 +1618,36 @@ fn test_cap71_delegated_direct_sac_transfer_to_muxed_recipient() {
     assert_eq!(f.treasury.get_agent_daily_spend(&delegate), 500_000);
 }
 
+/// Two agents of one vault draw on the same `AgentHot` money: what one spends, the other cannot.
+#[test]
+fn test_agents_of_one_vault_share_one_budget() {
+    let f = setup_fixture();
+    let (first, rcpt) = setup_delegated(&f, 2_000_000);
+    let second = f.env.register(AgentKeyAccount, ());
+    for (nonce, agent) in [(2u64, &first), (3, &second)] {
+        let mut p = agent_policy(&f.env, agent, &rcpt, 2_000_000);
+        p.per_tx_usd_cap_e7 = 100_000_000;
+        p.daily_usd_cap_e7 = 100_000_000;
+        let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, nonce);
+        f.treasury.pq_set_agent_policy(&p, &nonce, &sig);
+    }
+    let to = MuxedAddress::from(rcpt.clone());
+    let pay = |agent: &Address, amount: i128, nonce: i64| {
+        direct_transfer_as(&f, &f.token_id, agent, &to, amount, nonce)
+    };
+
+    // 10 XLM ($2.50) are spendable in this vault; each agent alone may spend $10.
+    assert!(pay(&first, 60_000_000, 50));
+    assert!(!pay(&second, 60_000_000, 51));
+    assert!(pay(&second, 40_000_000, 52));
+    assert!(!pay(&first, 1, 53));
+    assert!(!pay(&second, 1, 54));
+    assert_eq!(f.token.balance(&rcpt), 100_000_000);
+    assert_buckets(&f, 700_000_000, 200_000_000, 0);
+    assert_eq!(f.treasury.get_agent_daily_spend(&first), 15_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&second), 10_000_000);
+}
+
 #[test]
 fn test_cap71_delegated_direct_sac_transfer_beyond_agent_hot_cannot_reach_cold_or_reserve() {
     let f = setup_fixture();

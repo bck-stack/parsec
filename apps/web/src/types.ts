@@ -21,6 +21,9 @@ export interface ProofTx {
   timestamp?: string;
   cpuInstructions?: number;
   payloadHashHex?: string;
+  /** Proof #15: the payments before the order, and one entry per wallet. */
+  paymentsBefore?: number;
+  agents?: unknown[];
   withdrawParams?: {
     recipient: string;
     tokenId: string;

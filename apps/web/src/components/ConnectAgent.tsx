@@ -19,7 +19,7 @@ export function ConnectAgent({ vault, mode }: { vault: OwnVault; mode: UiMode })
         <h4 className="text-sm font-semibold text-[#F4F1EA]">Let your own agent use this wallet</h4>
         <p className="text-xs text-slate-400">
           {plain
-            ? "It gets a key of its own with the same limits. It can buy things on the web by itself, and it stops when you press Freeze."
+            ? "It gets a key of its own with the same limits. It can buy things on the web by itself, and it stops when you stop your agents."
             : "Makes an Ed25519 key and signs pq_set_agent_policy for it (key_signs = true), so stock x402 clients can sign for this vault."}
         </p>
         <button
@@ -48,7 +48,7 @@ import { ExactStellarScheme } from "@x402/stellar/exact/client";
 
 const key = createEd25519Signer("${secret}", "stellar:testnet");
 const vault = { ...key, address: "${vault.contractId}" };
-// x402 allows only its default tokens unless told otherwise; this one is Testnet XLM.
+// x402 pays USDC by default; this also allows Testnet XLM.
 const client = new x402Client()
   .register("stellar:*", new ExactStellarScheme(vault))
   .setSpendControls({ allowedAssets: [{ network: "stellar:testnet", asset: "${params?.xlmSacId}" }] });
@@ -91,7 +91,7 @@ console.log(res.status, await res.json());`;
       ) : (
         <CopyBlock label="Standard x402 packages from npm, nothing of Parsec in between" text={code} />
       )}
-      <p className="text-xs text-slate-400">The key above is a Testnet key and can spend only within your limits. Freeze stops it at once.</p>
+      <p className="text-xs text-slate-400">The key above is a Testnet key and can spend only within your limits. "Stop all my agents" stops it too.</p>
     </div>
   );
 }

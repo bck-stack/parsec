@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UiMode } from "../copy.js";
 import { shortHash } from "../format.js";
+import type { ProofTx } from "../types.js";
 
 interface FleetAgent {
   vaultId: string;
@@ -31,7 +32,7 @@ function Tile({ index, agent, frozen, live }: { index: number; agent: FleetAgent
     <li className="min-w-0 rounded-xl border bg-[#090C12] p-3" style={{ borderColor: `${tone}66` }} data-testid="fleet-agent">
       <div className="flex items-center gap-2 text-xs text-slate-300">
         <span className={`h-2 w-2 shrink-0 rounded-full ${live && !stopped ? "animate-pulse" : ""}`} style={{ backgroundColor: tone }} />
-        Agent {index + 1}
+        Wallet {index + 1}
       </div>
       <div className="mono-tabular mt-1 text-2xl font-semibold text-slate-100">{agent?.paid ?? 0}</div>
       <div className="text-xs" style={{ color: stopped ? tone : undefined }}>
@@ -47,9 +48,29 @@ function Tile({ index, agent, frozen, live }: { index: number; agent: FleetAgent
   );
 }
 
+/** The run on record, for a copy of the project that has no agent keys. */
+function RecordedRun({ proof }: { proof: ProofTx }) {
+  return (
+    <section className="min-w-0 space-y-3 rounded-2xl border border-slate-700 bg-[#111622] p-4 sm:p-6" data-testid="fleet-recorded">
+      <h2 className="text-lg font-semibold text-[#F4F1EA] sm:text-xl">One signature stopped {proof.agents?.length ?? 8} paying wallets</h2>
+      <p className="text-sm text-slate-300">
+        {proof.paymentsBefore ?? 0} payments reached Stellar Testnet. Then one order froze the fleet, and every wallet refused its next payment. This is the recorded run, because this copy has no agent keys.
+      </p>
+      <p className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+        <a className="text-[#F59E0B] underline" href={proof.explorerUrl} target="_blank" rel="noreferrer">
+          See the order
+        </a>
+        <a className="text-[#F59E0B] underline" href="https://parsec-treasury.onrender.com" target="_blank" rel="noreferrer">
+          Run it live
+        </a>
+      </p>
+    </section>
+  );
+}
+
 /**
- * First scene of the page: several agents pay at the same moment from their own fleet vaults, and one
- * signed order stops them all. Hidden on an API that does not hold the agents' keys.
+ * First scene of the page: several agent keys pay at the same moment from their own fleet vaults, and one
+ * signed order stops them all. An API that does not hold the agents' keys shows the recorded run instead.
  */
 export function FleetRun({
   mode,
@@ -58,6 +79,7 @@ export function FleetRun({
   freezeError,
   onFreeze,
   onUnfreeze,
+  recorded,
 }: {
   mode: UiMode;
   frozen: boolean;
@@ -65,6 +87,7 @@ export function FleetRun({
   freezeError: string | null;
   onFreeze: () => void;
   onUnfreeze: () => void;
+  recorded?: ProofTx;
 }) {
   const plain = mode === "plain";
   const [view, setView] = useState<FleetView | null>(null);
@@ -92,7 +115,8 @@ export function FleetRun({
     return () => clearInterval(t);
   }, [live, load]);
 
-  if (!view?.enabled) return null;
+  if (!view) return null;
+  if (!view.enabled) return recorded ? <RecordedRun proof={recorded} /> : null;
 
   const start = async () => {
     setStarting(true);
@@ -114,36 +138,37 @@ export function FleetRun({
   const order = run && view.lastOrder && view.lastOrder.at >= run.startedAt ? view.lastOrder : null;
   const freeze = order?.type === "freeze" ? order : null;
   const lastPaid = Math.max(0, ...(run?.agents.map((a) => a.lastLedger ?? 0) ?? []));
+  const heading = frozen ? `One signature stopped all ${view.fleetSize ?? count} wallets.` : live ? `${count} wallets are paying. Stop them.` : `Start ${count} wallets, then stop them all.`;
   const button = "w-full rounded-xl px-5 py-3.5 text-base font-semibold disabled:opacity-60";
 
   return (
     <section className="min-w-0 space-y-4 rounded-2xl border border-slate-700 bg-[#111622] p-4 shadow-2xl shadow-black/40 sm:p-6" data-testid="fleet-run">
       <div>
-        <h2 className="text-lg font-semibold text-[#F4F1EA] sm:text-xl">{count} agents are spending. Stop them.</h2>
+        <h2 className="text-lg font-semibold text-[#F4F1EA] sm:text-xl">{heading}</h2>
         <p className="mt-1 text-sm text-slate-400">
           {plain
-            ? `Each one holds its own key and pays ${view.paymentXlm} XLM again and again from its own wallet. Test money, real transactions. Then freeze all ${view.fleetSize ?? count} wallets with one signature.`
-            : `Every agent signs its own agent_spend from its own Stellar account and its own CAP-85 vault. activate_fleet_lockdown (ML-DSA-65) moves one ExternalRef, and all ${view.fleetSize ?? count} vaults answer #100 from that ledger on.`}
+            ? `Each wallet has an agent key of its own that pays ${view.paymentXlm} XLM again and again. Test money, real transactions. Then stop all ${view.fleetSize ?? count} wallets of this fleet with one signature.`
+            : `Every agent key signs its own agent_spend from its own Stellar account and its own CAP-85 vault. activate_fleet_lockdown (ML-DSA-65) moves one ExternalRef, and all ${view.fleetSize ?? count} vaults answer #100 from that ledger on.`}
         </p>
       </div>
       {frozen ? (
         <button type="button" onClick={onUnfreeze} disabled={freezing} className={`${button} border border-[#10B981]/60 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20`} data-testid="fleet-unfreeze">
-          {freezing ? "Signing..." : "Unfreeze them"}
+          {freezing ? "Signing..." : "Let them pay again"}
         </button>
       ) : live ? (
         <button type="button" onClick={onFreeze} disabled={freezing} className={`${button} bg-[#EF4444] text-white hover:bg-[#F87171]`} data-testid="fleet-freeze">
-          {freezing ? "Signing and sending the order..." : `Freeze all ${view.fleetSize ?? count} wallets`}
+          {freezing ? "Signing and sending the order..." : `Stop all ${view.fleetSize ?? count} wallets`}
         </button>
       ) : (
         <button type="button" onClick={() => void start()} disabled={starting} className={`${button} bg-[#F59E0B] text-[#090C12] hover:bg-[#FBBF24]`} data-testid="fleet-start">
-          {starting ? "Starting..." : run ? `Start the ${count} agents again` : `Start ${count} agents`}
+          {starting ? "Starting..." : run ? `Start the ${count} wallets again` : `Start ${count} wallets`}
         </button>
       )}
       <div aria-live="polite" className="min-h-10 text-sm text-slate-300" data-testid="fleet-status">
         {freeze && run ? (
           <>
             <strong className="text-[#F4F1EA]">
-              {stopped} of {count} agents refused by their own wallet contract.
+              {stopped} of {count} payments refused by their own wallet contract.
             </strong>{" "}
             {freeze.ledger !== null && lastPaid > 0 && (
               <>

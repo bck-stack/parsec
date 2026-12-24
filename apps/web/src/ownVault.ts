@@ -1,36 +1,50 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { Keypair } from "@stellar/stellar-sdk";
 import {
+  type SwitchAction,
   type VaultAction,
-  buildCustomVaultGovernanceMessages,
+  buildOpeningOrders,
+  buildSwitchAction,
   buildVaultAction,
   bytesToHex,
   computeDeployedContractId,
   hexToBytes,
   loadPqSigning,
+  payeeOrders,
+  withPayee,
 } from "@parsec/sdk/browser";
 import type { BucketSnapshot } from "./types.js";
 
-/**
- * The visitor's own vault: created, limited, frozen and emptied by an ML-DSA-65 key that this browser
- * makes and keeps. The live agent of the page is the vault's agent, so a visitor can write to it and
- * watch their own limits hold. One store, because the first screen and the deploy tab show the same
- * vault; it survives a reload of this tab and nothing else.
- */
+export type Asset = "XLM" | "USDC";
+
+/** One wallet contract of the visitor. */
 export interface OwnVault {
   contractId: string;
-  /** 32-byte ML-DSA-65 seed. It never leaves this browser unless the visitor downloads it. */
-  guardianSeedHex: string;
-  guardianPkHashHex: string;
   agent: string;
   /** Key of an agent the visitor runs elsewhere, made here and registered next to the page's own agent. */
   ownAgentSecret?: string;
+  /** `G...` or `C...`, or `M...` for one customer number of an account. */
   payees: string[];
   perTxUsd: number;
   dailyUsd: number;
   nonce: string;
   frozen: boolean;
   buckets: BucketSnapshot | null;
+  usdcBuckets: BucketSnapshot | null;
+}
+
+/**
+ * The visitor as an owner: one ML-DSA-65 key that this browser makes and keeps, the wallets it opened,
+ * and the one kill switch all of them follow. The first screen and the deploy tab show the same store.
+ */
+export interface Owner {
+  /** 32-byte ML-DSA-65 seed. It never leaves this browser unless the visitor downloads it. */
+  seedHex: string;
+  pkHashHex: string;
+  killSwitch: { contractId: string; nonce: string; frozen: boolean };
+  vaults: OwnVault[];
+  /** Contract ID of the wallet on screen. */
+  selected: string;
   /** Newest first: what this key ordered, each with its transaction. */
   log: Array<{ label: string; txHash: string; explorerUrl: string }>;
 }
@@ -39,71 +53,97 @@ export interface DeployParams {
   deployer: string | null;
   networkPassphrase: string;
   xlmSacId: string;
+  usdcSacId: string;
   limits: { maxPerTxUsd: number; maxDailyUsd: number; maxAllowlist: number; perIpPerHour: number; globalPerDay: number };
   enabled: boolean;
 }
 
-export type Busy = "create" | "connect_agent" | VaultAction["type"] | null;
+export type Busy = "create" | "connect_agent" | "set_payees" | "test_xlm" | "collect" | "restore" | VaultAction["type"] | SwitchAction["type"] | null;
 
 interface Store {
+  owner: Owner | null;
+  /** The selected wallet of `owner`. */
   vault: OwnVault | null;
   params: DeployParams | null;
   busy: Busy;
   error: string | null;
 }
 
-const STORAGE_KEY = "parsec-own-vault";
+const STORAGE_KEY = "parsec-owner";
 const POLICY_DAYS = 30;
+/** Time the agent has to send a payment the owner approved. */
+const APPROVAL_SECS = 900;
+const LOG_LENGTH = 20;
 const ALG = "ml-dsa-65";
 
-function saved(): OwnVault | null {
+function saved(): Owner | null {
   try {
-    return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null") as OwnVault | null;
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Owner | null;
   } catch {
     return null;
   }
 }
 
-let store: Store = { vault: saved(), params: null, busy: null, error: null };
+const selectedOf = (owner: Owner | null) => owner?.vaults.find((v) => v.contractId === owner.selected) ?? owner?.vaults[0] ?? null;
+
+const kept = saved();
+let store: Store = { owner: kept, vault: selectedOf(kept), params: null, busy: null, error: null };
 const listeners = new Set<() => void>();
 
-function update(patch: Partial<Store>) {
+function update(patch: Partial<Omit<Store, "vault">>) {
   store = { ...store, ...patch };
-  if ("vault" in patch) {
+  if ("owner" in patch) {
+    store.vault = selectedOf(store.owner);
     try {
-      if (store.vault) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(store.vault));
-      else sessionStorage.removeItem(STORAGE_KEY);
+      if (store.owner) localStorage.setItem(STORAGE_KEY, JSON.stringify(store.owner));
+      else localStorage.removeItem(STORAGE_KEY);
     } catch {
-      // Private windows can refuse storage; the vault then lives until the page closes.
+      // Private windows can refuse storage; the wallets then stay until the page closes.
     }
   }
   for (const l of listeners) l();
 }
 
-const patchVault = (patch: Partial<OwnVault>) => store.vault && update({ vault: { ...store.vault, ...patch } });
+const patchOwner = (patch: Partial<Owner>) => store.owner && update({ owner: { ...store.owner, ...patch } });
+const patchVault = (contractId: string, patch: Partial<OwnVault>) =>
+  store.owner && patchOwner({ vaults: store.owner.vaults.map((v) => (v.contractId === contractId ? { ...v, ...patch } : v)) });
+const addLog = (...entries: Owner["log"]) => store.owner && patchOwner({ log: [...entries, ...store.owner.log].slice(0, LOG_LENGTH) });
 
 async function postJson<T>(url: string, body: unknown): Promise<{ res: Response; body: T & { error?: string } }> {
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return { res, body: (await res.json()) as T & { error?: string } };
 }
 
-const policyOf = (v: { agent: string; payees: string[]; perTxUsd: number; dailyUsd: number }, expiresAt: bigint) => ({
+const policyOf = (v: { agent: string; allowlist: string[]; perTxUsd: number; dailyUsd: number }, expiresAt: bigint) => ({
   agent: v.agent,
   dailyUsdCapE7: BigInt(Math.round(v.dailyUsd * 1e7)),
   perTxUsdCapE7: BigInt(Math.round(v.perTxUsd * 1e7)),
   minIntervalSecs: 0n,
-  allowlist: v.payees,
+  allowlist: v.allowlist,
   expiresAt,
   revoked: false,
   keySigns: true,
 });
-const policyEnd = () => BigInt(Math.floor(Date.now() / 1000) + POLICY_DAYS * 86_400);
+const inSeconds = (secs: number) => BigInt(Math.floor(Date.now() / 1000) + secs);
+const policyEnd = () => inSeconds(POLICY_DAYS * 86_400);
+
+/** `"0.05"` as stroops. Both assets of these wallets have 7 decimals. */
+export function toStroops(amount: string): bigint {
+  const [whole = "0", part = ""] = amount.split(".");
+  return BigInt(`${whole}${part.padEnd(7, "0").slice(0, 7)}`);
+}
 
 /** Why the API would refuse these limits, or null. */
 export function limitsProblem(l: { perTxUsd: number; dailyUsd: number }, max: DeployParams["limits"]): string | null {
   if (!(l.perTxUsd > 0 && l.perTxUsd <= max.maxPerTxUsd)) return `The limit for one payment must be between $0 and $${max.maxPerTxUsd}`;
   if (!(l.dailyUsd >= l.perTxUsd && l.dailyUsd <= max.maxDailyUsd)) return `The 24-hour limit must be between the limit for one payment and $${max.maxDailyUsd}`;
   return null;
+}
+
+function checkPayees(payees: string[], max: number) {
+  if (payees.length === 0) throw new Error("At least one address must stay approved");
+  if (payees.length > max) throw new Error(`A wallet can approve ${max} addresses`);
+  payeeOrders("", payees); // throws on an address that cannot be approved
 }
 
 async function run(busy: Exclude<Busy, null>, job: () => Promise<void>) {
@@ -118,174 +158,331 @@ async function run(busy: Exclude<Busy, null>, job: () => Promise<void>) {
   }
 }
 
+/** Opens a wallet. The first one makes the owner key and its kill switch; later ones reuse both. */
 export function createVault(input: { perTxUsd: number; dailyUsd: number; payees: string[] }) {
   return run("create", async () => {
-    const { params } = store;
-    if (!params?.deployer) throw new Error("This API cannot deploy vaults");
+    const { params, owner } = store;
+    if (!params?.deployer) throw new Error("This API cannot open wallets");
     const problem = limitsProblem(input, params.limits);
     if (problem) throw new Error(problem);
-    if (input.payees.some((p) => !/^[GC][A-Z2-7]{55}$/.test(p))) throw new Error("The approved payee must be a G... or C... Stellar address");
+    checkPayees(input.payees, params.limits.maxAllowlist);
     const info = (await (await fetch("/api/agent")).json()) as { agentPublicKey?: string | null };
     if (!info.agentPublicKey) throw new Error("The live agent is not running on this API");
 
+    const { networkPassphrase, deployer } = params;
+    const fresh = () => {
+      const salt = crypto.getRandomValues(new Uint8Array(32));
+      return { saltHex: bytesToHex(salt), contractId: computeDeployedContractId({ deployer, salt, networkPassphrase }) };
+    };
     const { generatePqKeypair, signPqAction } = await loadPqSigning();
-    const seed = crypto.getRandomValues(new Uint8Array(32));
+    const seed = owner ? hexToBytes(owner.seedHex) : crypto.getRandomValues(new Uint8Array(32));
     const guardian = generatePqKeypair(ALG, seed);
-    const salt = crypto.getRandomValues(new Uint8Array(32));
-    const { networkPassphrase, xlmSacId } = params;
-    const contractId = computeDeployedContractId({ deployer: params.deployer, salt, networkPassphrase });
+    const wallet = fresh();
+    const killSwitch = owner ? { contractId: owner.killSwitch.contractId } : fresh();
     const expiresAt = policyEnd();
-    const wanted = { ...input, agent: info.agentPublicKey };
-    const msgs = buildCustomVaultGovernanceMessages({ networkPassphrase, contractId, policy: policyOf(wanted, expiresAt), xlmSacId });
-    const sign = (m: Uint8Array) => bytesToHex(signPqAction(guardian.secretKey, ALG, m).signature);
-    const { res, body } = await postJson<{ contractId: string; txs: OwnVault["log"] }>("/api/vaults/deploy-custom", {
-      saltHex: bytesToHex(salt),
-      contractId,
+    const agent = info.agentPublicKey;
+    const orders = buildOpeningOrders({
+      networkPassphrase,
+      contractId: wallet.contractId,
+      policy: policyOf({ ...input, agent, allowlist: input.payees }, expiresAt),
+      tokens: [
+        { tokenId: params.xlmSacId, symbol: "XLM" },
+        { tokenId: params.usdcSacId, symbol: "USDC" },
+      ],
+      reconciler: deployer,
+    });
+    const { res, body } = await postJson<{ contractId: string; nextNonce: string; txs: Owner["log"] }>("/api/vaults/deploy-custom", {
+      ...wallet,
+      killSwitch,
       guardianPublicKeyHex: bytesToHex(guardian.publicKey),
       perTxUsd: input.perTxUsd,
       dailyUsd: input.dailyUsd,
-      agent: wanted.agent,
+      agent,
       allowlist: input.payees,
       expiresAt: expiresAt.toString(),
-      setAgentSigHex: sign(msgs.setAgentMessage),
-      registerTokenSigHex: sign(msgs.registerTokenMessage),
+      signatures: orders.map((o) => bytesToHex(signPqAction(guardian.secretKey, ALG, o.message).signature)),
     });
-    if (!res.ok) throw new Error(body.error ?? `The deploy failed (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(body.error ?? `The wallet could not be opened (HTTP ${res.status})`);
+    const vault: OwnVault = { ...input, agent, contractId: wallet.contractId, nonce: body.nextNonce, frozen: false, buckets: null, usdcBuckets: null };
     update({
-      vault: {
-        ...wanted,
-        contractId,
-        guardianSeedHex: bytesToHex(seed),
-        guardianPkHashHex: guardian.pkHashHex,
-        nonce: "2",
-        frozen: false,
-        buckets: null,
-        log: [...body.txs].reverse(),
+      owner: {
+        seedHex: bytesToHex(seed),
+        pkHashHex: guardian.pkHashHex,
+        killSwitch: owner?.killSwitch ?? { contractId: killSwitch.contractId, nonce: "0", frozen: false },
+        vaults: [...(owner?.vaults ?? []), vault],
+        selected: vault.contractId,
+        log: [...[...body.txs].reverse(), ...(owner?.log ?? [])].slice(0, LOG_LENGTH),
       },
     });
     await refreshVault();
   });
 }
 
-/** Reads balances, limits and the next nonce back from the contract. */
+interface Inspection {
+  guardianPkHashHex: string | null;
+  pqNonce: string | null;
+  frozen: boolean | null;
+  buckets: BucketSnapshot | null;
+  usdcBuckets?: BucketSnapshot | null;
+  policy: { perTxUsd: number; dailyUsd: number; allowlist?: string[] } | null;
+  killSwitch?: { contractId: string; nonce: string; frozen: boolean } | null;
+}
+const inspect = async (contractId: string, agent: string): Promise<Inspection | null> => {
+  const res = await fetch(`/api/vaults/custom/${contractId}?agent=${agent}`).catch(() => null);
+  return res?.ok ? ((await res.json()) as Inspection) : null;
+};
+
+/** Reads balances, limits, the switch and the next nonces back from the contracts. */
 export async function refreshVault() {
   const v = store.vault;
-  if (!v) return;
-  const res = await fetch(`/api/vaults/custom/${v.contractId}?agent=${v.agent}`).catch(() => null);
-  if (!res?.ok) return;
-  const seen = (await res.json()) as {
-    pqNonce: string | null;
-    frozen: boolean | null;
-    buckets: BucketSnapshot | null;
-    policy: { perTxUsd: number; dailyUsd: number } | null;
-  };
-  patchVault({
+  const seen = v && (await inspect(v.contractId, v.agent));
+  if (!seen) return;
+  patchVault(v.contractId, {
     buckets: seen.buckets ?? v.buckets,
+    usdcBuckets: seen.usdcBuckets ?? v.usdcBuckets,
     ...(seen.pqNonce !== null ? { nonce: seen.pqNonce } : {}),
     ...(seen.frozen !== null ? { frozen: seen.frozen } : {}),
     ...(seen.policy ? { perTxUsd: seen.policy.perTxUsd, dailyUsd: seen.policy.dailyUsd } : {}),
   });
+  if (seen.killSwitch && seen.killSwitch.contractId === store.owner?.killSwitch.contractId) {
+    const { contractId, nonce, frozen } = seen.killSwitch;
+    patchOwner({ killSwitch: { contractId, nonce, frozen } });
+  }
 }
 
-export type VaultOrder =
-  | { type: "freeze" }
-  | { type: "unfreeze" }
-  | { type: "set_limits"; perTxUsd: number; dailyUsd: number }
-  | { type: "withdraw"; to: string; amountStroops: string };
+/** Signs an order for the nonce a contract is at and hands it to the API to submit. */
+async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => Uint8Array, action: unknown, label: string): Promise<{ nextNonce: string }> {
+  const { generatePqKeypair, signPqAction } = await loadPqSigning();
+  const guardian = generatePqKeypair(ALG, hexToBytes(store.owner!.seedHex));
+  const send = (at: string) =>
+    postJson<{ txHash: string; explorerUrl: string; nextNonce: string; nonce?: string }>(url, {
+      nonce: at,
+      guardianPublicKeyHex: bytesToHex(guardian.publicKey),
+      signatureHex: bytesToHex(signPqAction(guardian.secretKey, ALG, messageAt(BigInt(at))).signature),
+      action,
+    });
+  let { res, body } = await send(nonce);
+  // Another tab, or an answer that got lost, moved the contract on: sign again for the nonce it is at.
+  if (res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
+  if (!res.ok) throw new Error(body.error ?? `The contract refused (HTTP ${res.status})`);
+  addLog({ label, txHash: body.txHash, explorerUrl: body.explorerUrl });
+  return { nextNonce: body.nextNonce };
+}
 
-const ORDER_LABEL: Record<VaultOrder["type"], string> = {
-  freeze: "Frozen",
-  unfreeze: "Unfrozen",
-  set_limits: "New limits",
-  withdraw: "Savings sent",
-};
+function current(): { vault: OwnVault; params: DeployParams } {
+  const { vault, params } = store;
+  if (!vault || !params) throw new Error("Open a wallet first");
+  return { vault, params };
+}
 
-/** Orders the guardian key signs in this browser. New limits hold for every agent of the vault. */
-export function orderVault(order: VaultOrder) {
-  return run(order.type, async () => {
-    await submitOrder(order);
-    const own = store.vault?.ownAgentSecret;
-    if (order.type === "set_limits" && own) await submitOrder(order, Keypair.fromSecret(own).publicKey());
+/** One order to the selected wallet. `sent` is the same action in the API's JSON. */
+async function orderWallet(action: VaultAction, sent: unknown, label: string, patch: Partial<OwnVault> = {}) {
+  const { vault, params } = current();
+  const { networkPassphrase } = params;
+  const at = (nonce: bigint) => buildVaultAction({ networkPassphrase, contractId: vault.contractId, nonce, action }).message;
+  const { nextNonce } = await signed(`/api/vaults/custom/${vault.contractId}/actions`, vault.nonce, at, sent, label);
+  patchVault(vault.contractId, { nonce: nextNonce, ...patch });
+}
+
+/** Freezes one wallet, or lets it go. */
+export const freezeWallet = (frozen: boolean) =>
+  run(frozen ? "freeze" : "unfreeze", () => {
+    const type = frozen ? "freeze" : "unfreeze";
+    return orderWallet({ type }, { type }, frozen ? "This wallet frozen" : "This wallet unfrozen", { frozen });
+  });
+
+/** One signature that stops every wallet of this owner in the same ledger, or lets all of them go. */
+export function turnSwitch(frozen: boolean) {
+  const type = frozen ? "freeze_all" : "resume_all";
+  return run(type, async () => {
+    const { params } = current();
+    const { killSwitch } = store.owner!;
+    const { networkPassphrase } = params;
+    const at = (nonce: bigint) => buildSwitchAction({ networkPassphrase, contractId: killSwitch.contractId, nonce, action: { type } }).message;
+    const { nextNonce } = await signed(`/api/switches/${killSwitch.contractId}/actions`, killSwitch.nonce, at, { type }, frozen ? "All agents stopped" : "All agents working again");
+    patchOwner({ killSwitch: { ...killSwitch, nonce: nextNonce, frozen } });
   });
 }
 
-/** Makes a key for an agent the visitor runs somewhere else and registers it with the vault's limits. */
+type Rules = Pick<OwnVault, "perTxUsd" | "dailyUsd" | "payees">;
+
+/** Signs `rules` for one agent. Customer numbers go first, so no payee is ever open wider than asked. */
+async function setRules(agent: string, rules: Rules, before: string[] | null, label: string) {
+  const { allowlist, orders } = payeeOrders(agent, rules.payees);
+  const limited = (list: VaultAction[]) => list.flatMap((o) => (o.type === "set_payee_ids" ? [o.payee] : []));
+  const setIds = (payee: string, ids: bigint[]) =>
+    orderWallet({ type: "set_payee_ids", agent, payee, ids }, { type: "set_payee_ids", agent, payee, ids: ids.map(String) }, ids.length ? "Customer number set" : "Customer number removed");
+  if (before === null || before.join() !== rules.payees.join()) {
+    for (const o of orders) if (o.type === "set_payee_ids") await setIds(o.payee, o.ids);
+  }
+  const expiresAt = policyEnd();
+  const { perTxUsd, dailyUsd } = rules;
+  await orderWallet(
+    { type: "set_limits", policy: policyOf({ agent, allowlist, perTxUsd, dailyUsd }, expiresAt) },
+    { type: "set_limits", perTxUsd, dailyUsd, agent, allowlist, expiresAt: expiresAt.toString() },
+    label
+  );
+  const now = limited(orders);
+  for (const payee of before ? limited(payeeOrders(agent, before).orders) : []) if (!now.includes(payee)) await setIds(payee, []);
+}
+
+const agentsOf = (v: OwnVault) => [v.agent, ...(v.ownAgentSecret ? [Keypair.fromSecret(v.ownAgentSecret).publicKey()] : [])];
+
+/** New limits or a new list of payees. They hold for every agent of the wallet. */
+export function changeRules({ addPayee, ...change }: Partial<Rules> & { addPayee?: string }) {
+  const list = Boolean(addPayee || change.payees);
+  return run(list ? "set_payees" : "set_limits", async () => {
+    const { vault, params } = current();
+    const rules: Rules = { perTxUsd: vault.perTxUsd, dailyUsd: vault.dailyUsd, payees: addPayee ? withPayee(vault.payees, addPayee) : vault.payees, ...change };
+    const problem = limitsProblem(rules, params.limits);
+    if (problem) throw new Error(problem);
+    checkPayees(rules.payees, params.limits.maxAllowlist);
+    for (const agent of agentsOf(vault)) await setRules(agent, rules, vault.payees, list ? "New list of payees" : "New limits");
+    patchVault(vault.contractId, rules);
+  });
+}
+
+/** Makes a key for an agent the visitor runs somewhere else and registers it with the wallet's rules. */
 export function connectOwnAgent() {
   return run("connect_agent", async () => {
-    if (!store.vault) throw new Error("Create a wallet first");
-    const { perTxUsd, dailyUsd } = store.vault;
+    const { vault } = current();
     const agent = Keypair.random();
-    await submitOrder({ type: "set_limits", perTxUsd, dailyUsd }, agent.publicKey(), "Your agent connected");
-    patchVault({ ownAgentSecret: agent.secret() });
+    await setRules(agent.publicKey(), vault, null, "Your agent connected");
+    patchVault(vault.contractId, { ownAgentSecret: agent.secret() });
   });
 }
 
-/** Signs one order and hands it to the API to submit. */
-async function submitOrder(order: VaultOrder, forAgent?: string, label = ORDER_LABEL[order.type]) {
-  const { vault, params } = store;
-  if (!vault || !params) throw new Error("Create a wallet first");
-  const agent = forAgent ?? vault.agent;
-  if (order.type === "set_limits") {
-    const problem = limitsProblem(order, params.limits);
-    if (problem) throw new Error(problem);
-  }
-  if (order.type === "withdraw" && !/^[GC][A-Z2-7]{55}$/.test(order.to)) throw new Error("Enter the G... or C... address that should receive the money");
-  const { generatePqKeypair, signPqAction } = await loadPqSigning();
-  const guardian = generatePqKeypair(ALG, hexToBytes(vault.guardianSeedHex));
-  const expiresAt = policyEnd();
-  let action: VaultAction;
-  let sent: unknown = { type: order.type };
-  if (order.type === "set_limits") {
-    const { perTxUsd, dailyUsd } = order;
-    action = { type: "set_limits", policy: policyOf({ ...vault, agent, perTxUsd, dailyUsd }, expiresAt) };
-    sent = { type: "set_limits", perTxUsd, dailyUsd, agent, allowlist: vault.payees, expiresAt: expiresAt.toString() };
-  } else if (order.type === "withdraw") {
-    action = { type: "withdraw", to: order.to, tokenId: params.xlmSacId, bucket: "ColdPq", amountStroops: BigInt(order.amountStroops) };
-    sent = { type: "withdraw", to: order.to, bucket: "ColdPq", amountStroops: order.amountStroops };
-  } else {
-    action = order;
-  }
-  const send = (nonce: string) => {
-    const { message } = buildVaultAction({ networkPassphrase: params.networkPassphrase, contractId: vault.contractId, nonce: BigInt(nonce), action });
-    return postJson<{ txHash: string; explorerUrl: string; nextNonce: string; nonce?: string }>(`/api/vaults/custom/${vault.contractId}/actions`, {
-      nonce,
-      guardianPublicKeyHex: bytesToHex(guardian.publicKey),
-      signatureHex: bytesToHex(signPqAction(guardian.secretKey, ALG, message).signature),
-      action: sent,
-    });
+/** Lets exactly this payment through once, whatever the limits say. True when the contract took it. */
+export async function approvePayment(p: { to: string; asset: Asset; amount: string }): Promise<boolean> {
+  let done = false;
+  await run("approve_payment", async () => {
+    const { vault, params } = current();
+    const amountStroops = toStroops(p.amount);
+    const validUntil = inSeconds(APPROVAL_SECS);
+    await orderWallet(
+      { type: "approve_payment", payment: { agent: vault.agent, to: p.to, tokenId: p.asset === "USDC" ? params.usdcSacId : params.xlmSacId, amountStroops, validUntil } },
+      { type: "approve_payment", agent: vault.agent, to: p.to, asset: p.asset, amountStroops: amountStroops.toString(), validUntil: validUntil.toString() },
+      `One payment of ${p.amount} ${p.asset} approved`
+    );
+    done = true;
+  });
+  return done;
+}
+
+/** Sends the savings of one asset to `to`. */
+export function withdrawSavings(asset: Asset, to: string) {
+  return run("withdraw", async () => {
+    const { vault, params } = current();
+    if (!/^[GC][A-Z2-7]{55}$/.test(to)) throw new Error("Enter the G... or C... address that should receive the money");
+    const amount = (asset === "USDC" ? vault.usdcBuckets : vault.buckets)?.cold_pq ?? "0";
+    await orderWallet(
+      { type: "withdraw", to, tokenId: asset === "USDC" ? params.usdcSacId : params.xlmSacId, bucket: "ColdPq", amountStroops: BigInt(amount) },
+      { type: "withdraw", to, asset, bucket: "ColdPq", amountStroops: amount },
+      `${asset} savings sent`
+    );
+    await refreshVault();
+  });
+}
+
+/** `test_xlm` adds 20 test XLM; `collect` counts what somebody sent to the wallet's address. */
+export function addMoney(type: "test_xlm" | "collect") {
+  return run(type, async () => {
+    const { vault } = current();
+    type Tx = { txHash: string; explorerUrl: string };
+    const { res, body } = await postJson<Tx & { deposits?: Array<Tx & { asset: Asset; amountStroops: string }> }>(`/api/vaults/custom/${vault.contractId}/deposits`, { type });
+    if (!res.ok) throw new Error(body.error ?? `The deposit failed (HTTP ${res.status})`);
+    if (type === "collect" && !body.deposits?.length) throw new Error("Nothing new has arrived at this address yet");
+    if (body.deposits) addLog(...body.deposits.map((d) => ({ label: `${Number(d.amountStroops) / 1e7} ${d.asset} received`, txHash: d.txHash, explorerUrl: d.explorerUrl })));
+    else addLog({ label: "20 test XLM added", txHash: body.txHash, explorerUrl: body.explorerUrl });
+    await refreshVault();
+  });
+}
+
+export const selectVault = (contractId: string) => {
+  patchOwner({ selected: contractId });
+  void refreshVault();
+};
+export const setVaultBuckets = (contractId: string, buckets: BucketSnapshot | null | undefined) => buckets && patchVault(contractId, { buckets });
+export const forgetOwner = () => update({ owner: null, error: null });
+
+interface KeyFile {
+  algorithm: string;
+  guardianSeedHex: string;
+  guardianPkHashHex: string;
+  killSwitch: string;
+  wallets: Array<Pick<OwnVault, "contractId" | "agent" | "payees" | "ownAgentSecret"> & { nextPqNonce: number }>;
+}
+
+/** The owner key and what it owns, as a file. `recovery/parsec-recovery.html` signs with the same seed, offline. */
+export function keyFileOf(owner: Owner): KeyFile {
+  return {
+    algorithm: ALG,
+    guardianSeedHex: owner.seedHex,
+    guardianPkHashHex: owner.pkHashHex,
+    killSwitch: owner.killSwitch.contractId,
+    wallets: owner.vaults.map(({ contractId, agent, payees, ownAgentSecret, nonce }) => ({ contractId, agent, payees, ownAgentSecret, nextPqNonce: Number(nonce) })),
   };
-  let { res, body } = await send(vault.nonce);
-  // Another tab, or an answer that got lost, moved the vault on: sign again for the nonce it is at.
-  if (res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
-  if (!res.ok) throw new Error(body.error ?? `The vault refused (HTTP ${res.status})`);
-  patchVault({
-    nonce: body.nextNonce,
-    log: [{ label, txHash: body.txHash, explorerUrl: body.explorerUrl }, ...vault.log].slice(0, 12),
-    ...(order.type === "freeze" ? { frozen: true } : {}),
-    ...(order.type === "unfreeze" ? { frozen: false } : {}),
-    ...(order.type === "set_limits" ? { perTxUsd: order.perTxUsd, dailyUsd: order.dailyUsd } : {}),
-  });
-  if (order.type === "withdraw") await refreshVault();
 }
 
-export const setVaultBuckets = (buckets: BucketSnapshot | null | undefined) => buckets && patchVault({ buckets });
-export const forgetVault = () => update({ vault: null, error: null });
-
-/** The guardian key as a file. `recovery/parsec-recovery.html` signs with the same seed, offline. */
-export function downloadVaultKey(v: OwnVault) {
-  const text = JSON.stringify({ vault: v.contractId, algorithm: ALG, guardianSeedHex: v.guardianSeedHex, guardianPkHashHex: v.guardianPkHashHex, nextPqNonce: Number(v.nonce) }, null, 2);
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+export function downloadKey(owner: Owner) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(keyFileOf(owner), null, 2)], { type: "application/json" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = `parsec-vault-${v.contractId.slice(0, 8)}-key.json`;
+  a.download = "parsec-owner-key.json";
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** Brings the wallets of a downloaded key file back. Only wallets that this key really owns are taken. */
+export function restoreKey(text: string) {
+  return run("restore", async () => {
+    let file: KeyFile;
+    try {
+      file = JSON.parse(text) as KeyFile;
+    } catch {
+      throw new Error("That is not a Parsec key file");
+    }
+    if (!/^[0-9a-f]{64}$/i.test(file?.guardianSeedHex ?? "") || !Array.isArray(file.wallets) || !file.killSwitch) throw new Error("That is not a Parsec key file");
+    const { generatePqKeypair } = await loadPqSigning();
+    const { pkHashHex } = generatePqKeypair(ALG, hexToBytes(file.guardianSeedHex));
+    let killSwitch = { contractId: file.killSwitch, nonce: "0", frozen: false };
+    const vaults: OwnVault[] = [];
+    for (const w of file.wallets) {
+      const seen = await inspect(w.contractId, w.agent);
+      if (seen?.guardianPkHashHex !== pkHashHex || !seen.policy) continue;
+      if (seen.killSwitch?.contractId === killSwitch.contractId) killSwitch = { contractId: killSwitch.contractId, nonce: seen.killSwitch.nonce, frozen: seen.killSwitch.frozen };
+      vaults.push({
+        contractId: w.contractId,
+        agent: w.agent,
+        ...(w.ownAgentSecret ? { ownAgentSecret: w.ownAgentSecret } : {}),
+        payees: w.payees?.length ? w.payees : (seen.policy.allowlist ?? []),
+        perTxUsd: seen.policy.perTxUsd,
+        dailyUsd: seen.policy.dailyUsd,
+        nonce: seen.pqNonce ?? "0",
+        frozen: Boolean(seen.frozen),
+        buckets: seen.buckets,
+        usdcBuckets: seen.usdcBuckets ?? null,
+      });
+    }
+    if (vaults.length === 0) throw new Error("No wallet on Stellar Testnet belongs to this key");
+    update({ owner: { seedHex: file.guardianSeedHex.toLowerCase(), pkHashHex, killSwitch, vaults, selected: vaults[0]!.contractId, log: [] } });
+  });
 }
 
 const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
 };
+
+if (typeof window !== "undefined") {
+  // The same wallets in another tab of this browser.
+  window.addEventListener("storage", (e) => {
+    if (e.key !== STORAGE_KEY || store.busy) return;
+    const owner = saved();
+    store = { ...store, owner, vault: selectedOf(owner) };
+    for (const l of listeners) l();
+  });
+}
 
 export function useOwnVault(): Store {
   const s = useSyncExternalStore(subscribe, () => store);

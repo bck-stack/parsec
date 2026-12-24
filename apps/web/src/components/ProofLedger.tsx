@@ -3,7 +3,7 @@ import type { UiMode } from "../copy.js";
 import type { P30AuthVerification, ParsecState, ProofTx } from "../types.js";
 import { copyText, formatInt, shortHash } from "../format.js";
 
-const P30_PROOF_TX = "e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91";
+const P30_PROOF_TX = "348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec";
 const P30_ENFORCING_CPU = 4_816_293;
 
 /** One live re-verification check: `pass` (emerald), `skip` (neutral, by design) or `fail` (red). */
@@ -243,7 +243,9 @@ const PROOF_ORDER: Array<[string, string]> = [
   ["delegatedAgentSpend", "agent_spend (CAP-71 delegate_auth)"],
   ["delegatedSacTransfer", "SAC.transfer (CAP-71 delegated)"],
   ["x402AgentPayment", "x402 exact SAC.transfer (Proof #14)"],
-  ["fleetAgentsFreeze", "activate_fleet_lockdown (8 paying agents)"],
+  ["outsideSellers", "x402 exact SAC.transfer (outside sellers)"],
+  ["fleetAgentsFreeze", "activate_fleet_lockdown (8 paying wallets)"],
+  ["killSwitch", "pq_freeze_all (Parsec + OpenZeppelin)"],
   ["openChannel", "open_channel"],
   ["settleVoucher", "settle_voucher"],
   ["reconcile", "reconcile"],

@@ -31,8 +31,7 @@ afterEach(() => {
 describe("Mission Control landing order", () => {
   it("leads with the agent spend firewall, then the fleet freeze, self-service and proofs", () => {
     expect(MISSION_TABS).toEqual(["redteam", "qday", "deploy", "stream"]);
-    expect(COPY.plain.heroTitle).toBe("Cap what your AI agents spend. Stop them all at once.");
-    expect(COPY.technical.heroTitle.startsWith("Cap what your AI agents spend")).toBe(true);
+    for (const mode of ["plain", "technical"] as const) expect(COPY[mode].heroTitle).toMatch(/^Stop every AI agent you run with one /);
     expect(COPY.technical.tabs.qday[0]).toContain("25-Vault");
   });
 });
@@ -100,7 +99,7 @@ describe("DeployOwnVault", () => {
       )
     );
     render(<DeployOwnVault state={state()} mode="plain" />);
-    expect((screen.getByPlaceholderText("G... or C...") as HTMLInputElement).value).toBe(MERCHANT);
+    expect((screen.getByPlaceholderText("G..., C... or M...") as HTMLInputElement).value).toBe(MERCHANT);
     await waitFor(() => expect(screen.getByText(/Self-service deploys are disabled/)).toBeTruthy());
     expect((screen.getByRole("button", { name: /Create my wallet/ }) as HTMLButtonElement).disabled).toBe(true);
   });

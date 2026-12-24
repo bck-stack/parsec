@@ -38,7 +38,7 @@ describe("FleetRun", () => {
 
   it("shows the ledger of the order next to the ledger of the last payment", async () => {
     show(refused, { frozen: true });
-    expect((await screen.findByTestId("fleet-status")).textContent).toContain("2 of 2 agents refused by their own wallet contract. The order is in ledger 102, the last payment in 101.");
+    expect((await screen.findByTestId("fleet-status")).textContent).toContain("2 of 2 payments refused by their own wallet contract. The order is in ledger 102, the last payment in 101.");
     expect(screen.getAllByText("Refused #100")).toHaveLength(2);
     expect(screen.getByTestId("fleet-unfreeze")).toBeTruthy();
   });
@@ -56,5 +56,9 @@ describe("FleetRun", () => {
     show({ ...idle, enabled: false });
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByTestId("fleet-run")).toBeNull();
+    cleanup();
+    const recorded = { txHash: "ab".repeat(32), explorerUrl: "https://stellar.expert/explorer/testnet/tx/ab", paymentsBefore: 15, agents: Array(8).fill({}) } as never;
+    show({ ...idle, enabled: false }, { recorded });
+    expect((await screen.findByTestId("fleet-recorded")).textContent).toContain("One signature stopped 8 paying wallets");
   });
 });

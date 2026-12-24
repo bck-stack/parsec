@@ -26,7 +26,10 @@ interface ModeCopy {
   heroTitle: string;
   heroSubtitle: string;
   /** Three limits of the wallet on the first screen: [value, what it limits]. */
-  heroLimits: ReadonlyArray<readonly [string, string]>;
+  heroPoints: Array<[title: string, text: string]>;
+  checkTitle: string;
+  openTools: string;
+  toolsTitle: string;
   lifecycle: string;
   tabs: Record<MissionTab, [string, string]>;
   panels: {
@@ -54,14 +57,17 @@ interface ModeCopy {
 
 export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
-    heroTitle: "Cap what your AI agents spend. Stop them all at once.",
+    heroTitle: "Stop every AI agent you run with one signature.",
     heroSubtitle:
-      "Each agent here pays from its own wallet on Stellar. The wallet refuses whatever breaks your limits, and one quantum-safe signature freezes every wallet you run in the same moment.",
-    heroLimits: [
-      ["$1", "at most per payment"],
-      ["$5", "at most per day"],
-      ["0", "to anyone you did not approve"],
+      "Your agents pay on their own, each from its own wallet on Stellar. When something goes wrong you sign once, and every one of those wallets refuses the next payment. The signature is quantum-safe.",
+    heroPoints: [
+      ["Limits in dollars.", "A wallet refuses what goes over them, whatever the agent was told."],
+      ["Any shop that takes x402.", "Agents pay with the standard client. The seller changes nothing."],
+      ["Your own accounts too.", "The same switch fits accounts built on OpenZeppelin's contracts."],
     ],
+    checkTitle: "Look it up yourself",
+    openTools: "Open all tools and proofs",
+    toolsTitle: "All tools and proofs",
     lifecycle: "How Parsec protects your agents' money",
     tabs: {
       redteam: ["1. Agent Spend Firewall", "Live caps + x402 attack arena"],
@@ -93,14 +99,17 @@ export const COPY: Record<UiMode, ModeCopy> = {
     },
   },
   technical: {
-    heroTitle: "Cap what your AI agents spend, enforced by __check_auth.",
+    heroTitle: "Stop every AI agent you run with one ML-DSA-65 signature.",
     heroSubtitle:
-      "CAP-71 delegated USD caps priced by a Reflector + RedStone quorum of 2, CAP-87 ML-DSA-65 guardians (36-byte commitments), CAP-84 70/20/10 bucket firewall, and a CAP-85 ExternalRef lockdown of 25 vaults in 1 ledger.",
-    heroLimits: [
-      ["$1.00", "PerTxCapExceeded #13"],
-      ["$5.00", "DailyCapExceeded #14"],
-      ["Allowlist", "RecipientNotAllowlisted #10"],
+      "activate_fleet_lockdown moves one CAP-85 ExternalRef and 25 vaults refuse in the same ledger. pq_freeze_all does the same for the wallets you open here, through a kill switch contract each account asks in __check_auth.",
+    heroPoints: [
+      ["USD caps in __check_auth.", "#13 per payment, #14 per 24 hours, priced by a Reflector + RedStone quorum of 2."],
+      ["Unmodified @x402/stellar.", "The agent signs as an ordinary Stellar account or CAP-71 delegate, any facilitator settles."],
+      ["OpenZeppelin policy.", "parsec-kill-switch implements the stellar-accounts Policy trait."],
     ],
+    checkTitle: "On-chain evidence",
+    openTools: "Open tools and proof ledger",
+    toolsTitle: "Tools and proof ledger",
     lifecycle: "AI Agent Treasury Guard lifecycle",
     tabs: {
       redteam: ["1. AI Agent Spend Firewall", "CAP-71 caps + x402 Attack Arena"],

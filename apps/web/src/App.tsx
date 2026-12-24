@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
   PARSEC_MLDSA_CONTEXT,
@@ -13,28 +13,31 @@ import {
   pqKeyCommitment,
   signVoucherBatch,
 } from "@parsec/sdk/browser";
-import { DeployOwnVault } from "./components/DeployOwnVault.js";
 import { LiveAgent } from "./components/LiveAgent.js";
-import { X402Arena } from "./components/X402Arena.js";
-import { AgentQuickConnect } from "./components/AgentQuickConnect.js";
-import { CpuCostComparison } from "./components/CpuCostComparison.js";
-import { FleetCalculator } from "./components/FleetCalculator.js";
-import { StatsView } from "./components/StatsView.js";
 import { COPY, MISSION_TABS, MODE_STORAGE_KEY, type MissionTab, type UiMode, initialMode } from "./copy.js";
 import { FleetRun } from "./components/FleetRun.js";
-import { FleetTopology } from "./components/FleetTopology.js";
-import { LiveSelfTest } from "./components/LiveSelfTest.js";
 import { LockdownBanner } from "./components/LockdownBanner.js";
-import { MuxedAddressStudio } from "./components/MuxedAddressStudio.js";
-import { PolicyBuilder } from "./components/PolicyBuilder.js";
-import { PolicySimulator } from "./components/PolicySimulator.js";
-import { PqBenchmark } from "./components/PqBenchmark.js";
-import { ProofLedger } from "./components/ProofLedger.js";
-import { WebhookInspector } from "./components/WebhookInspector.js";
-import { WaterfallBar } from "./components/WaterfallBar.js";
 import { contractUrl, formatInt, formatXlm, shortHash } from "./format.js";
 import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp.js";
 import type { BucketSnapshot, ParsecState, RedteamResult, SettleResult, StatsPayload } from "./types.js";
+
+// Everything behind "All tools" and "Live Stats" loads when a visitor opens it.
+const tools = () => import("./components/tools.js");
+const DeployOwnVault = lazy(async () => ({ default: (await tools()).DeployOwnVault }));
+const X402Arena = lazy(async () => ({ default: (await tools()).X402Arena }));
+const AgentQuickConnect = lazy(async () => ({ default: (await tools()).AgentQuickConnect }));
+const CpuCostComparison = lazy(async () => ({ default: (await tools()).CpuCostComparison }));
+const FleetCalculator = lazy(async () => ({ default: (await tools()).FleetCalculator }));
+const StatsView = lazy(async () => ({ default: (await tools()).StatsView }));
+const FleetTopology = lazy(async () => ({ default: (await tools()).FleetTopology }));
+const LiveSelfTest = lazy(async () => ({ default: (await tools()).LiveSelfTest }));
+const MuxedAddressStudio = lazy(async () => ({ default: (await tools()).MuxedAddressStudio }));
+const PolicyBuilder = lazy(async () => ({ default: (await tools()).PolicyBuilder }));
+const PolicySimulator = lazy(async () => ({ default: (await tools()).PolicySimulator }));
+const PqBenchmark = lazy(async () => ({ default: (await tools()).PqBenchmark }));
+const ProofLedger = lazy(async () => ({ default: (await tools()).ProofLedger }));
+const WebhookInspector = lazy(async () => ({ default: (await tools()).WebhookInspector }));
+const WaterfallBar = lazy(async () => ({ default: (await tools()).WaterfallBar }));
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const ED25519_BASELINE_FALLBACK = 820_000;
@@ -125,7 +128,17 @@ function TxLink({ label, hash, url }: { label: string; hash: string; url: string
   );
 }
 
-type AppView = { view: "main" | "stats"; snapshot: string | null };
+/** Three claims of the page, each with the transaction that settles it. */
+function checkLinks(state: ParsecState | null) {
+  const proofs = state?.proofs ?? {};
+  return [
+    { key: "killSwitch", text: "One signature stopped two Parsec wallets and an account built on OpenZeppelin's contracts." },
+    { key: "outsideSellers", text: "The agent bought from two shops run by other companies. Each one settled through its own payment service, with the standard x402 client." },
+    { key: "x402AgentPayment", text: "The same wallet paid an API, and refused both a payment over the limit and a payment to a stranger." },
+  ].flatMap(({ key, text }) => (proofs[key] ? [{ key, text, url: proofs[key].explorerUrl }] : []));
+}
+
+type AppView = { view: "main" | "stats" | "tools"; snapshot: string | null };
 
 /** Public `?tab=` deep-link names (used by the Telegram bot's Mini App buttons) and the tab each opens. */
 const DEEP_LINK_TABS: Record<string, MissionTab | "proofs"> = {
@@ -154,7 +167,8 @@ function readView(): AppView {
   const params = new URLSearchParams(window.location.search);
   const stats = params.get("view") === "stats" || window.location.pathname.replace(/\/+$/, "") === "/stats";
   const snap = params.get("snapshot");
-  return { view: stats ? "stats" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
+  const tools = params.get("view") === "tools" || readDeepLinkTab() !== null;
+  return { view: stats ? "stats" : tools ? "tools" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
 }
 
 function writeUrl(params: Record<string, string | null>, push: boolean) {
@@ -495,7 +509,7 @@ export default function App() {
   // Deep links land on their section once the first live state has rendered (stable layout).
   const deepLinkScrolled = useRef(false);
   useEffect(() => {
-    if (deepLinkScrolled.current || !deepLink || loadingState || appView.view !== "main") return;
+    if (deepLinkScrolled.current || !deepLink || loadingState || appView.view !== "tools") return;
     deepLinkScrolled.current = true;
     const target = document.getElementById(deepLink === "proofs" ? "proof-ledger" : "mission-tabs");
     target?.scrollIntoView({ block: "start" });
@@ -517,7 +531,7 @@ export default function App() {
   }, []);
 
   const openView = (view: AppView["view"], snapshot: string | null = null) => {
-    writeUrl({ view: view === "stats" ? "stats" : null, snapshot }, true);
+    writeUrl({ view: view === "main" ? null : view, snapshot, ...(view === "tools" ? {} : { tab: null }) }, true);
     setAppView({ view, snapshot });
     window.scrollTo({ top: 0 });
   };
@@ -932,10 +946,23 @@ export default function App() {
             >
               Live Stats
             </button>
+            <button
+              type="button"
+              aria-pressed={appView.view === "tools"}
+              onClick={() => openView(appView.view === "tools" ? "main" : "tools")}
+              className={`whitespace-nowrap rounded-md border px-2.5 py-1.5 font-medium max-sm:hidden ${
+                appView.view === "tools"
+                  ? "border-slate-500 bg-slate-800 text-[#F4F1EA]"
+                  : "border-slate-700 text-slate-300 hover:text-[#F4F1EA]"
+              }`}
+            >
+              All tools
+            </button>
           </nav>
         </div>
       </header>
 
+      <Suspense fallback={<main className="mx-auto min-h-[60vh] max-w-7xl px-4 py-10 text-sm text-slate-400 sm:px-6">Loading...</main>}>
       {appView.view === "stats" ? (
         <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
           <StatsView
@@ -946,7 +973,7 @@ export default function App() {
             onLivePayload={onLiveStats}
           />
         </main>
-      ) : (
+      ) : appView.view === "main" ? (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
         <section className="grid items-start gap-x-10 gap-y-6 pb-6 pt-2 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
           <div className="min-w-0 lg:sticky lg:top-24 lg:pt-4">
@@ -956,14 +983,13 @@ export default function App() {
             <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
               {copy.heroSubtitle}
             </p>
-            <dl className="mt-6 hidden max-w-xl grid-cols-3 gap-4 border-t border-slate-800 pt-5 sm:grid" data-testid="hero-limits">
-              {copy.heroLimits.map(([value, label]) => (
-                <div key={label} className="min-w-0">
-                  <dt className="text-2xl font-semibold text-[#F59E0B]">{value}</dt>
-                  <dd className="mt-0.5 text-sm text-slate-400">{label}</dd>
-                </div>
+            <ul className="mt-6 hidden max-w-xl space-y-2.5 border-t border-slate-800 pt-5 text-sm text-slate-300 sm:block" data-testid="hero-points">
+              {copy.heroPoints.map(([title, text]) => (
+                <li key={title}>
+                  <strong className="font-semibold text-[#F4F1EA]">{title}</strong> {text}
+                </li>
               ))}
-            </dl>
+            </ul>
           </div>
           <FleetRun
             mode={mode}
@@ -972,6 +998,7 @@ export default function App() {
             freezeError={qdayError}
             onFreeze={() => void executeQdayAction(false)}
             onUnfreeze={() => void executeQdayAction(true)}
+            recorded={state?.proofs?.fleetAgentsFreeze}
           />
         </section>
         <LiveAgent mode={mode} />
@@ -986,6 +1013,36 @@ export default function App() {
           onRestore={() => void executeQdayAction(true)}
         />
 
+        <section className="rounded-2xl border border-slate-800 bg-[#0D111A] p-5 sm:p-6" data-testid="checkable">
+          <h2 className="text-lg font-semibold sm:text-xl">{copy.checkTitle}</h2>
+          <ul className="mt-4 grid gap-x-8 gap-y-4 text-sm text-slate-300 md:grid-cols-3">
+            {checkLinks(state).map(({ key, text, url }) => (
+              <li key={key} className="min-w-0">
+                {text}{" "}
+                <a className="whitespace-nowrap text-[#F59E0B] underline" href={url} target="_blank" rel="noreferrer">
+                  See the transaction
+                </a>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            onClick={() => openView("tools")}
+            data-testid="open-tools"
+            className="mt-5 rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-100 hover:border-slate-400"
+          >
+            {copy.openTools}
+          </button>
+        </section>
+      </main>
+      ) : (
+      <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6" data-testid="tools-view">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold sm:text-3xl">{copy.toolsTitle}</h1>
+          <button type="button" onClick={() => openView("main")} className="text-sm font-medium text-[#F59E0B] underline">
+            Back to the agents
+          </button>
+        </div>
         <LiveSelfTest mode={mode} />
 
         <section
@@ -1703,6 +1760,7 @@ export default function App() {
         </div>
       </main>
       )}
+      </Suspense>
       <footer className="border-t border-slate-800/80 bg-[#0D111A]" data-testid="app-footer">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs sm:px-6">
           <HeaderTelemetry data={headerTelemetry} loading={loadingState} failed={Boolean(stateError)} />
@@ -1715,7 +1773,7 @@ export default function App() {
               }}
               className="whitespace-nowrap rounded-md border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-slate-200 hover:border-[#F59E0B]/60 sm:hidden"
             >
-              {appView.view === "stats" ? "Back to the agent" : "Live Stats"}
+              {appView.view === "stats" ? "Back to the agents" : "Live Stats"}
             </button>
             <ContractsMenu state={state} onRefresh={() => void refreshState({ fresh: true })} />
             {/* Inside the Telegram Mini App the user is already in the bot, so the external link is hidden. */}

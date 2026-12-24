@@ -1,105 +1,199 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Keypair } from "@stellar/stellar-sdk";
-import { type VaultAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
+import { Account, Keypair, MuxedAccount } from "@stellar/stellar-sdk";
+import { type VaultAction, type VaultActionCall, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
 import { LiveAgent } from "../src/components/LiveAgent.js";
-import { forgetVault, limitsProblem } from "../src/ownVault.js";
+import { forgetOwner, keyFileOf, limitsProblem, restoreKey, toStroops } from "../src/ownVault.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SPONSOR = "GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57";
 const SUPPLIER = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
 const limits = { maxPerTxUsd: 100, maxDailyUsd: 1000, maxAllowlist: 5, perIpPerHour: 3, globalPerDay: 40 };
-const agentInfo = { enabled: true, vaultId: null, supplier: SUPPLIER, agentPublicKey: SPONSOR, strangerExample: null, maxMessageChars: 400, systemPrompt: "p" };
+const agentInfo = { enabled: true, vaultId: null, supplier: SUPPLIER, agentPublicKey: SPONSOR, strangerExample: null, outsideSeller: { name: "SorobanScan", payTo: "GCH5WHIRNCHA2J23YDM2O2SYDBCAHUJ6YKTLM74FEI7DV4IOJR4N5WEN" }, maxMessageChars: 400, systemPrompt: "p" };
 const BUCKETS = { cold_pq: "140000000", tax_reserve: "40000000", agent_hot: "20000000", total_tracked: "200000000" };
 
 type Body = Record<string, any>;
 
-/** An API with one vault behind it, which keeps the nonce like the contract does. */
-function api() {
-  const sent: Record<string, Body[]> = { deploy: [], actions: [], run: [] };
-  let nonce = 2;
+/** An API with the visitor's contracts behind it, which keep their nonces like the real ones do. */
+function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "TreasuryError::PerTxCapExceeded" }) {
+  const sent: Record<"deploy" | "actions" | "switch" | "deposits" | "run", Body[]> = { deploy: [], actions: [], switch: [], deposits: [], run: [] };
+  const nonces = new Map<string, number>();
+  const frozen = new Set<string>();
   let conflict = false;
+  let pkHashHex = "";
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+  let txs = 0;
+  const tx = () => ({ txHash: (++txs).toString(16).padStart(64, "0"), explorerUrl: "https://stellar.expert/x" });
+  const take = (id: string, body: Body) => {
+    if (conflict) {
+      conflict = false;
+      nonces.set(id, 7);
+    }
+    const at = nonces.get(id)!;
+    if (body.nonce !== String(at)) return json({ error: "moved on", nonce: String(at) }, 409);
+    nonces.set(id, at + 1);
+    return json({ ...tx(), nextNonce: String(at + 1) });
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const body = init?.body ? (JSON.parse(String(init.body)) as Body) : {};
+      const id = /C[A-Z2-7]{55}/.exec(url)?.[0] ?? "";
       if (url === "/api/agent") return json(agentInfo);
       if (url === "/api/agent/run") {
-        sent.run!.push(body);
-        const blocked = { status: "blocked", contractError: { code: 6, name: "VaultLockedDown", qualifiedName: "TreasuryError::VaultLockedDown" }, txHash: "cd".repeat(32), explorerUrl: "https://stellar.expert/cd" };
+        sent.run.push(body);
+        const blocked = { status: "blocked", contractError: refusal, txHash: "cd".repeat(32), explorerUrl: "https://stellar.expert/cd" };
         return json({ model: "m", message: "m", reply: "refused", vaultId: body.vaultId, steps: [{ to: SUPPLIER, toLabel: "supplier", amountXlm: "1", reason: "", outcome: blocked }], buckets: { before: BUCKETS, after: BUCKETS } });
       }
-      if (url === "/api/vaults/deploy-custom" && !init) return json({ deployer: SPONSOR, networkPassphrase: NETWORK, xlmSacId: XLM_SAC, limits, enabled: true });
+      if (url === "/api/vaults/deploy-custom" && !init) return json({ deployer: SPONSOR, networkPassphrase: NETWORK, xlmSacId: XLM_SAC, usdcSacId: USDC_SAC, limits, enabled: true });
       if (url === "/api/vaults/deploy-custom") {
-        sent.deploy!.push(body);
-        return json({ contractId: body.contractId, txs: [{ label: "createContract", txHash: "aa".repeat(32), explorerUrl: "https://stellar.expert/aa" }] }, 201);
+        sent.deploy.push(body);
+        nonces.set(body.contractId, body.signatures.length);
+        if (body.killSwitch.saltHex) nonces.set(body.killSwitch.contractId, 0);
+        const { pqKeyCommitment } = await loadPqSigning();
+        pkHashHex = pqKeyCommitment("ml-dsa-65", hexToBytes(body.guardianPublicKeyHex)).pkHashHex;
+        return json({ contractId: body.contractId, nextNonce: String(body.signatures.length), txs: [{ label: "Wallet opened", ...tx() }] }, 201);
+      }
+      if (url.startsWith("/api/switches/")) {
+        sent.switch.push(body);
+        const res = take(id, body);
+        if (res.ok) body.action.type === "freeze_all" ? frozen.add(id) : frozen.delete(id);
+        return res;
+      }
+      if (url.endsWith("/deposits")) {
+        sent.deposits.push(body);
+        return json(body.type === "collect" ? { deposits: [{ asset: "USDC", amountStroops: "30000000", ...tx() }] } : tx());
       }
       if (url.endsWith("/actions")) {
-        sent.actions!.push(body);
-        if (conflict) {
-          conflict = false;
-          nonce = 7;
-        }
-        if (body.nonce !== String(nonce)) return json({ error: "moved on", nonce: String(nonce) }, 409);
-        nonce += 1;
-        return json({ txHash: "bb".repeat(32), explorerUrl: "https://stellar.expert/bb", nextNonce: String(nonce) });
+        sent.actions.push(body);
+        return take(id, body);
       }
-      return json({ pqNonce: String(nonce), frozen: null, buckets: BUCKETS, policy: null });
+      const killSwitch = sent.deploy[0]?.killSwitch.contractId as string;
+      return json({
+        guardianPkHashHex: pkHashHex,
+        pqNonce: String(nonces.get(id)),
+        frozen: null,
+        buckets: BUCKETS,
+        usdcBuckets: BUCKETS,
+        policy: { perTxUsd: 0.05, dailyUsd: 0.1, allowlist: [SUPPLIER] },
+        killSwitch: { contractId: killSwitch, nonce: String(nonces.get(killSwitch)), frozen: frozen.has(killSwitch) },
+      });
     })
   );
   return { sent, moveOn: () => void (conflict = true) };
 }
 
+const owner = () => JSON.parse(localStorage.getItem("parsec-owner")!);
+const idle = () => waitFor(() => expect((screen.getByTestId("stop-all") as HTMLButtonElement).disabled).toBe(false));
+
 async function create() {
   render(<LiveAgent mode="plain" />);
   fireEvent.click(await screen.findByTestId("own-vault-create"));
   await screen.findByTestId("own-vault", {}, { timeout: 4000 });
+  await idle();
 }
 
-/** The order's signature must cover exactly what was sent, for the vault that was created. */
-async function verifies(deploy: Body, order: Body, action: VaultAction) {
+async function verifies(deploy: Body, order: Body, call: VaultActionCall) {
   const { verifyPqAction } = await loadPqSigning();
-  const { message } = buildVaultAction({ networkPassphrase: NETWORK, contractId: deploy.contractId, nonce: BigInt(order.nonce), action });
-  return verifyPqAction(hexToBytes(order.signatureHex), hexToBytes(order.guardianPublicKeyHex), "ml-dsa-65", message);
+  return verifyPqAction(hexToBytes(order.signatureHex), hexToBytes(deploy.guardianPublicKeyHex), "ml-dsa-65", call.message);
 }
+/** The order's signature must cover exactly what was sent, for the wallet that was opened. */
+const walletOrder = (deploy: Body, order: Body, action: VaultAction) =>
+  verifies(deploy, order, buildVaultAction({ networkPassphrase: NETWORK, contractId: deploy.contractId, nonce: BigInt(order.nonce), action }));
 
 beforeEach(() => {
-  sessionStorage.clear();
+  localStorage.clear();
   // jsdom brings its own Uint8Array, which Node's Buffer is not an instance of. Browsers have only one.
   vi.stubGlobal("Uint8Array", Object.getPrototypeOf(Buffer));
 });
 afterEach(() => {
   cleanup();
-  forgetVault();
+  forgetOwner();
   vi.unstubAllGlobals();
 });
 
-describe("the visitor's own vault", () => {
-  it("is created for the live agent with small limits, and the agent then pays from it", async () => {
+describe("the visitor's own wallets", () => {
+  it("opens the first one together with a kill switch, signed for exactly those rules", async () => {
     const { sent } = api();
     await create();
-    const deploy = sent.deploy![0]!;
-    expect(deploy).toMatchObject({ perTxUsd: 0.05, dailyUsd: 0.1, agent: SPONSOR, allowlist: [SUPPLIER] });
-    expect(JSON.stringify(deploy)).not.toContain(JSON.parse(sessionStorage.getItem("parsec-own-vault")!).guardianSeedHex);
-    fireEvent.click(screen.getByText("Pay 1 XLM"));
-    expect((await screen.findByTestId("agent-result")).textContent).toContain("you froze it (#6)");
-    expect(screen.getByTestId("refused-tx").getAttribute("href")).toBe("https://stellar.expert/cd");
-    expect(sent.run![0]!.vaultId).toBe(deploy.contractId);
-    fireEvent.click(screen.getByText("the demo wallet"));
-    expect(screen.getByText("Overpay 20 XLM")).toBeTruthy();
+    const deploy = sent.deploy[0]!;
+    expect(deploy).toMatchObject({ perTxUsd: 0.05, dailyUsd: 0.1, agent: SPONSOR, allowlist: [SUPPLIER, agentInfo.outsideSeller.payTo] });
+    expect(deploy.killSwitch.saltHex).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(deploy)).not.toContain(owner().seedHex);
+    const orders = buildOpeningOrders({
+      networkPassphrase: NETWORK,
+      contractId: deploy.contractId,
+      policy: { agent: SPONSOR, dailyUsdCapE7: 1_000_000n, perTxUsdCapE7: 500_000n, minIntervalSecs: 0n, allowlist: deploy.allowlist, expiresAt: BigInt(deploy.expiresAt), revoked: false, keySigns: true },
+      tokens: [
+        { tokenId: XLM_SAC, symbol: "XLM" },
+        { tokenId: USDC_SAC, symbol: "USDC" },
+      ],
+      reconciler: SPONSOR,
+    });
+    expect(orders).toHaveLength(deploy.signatures.length);
+    for (const [i, o] of orders.entries()) expect(await verifies(deploy, { signatureHex: deploy.signatures[i] }, o)).toBe(true);
   });
 
-  it("signs a freeze, and signs again when the vault has moved on to another nonce", async () => {
+  it("stops every wallet with one signature on the switch, then lets them go", async () => {
+    const { sent } = api();
+    await create();
+    fireEvent.click(screen.getByTestId("open-another"));
+    await waitFor(() => expect(screen.getByText("Wallet 2").getAttribute("aria-checked")).toBe("true"), { timeout: 4000 });
+    await idle();
+    expect(sent.deploy[1]!.killSwitch).toEqual({ contractId: sent.deploy[0]!.killSwitch.contractId });
+    expect(sent.deploy[1]!.guardianPublicKeyHex).toBe(sent.deploy[0]!.guardianPublicKeyHex);
+
+    fireEvent.click(screen.getByTestId("stop-all"));
+    await waitFor(() => expect(screen.getByTestId("own-vault-state").textContent).toBe("STOPPED"));
+    await idle();
+    fireEvent.click(screen.getByText("Wallet 1"));
+    expect(screen.getByTestId("own-vault-state").textContent).toBe("STOPPED");
+    expect(sent.switch).toHaveLength(1);
+    const freeze = buildSwitchAction({ networkPassphrase: NETWORK, contractId: owner().killSwitch.contractId, nonce: 0n, action: { type: "freeze_all" } });
+    expect(await verifies(sent.deploy[0]!, sent.switch[0]!, freeze)).toBe(true);
+    fireEvent.click(screen.getByText("Let my agents work again"));
+    await waitFor(() => expect(screen.getByTestId("own-vault-state").textContent).toBe("ACTIVE"));
+    expect(sent.actions).toHaveLength(0);
+  });
+
+  it("freezes one wallet, and signs again when it has moved on to another nonce", async () => {
     const { sent, moveOn } = api();
     await create();
     moveOn();
     fireEvent.click(screen.getByTestId("own-freeze"));
     await waitFor(() => expect(screen.getByTestId("own-vault-state").textContent).toBe("FROZEN"));
-    expect(sent.actions!.map((a) => a.nonce)).toEqual(["2", "7"]);
-    expect(await verifies(sent.deploy![0]!, sent.actions![1]!, { type: "freeze" })).toBe(true);
-    expect(await verifies(sent.deploy![0]!, sent.actions![1]!, { type: "unfreeze" })).toBe(false);
+    expect(sent.actions.map((a) => a.nonce)).toEqual(["4", "7"]);
+    expect(await walletOrder(sent.deploy[0]!, sent.actions[1]!, { type: "freeze" })).toBe(true);
+    expect(await walletOrder(sent.deploy[0]!, sent.actions[1]!, { type: "unfreeze" })).toBe(false);
+  });
+
+  it("approves one refused payment and asks the agent again", async () => {
+    const { sent } = api();
+    await create();
+    fireEvent.click(screen.getByText("Pay 1 XLM"));
+    const result = await screen.findByTestId("agent-result");
+    expect(result.textContent).toContain("over the $0.05 limit for one payment (#13)");
+    expect(screen.getByTestId("refused-tx").getAttribute("href")).toBe("https://stellar.expert/cd");
+    expect(sent.run[0]!.vaultId).toBe(sent.deploy[0]!.contractId);
+    fireEvent.click(screen.getByTestId("approve-once"));
+    await waitFor(() => expect(sent.run).toHaveLength(2));
+    expect(sent.run[1]!.message).toBe("Pay our supplier 1 XLM.");
+    const { action } = sent.actions[0]!;
+    expect(action).toMatchObject({ type: "approve_payment", agent: SPONSOR, to: SUPPLIER, asset: "XLM", amountStroops: "10000000" });
+    const payment = { agent: SPONSOR, to: SUPPLIER, tokenId: XLM_SAC, amountStroops: 10_000_000n, validUntil: BigInt(action.validUntil) };
+    expect(await walletOrder(sent.deploy[0]!, sent.actions[0]!, { type: "approve_payment", payment })).toBe(true);
+  });
+
+  it("offers no exception while everything is stopped, or for the shared demo wallet", async () => {
+    api({ code: 24, name: "FleetLockedDown", qualifiedName: "TreasuryError::FleetLockedDown" });
+    await create();
+    fireEvent.click(screen.getByText("Pay 1 XLM"));
+    expect((await screen.findByTestId("agent-result")).textContent).toContain("you stopped all your agents (#24)");
+    expect(screen.queryByTestId("approve-once")).toBeNull();
+    fireEvent.click(screen.getByText("the demo wallet"));
+    expect(screen.getByText("Overpay 20 XLM")).toBeTruthy();
   });
 
   it("signs new limits and the withdrawal of the whole savings", async () => {
@@ -112,13 +206,50 @@ describe("the visitor's own vault", () => {
     fireEvent.change(screen.getByTestId("own-limit-day"), { target: { value: "1" } });
     fireEvent.click(screen.getByText("Sign new limits"));
     await waitFor(() => expect(sent.actions).toHaveLength(1));
-    expect(sent.actions![0]!.action).toMatchObject({ type: "set_limits", perTxUsd: 0.5, dailyUsd: 1, allowlist: [SUPPLIER] });
+    expect(sent.actions[0]!.action).toMatchObject({ type: "set_limits", perTxUsd: 0.5, dailyUsd: 1, allowlist: [SUPPLIER, agentInfo.outsideSeller.payTo] });
+    await idle();
+    fireEvent.click(screen.getByRole("radio", { name: "14.00 USDC" }));
     fireEvent.click(screen.getByText(/Send it back to the one that paid it in/));
-    await waitFor(() => expect((screen.getByText("Sign and send") as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByText("Sign and send"));
     await waitFor(() => expect(sent.actions).toHaveLength(2));
-    expect(sent.actions![1]!.action).toEqual({ type: "withdraw", to: SPONSOR, bucket: "ColdPq", amountStroops: "140000000" });
-    expect(await verifies(sent.deploy![0]!, sent.actions![1]!, { type: "withdraw", to: SPONSOR, tokenId: XLM_SAC, bucket: "ColdPq", amountStroops: 140_000_000n })).toBe(true);
+    expect(sent.actions[1]!.action).toEqual({ type: "withdraw", to: SPONSOR, asset: "USDC", bucket: "ColdPq", amountStroops: "140000000" });
+    expect(await walletOrder(sent.deploy[0]!, sent.actions[1]!, { type: "withdraw", to: SPONSOR, tokenId: USDC_SAC, bucket: "ColdPq", amountStroops: 140_000_000n })).toBe(true);
+  });
+
+  it("approves one customer number before the list opens, and drops the rule with the payee", async () => {
+    const { sent } = api();
+    await create();
+    const exchange = Keypair.random().publicKey();
+    const customer = new MuxedAccount(new Account(exchange, "0"), "77").accountId();
+    fireEvent.change(screen.getByTestId("own-payee-add"), { target: { value: customer } });
+    fireEvent.click(screen.getByText("Sign"));
+    await waitFor(() => expect(owner().vaults[0].payees).toContain(customer));
+    expect(sent.actions.map((a) => a.action.type)).toEqual(["set_payee_ids", "set_limits"]);
+    expect(sent.actions[0]!.action).toMatchObject({ payee: exchange, ids: ["77"] });
+    expect(sent.actions[1]!.action.allowlist).toContain(exchange);
+    await idle();
+    fireEvent.click(screen.getAllByText("Remove").at(-1)!);
+    await waitFor(() => expect(sent.actions).toHaveLength(4));
+    expect(sent.actions[2]!.action.allowlist).not.toContain(exchange);
+    expect(sent.actions[3]!.action).toMatchObject({ type: "set_payee_ids", payee: exchange, ids: [] });
+    await idle();
+    // A customer number of an address that is approved plainly takes its place: the contract knows only one of the two.
+    const instead = new MuxedAccount(new Account(SUPPLIER, "0"), "77").accountId();
+    fireEvent.change(screen.getByTestId("own-payee-add"), { target: { value: instead } });
+    fireEvent.click(screen.getByText("Sign"));
+    await waitFor(() => expect(owner().vaults[0].payees).toEqual([agentInfo.outsideSeller.payTo, instead]));
+    expect(sent.actions[4]!.action).toMatchObject({ type: "set_payee_ids", payee: SUPPLIER, ids: ["77"] });
+  });
+
+  it("adds test money and counts what somebody else sent", async () => {
+    const { sent } = api();
+    await create();
+    fireEvent.click(screen.getByText("Add 20 test XLM"));
+    await waitFor(() => expect(screen.getByTestId("own-vault-log").textContent).toContain("20 test XLM added"));
+    await idle();
+    fireEvent.click(screen.getByText("I sent it, count it in"));
+    await waitFor(() => expect(screen.getByTestId("own-vault-log").textContent).toContain("3 USDC received"));
+    expect(sent.deposits).toEqual([{ type: "test_xlm" }, { type: "collect" }]);
   });
 
   it("connects an agent of the visitor with its own key, and new limits then hold for both agents", async () => {
@@ -126,25 +257,42 @@ describe("the visitor's own vault", () => {
     await create();
     fireEvent.click(screen.getByTestId("connect-agent"));
     const card = await screen.findByTestId("connected-agent");
-    const saved = JSON.parse(sessionStorage.getItem("parsec-own-vault")!) as { contractId: string; ownAgentSecret: string };
-    const own = Keypair.fromSecret(saved.ownAgentSecret).publicKey();
-    expect(sent.actions![0]!.action).toMatchObject({ type: "set_limits", perTxUsd: 0.05, dailyUsd: 0.1, agent: own, allowlist: [SUPPLIER] });
-    expect(JSON.stringify(sent.actions)).not.toContain(saved.ownAgentSecret);
-    expect(card.textContent).toContain(`"PARSEC_VAULT_ID": "${saved.contractId}"`);
+    const [wallet] = owner().vaults;
+    const own = Keypair.fromSecret(wallet.ownAgentSecret).publicKey();
+    expect(sent.actions[0]!.action).toMatchObject({ type: "set_limits", perTxUsd: 0.05, dailyUsd: 0.1, agent: own });
+    expect(JSON.stringify(sent.actions)).not.toContain(wallet.ownAgentSecret);
+    expect(card.textContent).toContain(`"PARSEC_VAULT_ID": "${wallet.contractId}"`);
     expect(card.textContent).toContain("/parsec-mcp.tgz");
     fireEvent.click(screen.getByText("Your own code"));
-    expect(card.textContent).toContain(`address: "${saved.contractId}"`);
+    expect(card.textContent).toContain(`address: "${wallet.contractId}"`);
     expect(card.textContent).toMatch(/allowedAssets: \[\{ network: "stellar:testnet", asset: "C[A-Z2-7]{55}" \}\]/);
     fireEvent.change(screen.getByTestId("own-limit-day"), { target: { value: "1" } });
     fireEvent.click(screen.getByText("Sign new limits"));
     await waitFor(() => expect(sent.actions).toHaveLength(3));
-    expect(sent.actions!.slice(1).map((a) => a.action.agent)).toEqual([SPONSOR, own]);
+    expect(sent.actions.slice(1).map((a) => a.action.agent)).toEqual([SPONSOR, own]);
   });
 
-  it("refuses limits outside the API's range before anything is signed", () => {
+  it("brings the wallets back from the key file, and takes none that belong to another key", async () => {
+    api();
+    await create();
+    const file = JSON.stringify(keyFileOf(owner()));
+    const { contractId } = owner().vaults[0];
+    forgetOwner();
+    await screen.findByTestId("own-vault-create");
+    await restoreKey(JSON.stringify({ ...JSON.parse(file), guardianSeedHex: "11".repeat(32) }));
+    expect(await screen.findByText("No wallet on Stellar Testnet belongs to this key")).toBeTruthy();
+    await restoreKey("not a key");
+    expect(await screen.findByText("That is not a Parsec key file")).toBeTruthy();
+    await restoreKey(file);
+    await screen.findByTestId("own-vault");
+    expect(owner()).toMatchObject({ selected: contractId, vaults: [{ contractId, nonce: "4", payees: [SUPPLIER, agentInfo.outsideSeller.payTo] }] });
+  });
+
+  it("refuses limits outside the API's range before anything is signed, and reads amounts exactly", () => {
     expect(limitsProblem({ perTxUsd: 0, dailyUsd: 1 }, limits)).toMatch(/one payment/);
     expect(limitsProblem({ perTxUsd: 2, dailyUsd: 1 }, limits)).toMatch(/24-hour/);
     expect(limitsProblem({ perTxUsd: NaN, dailyUsd: 1 }, limits)).toMatch(/one payment/);
     expect(limitsProblem({ perTxUsd: 1, dailyUsd: 5 }, limits)).toBeNull();
+    expect([toStroops("1"), toStroops("0.05"), toStroops("0.0000001")]).toEqual([10_000_000n, 500_000n, 1n]);
   });
 });

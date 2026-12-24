@@ -109,7 +109,9 @@ async function main() {
       assert(html.includes('id="root"'), "index.html has no #root");
       const deep = await getText(`${base}/some/deep/link`, "text/html");
       assert(deep.includes('id="root"'), "SPA fallback did not return index.html");
-      return `${html.length} bytes, SPA fallback OK`;
+      const pack = Buffer.from(await (await fetch(`${base}/parsec-mcp.tgz`)).arrayBuffer());
+      assert(pack[0] === 0x1f && pack[1] === 0x8b, "/parsec-mcp.tgz is not a gzip archive");
+      return `${html.length} bytes, SPA fallback OK, agent package ${Math.round(pack.length / 1024)} kB`;
     });
 
     await check("GET /api/health", async () => {

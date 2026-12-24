@@ -68,3 +68,21 @@ jobs:
         run: pnpm test
       - name: E2E (API on an ephemeral port against live Stellar Testnet, read-only)
         run: pnpm test:e2e
+
+  container:
+    name: Container serves the app and the agent package
+    if: github.ref_name != 'wasm-build'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t parsec .
+      - name: Start it and install the agent package from it
+        run: |
+          docker run -d --name parsec -p 8787:8787 parsec
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8787/api/health && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8787/ | grep -q '<div id="root"'
+          curl -fsS -o parsec-mcp.tgz http://127.0.0.1:8787/parsec-mcp.tgz
+          tar -tzf parsec-mcp.tgz | grep -x package/dist/parsec-mcp.js
+      - name: Logs of the container
+        if: failure()
+        run: docker logs parsec

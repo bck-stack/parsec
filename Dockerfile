@@ -14,14 +14,12 @@ COPY apps ./apps
 COPY recovery ./recovery
 COPY scripts ./scripts
 COPY deployments ./deployments
-COPY llms.txt skill.md ./
+COPY llms.txt skill.md LICENSE ./
 
 RUN pnpm install --frozen-lockfile
 
-RUN pnpm --filter @parsec/sdk build \
- && pnpm --filter @parsec/api build \
- && pnpm --filter @parsec/web build \
- && node scripts/build-recovery.mjs
+# The same command as a local build: a list of its own once left out the agent package.
+RUN pnpm build
 
 ENV NODE_ENV=production
 ENV PORT=8787

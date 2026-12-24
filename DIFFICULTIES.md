@@ -119,3 +119,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** "Pending" means that a node took the transaction into its queue. The network may still drop it.
 
 **Fix.** Extending an entry twice does no harm, so the job builds the transaction again, up to three times.
+
+## 13. The agent package that existed only on my machine
+
+**Symptom.** The block under **Connect my agent** worked locally. On the hosted site `npx` stopped with `TAR_BAD_ARCHIVE`.
+
+**Cause.** The container had its own list of build steps, and the new packing step was missing from it. The file did not exist there, and the fallback of the web app answered the request with the start page and a 200.
+
+**Fix.** The container runs the same `pnpm build` as everyone else, a missing package is a 404, and CI now builds the container and unpacks the package it serves.

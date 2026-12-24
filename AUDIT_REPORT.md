@@ -178,3 +178,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - Fix: nothing in the browser entry needs a Node global at load time.
    - Tests: `packages/sdk/test/browser-entry.test.ts` bundles the entry and runs it in a context without Node globals.
 49. **Low: a dropped transaction ended the storage extension job (`scripts/extend-ttl.mjs`):** the network may drop a transaction that an RPC node has accepted. The job now builds it again, up to three times; extending an entry twice is harmless.
+50. **Medium: the hosted site did not serve the agent package (`Dockerfile`):**
+   - Finding: the container listed its build steps separately and lacked the packing step. `/parsec-mcp.tgz` returned the start page with a 200, so an MCP client could not start.
+   - Fix: the container runs `pnpm build`; a package that is not built is a 404.
+   - Tests: `apps/api/test/api.test.ts`, `pnpm test:e2e`, and a CI job that builds the container and unpacks the package it serves.

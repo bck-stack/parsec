@@ -458,6 +458,9 @@ describe("@parsec/api endpoints", () => {
       expect(deep.text).toContain("Parsec UI");
       const asset = await request(app).get("/app.js");
       expect(asset.text).toContain("console.log");
+      expect((await request(app).get("/parsec-mcp.tgz")).status).toBe(404);
+      fs.writeFileSync(path.join(dir, "parsec-mcp.tgz"), Buffer.from([0x1f, 0x8b]));
+      expect((await request(app).get("/parsec-mcp.tgz")).status).toBe(200);
       const missingApi = await request(app).get("/api/does-not-exist");
       expect(missingApi.status).toBe(404);
       expect(missingApi.body.error).toBe("Unknown API route");

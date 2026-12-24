@@ -163,6 +163,24 @@ WASM sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0
 
 Supporting transactions (also in `recentTxs`): Vault Beta and Gamma `deposit_muxed` 5 XLM each ([`e7f2f55a...`](https://stellar.expert/explorer/testnet/tx/e7f2f55af6b45cafe3d438878d4b27dd31e30b81dd8f1f8ef7edd15c65223bf3), [`f3f97722...`](https://stellar.expert/explorer/testnet/tx/f3f97722f56733e5a2da6a606ff301f3880193fd4e7e5020a4b1f7f3d6fef84e)), the ML-DSA-65 `parsec-channel` `pq_register_token` for XLM and USDC ([`6cc856ab...`](https://stellar.expert/explorer/testnet/tx/6cc856ab2d9dd870eb33ac1880fef7e29965c3f302a629d40b351262e2171547), [`8fe30bba...`](https://stellar.expert/explorer/testnet/tx/8fe30bbaccfc9727a0ad5273f67d524e753157409de91b2567046471a5b411db)), the P30 control vault deploy ([`df4dfeb8...`](https://stellar.expert/explorer/testnet/tx/df4dfeb844de335f4daad9fe01297665b2268f5337fcf04226e5906cb1af40c6)), and the x402 vault's funding deposit ([`1aeee126...`](https://stellar.expert/explorer/testnet/tx/1aeee12688d6b0d299bb5c367c635ce98f2488835e79fd311137c3235c331a3c)).
 
+### What Each Step Costs
+Fees that the network charged for these transactions, read from Horizon. On Testnet a relay pays them; the wallet itself needs no XLM.
+
+| Step | Fee in XLM | Signed with | Transaction |
+|---|---|---|---|
+| Open a wallet with its own rules | 0.01002 | ML-DSA-65 | [`2b90a735...`](https://stellar.expert/explorer/testnet/tx/2b90a735dbe73a7ea0b4502832d696a02184fda9b264093bbc0fe70c06965f5e) |
+| Set an agent's limits and payee list | 0.01196 | ML-DSA-65 | [`4c51af43...`](https://stellar.expert/explorer/testnet/tx/4c51af43b567d905eefb3ae147f898f684f7658bd26a657d5786dc5c9ad66f18) |
+| First deposit, split 70/20/10 | 0.01947 | the depositor | [`bc9f4f84...`](https://stellar.expert/explorer/testnet/tx/bc9f4f84d438fd1e25b862ab19bcdf7d54c6ac5a1770fb09c00d9cac9a5ee58e) |
+| Agent pays an x402 seller | 0.00240 | the agent's key | [`3703d358...`](https://stellar.expert/explorer/testnet/tx/3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610) |
+| Agent pays a merchant on its list | 0.00214 | the agent's key | [`cdf29e22...`](https://stellar.expert/explorer/testnet/tx/cdf29e22aee15ef0eba3df31c570820ea25b748b285b729f8c2e9ff494bbb857) |
+| A payment over the limit, refused on the ledger | 0.00208 | the agent's key | [`a3404134...`](https://stellar.expert/explorer/testnet/tx/a3404134c4c6a479af3cb272c9df93c5d5dac4a98d4cfbe26255e60ac464d8b9) |
+| Withdraw from the cold bucket | 0.00240 | ML-DSA-65 | [`68b4337b...`](https://stellar.expert/explorer/testnet/tx/68b4337b648a48ccc687a8eeea33884ac7ab97e0087741ff9d11eb262aa1c8c5) |
+| Stop 25 vaults | 0.00180 | ML-DSA-65 | [`01cfea7d...`](https://stellar.expert/explorer/testnet/tx/01cfea7d39d5404621073dcac8587b39696c29be6c04ceaa717b0b8b328a5868) |
+| Stop every wallet of one owner | 0.00160 | ML-DSA-65 | [`0cd8b9dd...`](https://stellar.expert/explorer/testnet/tx/0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b) |
+| Settle a stream of 10 tokens | 0.00086 | the buyer's vouchers | [`c55ddf82...`](https://stellar.expert/explorer/testnet/tx/c55ddf82d8a075b8c7819e0b7dfd675b19b8f0482d66f29f2699ee62fc0e9481) |
+
+At 0.12 USD per XLM (the oracle price on 24 December 2026) a guarded agent payment costs about 0.03 US cents, and stopping 25 vaults with a post-quantum signature costs less than that.
+
 ### Verified Live Measurements
 - **ML-DSA-65 enforcing CPU:** `3,963,646` instructions for `activate_fleet_lockdown` and `4,881,171` for `CustomAccount::__check_auth` on Vault Alpha (about 4% of the 100M per-transaction budget, about 4.8x and 6.0x a ~820k Ed25519 baseline).
 - **Delegated CAP-71 rejections (enforcing simulations with the separate agent key):** `XLM_SAC.approve` -> `#7 DelegateNotAuthorized`; transfer to a non-allowlisted recipient -> `#10 RecipientNotAllowlisted`; transfer of `AgentHot + 1 stroop` -> `#15 InsufficientBucketBalance`; transfer on an unregistered SAC -> `#7 DelegateNotAuthorized`. The host surfaces each as `Error(Auth, InvalidAction)`; the contract code is decoded from the diagnostic events.
@@ -217,7 +235,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 195 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 84 treasury, 10 types, 8 kill switch, 3 batch); `pnpm test` 536 TypeScript tests (146 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 293 `@parsec/api`, 43 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 196 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch); `pnpm test` 536 TypeScript tests (146 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 293 `@parsec/api`, 43 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

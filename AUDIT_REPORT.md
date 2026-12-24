@@ -96,7 +96,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
 22. **Tooling & Static Analysis:**
    - `cargo fmt --all -- --check`: 0 diffs.
    - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
-   - `cargo test --workspace`: 195 Rust tests passing (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 84 treasury, 10 types, 8 kill switch, 3 batch), including in a fresh clone without pre-built WASMs.
+   - `cargo test --workspace`: 196 Rust tests passing (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch), including in a fresh clone without pre-built WASMs.
    - `pnpm test`: 536 TypeScript tests passing (146 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 293 `@parsec/api`, 43 `@parsec/web` component tests in jsdom).
    - `pnpm build`: no Vite chunk-size warning (first page about 413 kB; tools and ML-DSA are on-demand chunks).
    - Live verification results: `pnpm test:e2e` 24/24 E2E checks; `pnpm verify:live` 25/25 checks (100% PASS); `pnpm heartbeat` 15/15 runs at 8/8 (100% PASS) against the live Testnet fleet; `node scripts/check-hygiene.mjs` passes.

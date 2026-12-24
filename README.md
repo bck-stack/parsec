@@ -30,7 +30,9 @@ More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#qui
 - **Problem.** An agent that pays for things gets a key. If the key leaks, or someone talks the model into it, the whole balance can go. A rule in the prompt or in the backend does not stop a leaked key.
 - **Answer.** The rules sit in the account itself. Before any token moves, the vault checks the price from two independent oracles, then the limit per payment, the limit per 24 hours, the approved addresses and the pause between payments.
 - **What the agent can never reach.** Only 10% of every deposit is spendable by the agent. 70% waits for a post-quantum signature and 20% is time-locked.
+- **One budget for several agents.** Give two agents the same wallet and they share its spendable 10%, each inside its own limits: what one spends, the other cannot (`test_agents_of_one_vault_share_one_budget`).
 - **Emergency stop.** One signature freezes all 25 vaults of the demo fleet in one ledger, and the cost is the same for 3 vaults and for 25. Your own wallets follow a small [kill switch contract](contracts/parsec-kill-switch/src/lib.rs) that only your key can turn. It is also an OpenZeppelin account policy, so an account built with their library joins with one call. [One signature stopped two Parsec wallets and an unmodified OpenZeppelin example account](https://stellar.expert/explorer/testnet/tx/0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b); each refusal is on the ledger ([1](https://stellar.expert/explorer/testnet/tx/f7a161dc0d8f868e7df67c561c08db751ce958dc766193d3ad2b8017027aa235), [2](https://stellar.expert/explorer/testnet/tx/6dcb51e41c3dead633b4de0321f916348395b8188e7028b8096ec08c45e12d16), [3](https://stellar.expert/explorer/testnet/tx/59987ec07b795291ca1eaa1210e20f41597dd769bbb4af8126e8b177a3719ba4)).
+- **What it costs.** The network charged 0.0024 XLM for an agent's purchase with all checks and 0.0018 XLM to stop 25 vaults, both far below one US cent ([every step, measured](docs/TECHNICAL.md#what-each-step-costs)).
 - **Nothing to change for the seller.** The wallet signs in the ordinary account format, so the published x402 client and payment services that never heard of Parsec accept it. It bought from two shops run by other companies: [SorobanScan](https://stellar.expert/explorer/testnet/tx/e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da) and [Qustody](https://stellar.expert/explorer/testnet/tx/8f2c5d17228b6f24ccd62cee424acd5c9f98248cd37fe9401786f8462e10d470).
 
 ## How Parsec Compares
@@ -74,7 +76,7 @@ pnpm install && pnpm build && pnpm start
 
 Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (536 TypeScript), `cargo test --workspace` (195 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (536 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 
 ## What Parsec Enforces, and What It Doesn't

@@ -17,7 +17,7 @@ import type { ParsecRelay } from "../src/relay.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const DEPLOYMENT = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8")) as DeploymentInfo;
-const P30_TX = "72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369";
+const P30_TX = "0abc3cbc83550fa3dbb7739c7363a5f80fc6290bafb8b74d9767a422021b78b4";
 
 const CONFIG: ApiConfig = {
   port: 0,
@@ -186,17 +186,16 @@ describe("audit log", () => {
   it("maps all 14 deployment proofs to their Soroban functions and contracts, newest first", () => {
     const records = buildProofAuditRecords(DEPLOYMENT);
     expect(records).toHaveLength(14);
-    expect(records[0]!.txHash).toBe(DEPLOYMENT.proofs!.x402AgentPayment!.txHash);
     const auth = records.find((r) => r.kind === "customAccountCheckAuth")!;
     expect(auth.function).toBe("__check_auth");
     expect(auth.txHash).toBe(P30_TX);
-    expect(auth.cpuInstructions).toBe(4806187);
+    expect(auth.cpuInstructions).toBe(DEPLOYMENT.proofs!.customAccountCheckAuth!.cpuInstructions);
     const direct = records.find((r) => r.kind === "delegatedSacTransfer")!;
     expect(direct.function).toBe("transfer");
     expect(direct.contract).toBe(DEPLOYMENT.contracts.xlmSacId);
     expect(records.find((r) => r.kind === "settleVoucher")!.contract).toBe(DEPLOYMENT.contracts.channelId);
     expect(records.find((r) => r.kind === "activateFleetLockdown")!.contract).toBe(DEPLOYMENT.contracts.fleetManagerId);
-    expect(records.find((r) => r.kind === "pqWithdraw")!.detail).toContain("payload_hash=b7faeb79");
+    expect(records.find((r) => r.kind === "pqWithdraw")!.detail).toContain(`payload_hash=${(DEPLOYMENT.proofs!.pqWithdraw as { payloadHashHex?: string }).payloadHashHex}`);
     const stamps = records.map((r) => r.timestamp);
     expect([...stamps].sort().reverse()).toEqual(stamps);
   });

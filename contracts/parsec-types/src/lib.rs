@@ -2,7 +2,7 @@
 
 use soroban_sdk::{
     contractclient, contracterror, contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env, IntoVal,
-    Symbol, Val, Vec,
+    Map, Symbol, Val, Vec,
 };
 
 /// Contract-internal TTL policy: when an entry has fewer than this many ledgers left
@@ -278,6 +278,46 @@ pub struct GuardedPrice {
 pub trait PriceGuardTrait {
     fn get_guarded_price_e7(env: Env, asset: Asset) -> GuardedPrice;
     fn convert_to_usd_e7(env: Env, asset: Asset, token_amount_e7: i128) -> i128;
+}
+
+/// The part of `parsec-fleet-manager` a vault asks before it lets an agent spend.
+#[contractclient(name = "FleetFreezeClient")]
+pub trait FleetFreezeTrait {
+    fn is_lockdown_active(env: Env) -> bool;
+}
+
+const SECONDS_PER_HOUR: u64 = 3_600;
+
+/// Hours an agent's spend stays on its budget, next to the hour it was made in.
+pub const SPEND_WINDOW_HOURS: u64 = 24;
+
+/// One agent's recent spends in USD (e7), summed per clock hour (`timestamp / 3600`).
+///
+/// The hour of a spend and the 24 hours after it count against the cap, so the total of any
+/// 24 hours stays within it, whenever they start. The price of whole hours is that a budget comes
+/// back up to 59 minutes later than 24 hours. At most 25 entries, in one ledger entry per agent.
+pub type SpendWindow = Map<u64, i128>;
+
+/// What `window` still counts at `now`. Saturates, so an overflow can only refuse a spend.
+pub fn spent_in_window(window: &SpendWindow, now: u64) -> i128 {
+    let oldest = (now / SECONDS_PER_HOUR).saturating_sub(SPEND_WINDOW_HOURS);
+    window
+        .iter()
+        .filter(|(hour, _)| *hour >= oldest)
+        .fold(0i128, |sum, (_, usd_e7)| sum.saturating_add(usd_e7))
+}
+
+/// `window` with `usd_e7` added at `now` and the hours that no longer count dropped.
+pub fn add_to_window(env: &Env, window: &SpendWindow, now: u64, usd_e7: i128) -> SpendWindow {
+    let hour = now / SECONDS_PER_HOUR;
+    let oldest = hour.saturating_sub(SPEND_WINDOW_HOURS);
+    let mut next: SpendWindow = Map::new(env);
+    for (h, spent) in window.iter().filter(|(h, _)| *h >= oldest) {
+        next.set(h, spent);
+    }
+    let this_hour = next.get(hour).unwrap_or(0);
+    next.set(hour, this_hour.saturating_add(usd_e7));
+    next
 }
 
 #[cfg(test)]

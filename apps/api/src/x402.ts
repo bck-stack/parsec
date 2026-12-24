@@ -16,19 +16,20 @@
  *   delegate signed. The vault's own `__check_auth` (allowlist, per-tx / daily USD caps, `AgentHot`
  *   debit) already ran inside the facilitator's enforcing simulation.
  *
- * The agent side ({@link createParsecX402Payment}) mirrors the `@x402/stellar` client: it builds
- * `SAC.transfer(vault, payTo, amount)` with `AssembledTransaction` (recording-mode simulation, which
- * works on a normal-Wasm vault; CAP-85 `ExternalRef` vaults hit the Protocol 30 host bug recorded in
- * `deployments/p30-bug-controls.json`), signs the vault's auth entry as a CAP-71 delegate, and
- * re-simulates in enforcing mode.
+ * The agent side ({@link createParsecX402Payment}) builds `SAC.transfer(vault, payTo, amount)` and the
+ * vault's auth entry itself, signs it as a CAP-71 delegate and simulates once in enforcing mode, so
+ * the first answer to every payment, however large, comes from the vault's `__check_auth`.
  */
+import { randomBytes } from "node:crypto";
 import {
+  Account,
   Address,
   Keypair,
+  Operation,
+  StrKey,
   TransactionBuilder,
   authorizeEntry,
   buildWithDelegatesEntry,
-  contract,
   nativeToScVal,
   rpc,
   xdr,
@@ -48,7 +49,7 @@ import type {
   SettleResponse,
   VerifyResponse,
 } from "@x402/core/types";
-import { STELLAR_TESTNET_CAIP2, createEd25519Signer, handleSimulationResult } from "@x402/stellar";
+import { STELLAR_TESTNET_CAIP2, createEd25519Signer } from "@x402/stellar";
 import { ExactStellarScheme as ExactStellarFacilitator } from "@x402/stellar/exact/facilitator";
 import { ExactStellarScheme as ExactStellarServer } from "@x402/stellar/exact/server";
 import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, withRpcRetry } from "@parsec/sdk";
@@ -309,12 +310,69 @@ export interface ParsecX402PaymentResult {
   preflight: { ok: true } | { ok: false; error: string; contractError: ContractErrorSummary | null };
 }
 
+/** Fee of the unsent transaction the simulation needs; the facilitator sets the real one. */
+const PLACEHOLDER_FEE = "100";
+/** All-zero account: the payload's transaction names no payer, because the facilitator resubmits its operation. */
+const NO_ACCOUNT = StrKey.encodeEd25519PublicKey(Buffer.alloc(32));
+
+/** `ContractError` of the Stellar Asset Contract. */
+const TOKEN_ERRORS: Record<number, string> = {
+  6: "the destination account does not exist on Testnet",
+  10: "the vault does not hold that much",
+  13: "the destination account does not accept this asset",
+};
+
 /**
- * Agent side of an x402 payment from a Parsec vault: `SAC.transfer(vault, payTo, amount)` built
- * with `AssembledTransaction` (recording mode), the vault's auth entry signed by `agent` as its
- * CAP-71 delegate, then re-simulated in enforcing mode. A preflight rejection (for example
- * `TreasuryError::PerTxCapExceeded`) is returned, not thrown, so callers can show the on-chain
- * verdict; the signed payload is still returned so a facilitator can be shown refusing it too.
+ * Who refused a payment, read from its diagnostic events. The vault and the token contract number
+ * their errors independently (#10 is a refusal in one and a missing balance in the other), so the
+ * contract that raised the error decides what the number means.
+ */
+export function readRefusal(events: unknown, vaultId: string): { vaultErrorCode: number | null; tokenError: string | null } {
+  const raised = (Array.isArray(events) ? events : []).flatMap((e) => {
+    const { contractId, body } = ((e as { event?: unknown }).event ?? e) as { contractId?: { value: Uint8Array } | null; body?: unknown };
+    const code = contractErrorCodeFromEvents(body);
+    return code !== undefined && contractId ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
+  });
+  const byVault = raised.find((r) => r.by === vaultId);
+  const byToken = byVault ? undefined : raised[0];
+  return { vaultErrorCode: byVault?.code ?? null, tokenError: byToken ? (TOKEN_ERRORS[byToken.code] ?? `the token contract answered error #${byToken.code}`) : null };
+}
+
+/** The vault's auth entry for one transfer, signed by `agent` as its CAP-71 delegate. */
+async function delegatedEntry(params: {
+  vaultId: string;
+  token: string;
+  args: xdr.ScVal[];
+  agent: Keypair;
+  validUntil: number;
+  networkPassphrase: string;
+}): Promise<AuthEntry> {
+  const { vaultId, token, args, agent, validUntil, networkPassphrase } = params;
+  const unsigned = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: Address.fromString(vaultId).toScAddress(),
+        nonce: xdr.Int64.fromString(randomBytes(8).readBigInt64BE().toString()),
+        signatureExpirationLedger: validUntil,
+        signature: xdr.ScVal.scvVoid(),
+      })
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({ contractAddress: Address.fromString(token).toScAddress(), functionName: "transfer", args })
+      ),
+      subInvocations: [],
+    }),
+  });
+  const entry = buildWithDelegatesEntry({ entry: unsigned, validUntilLedgerSeq: validUntil, delegates: [{ address: agent.publicKey() }] });
+  return authorizeEntry(entry, agent, validUntil, networkPassphrase, agent.publicKey());
+}
+
+/**
+ * Agent side of an x402 payment from a Parsec vault: `SAC.transfer(vault, payTo, amount)` with the
+ * vault's auth entry signed by `agent` as its CAP-71 delegate, simulated in enforcing mode. A
+ * refusal (for example `TreasuryError::PerTxCapExceeded`) is returned, not thrown, together with the
+ * signed transaction, so a caller can show the verdict or put it on the ledger.
  */
 export async function createParsecX402Payment(params: {
   paymentRequired: PaymentRequired;
@@ -324,62 +382,40 @@ export async function createParsecX402Payment(params: {
   rpcUrl: string;
   networkPassphrase: string;
 }): Promise<ParsecX402PaymentResult> {
-  const { requirements, vaultId, agent, rpcUrl, networkPassphrase } = params;
-  const server = new rpc.Server(rpcUrl);
-  const latest = (await server.getLatestLedger()).sequence;
-  const maxLedger = latest + Math.ceil(requirements.maxTimeoutSeconds / 5);
-  const tx = await contract.AssembledTransaction.build({
-    contractId: requirements.asset,
-    method: "transfer",
-    args: [
-      nativeToScVal(vaultId, { type: "address" }),
-      nativeToScVal(requirements.payTo, { type: "address" }),
-      nativeToScVal(BigInt(requirements.amount), { type: "i128" }),
-    ],
-    networkPassphrase,
-    rpcUrl,
-    parseResultXdr: (result: xdr.ScVal) => result,
-  });
-  handleSimulationResult(tx.simulation, { payer: vaultId, payee: requirements.payTo, asset: requirements.asset });
-  const missing = tx.needsNonInvokerSigningBy();
-  if (missing.length !== 1 || missing[0] !== vaultId) {
-    throw new Error(`Expected only ${vaultId} to authorize, got [${missing.join(", ")}]`);
-  }
-  await tx.signAuthEntries({
-    address: vaultId,
-    expiration: maxLedger,
-    authorizeEntry: (async (entry: AuthEntry, _signer: unknown, validUntil: number, passphrase?: string) => {
-      const withDelegates = buildWithDelegatesEntry({
-        entry,
-        validUntilLedgerSeq: validUntil,
-        delegates: [{ address: agent.publicKey() }],
-      });
-      return authorizeEntry(withDelegates, agent, validUntil, passphrase ?? networkPassphrase, agent.publicKey());
-    }) as unknown as typeof authorizeEntry,
-  });
-  const signedXdr = tx.built!.toXDR();
-  await tx.simulate();
+  const { requirements, vaultId, agent, networkPassphrase } = params;
+  const server = withRpcRetry(new rpc.Server(params.rpcUrl));
+  const args = [
+    nativeToScVal(vaultId, { type: "address" }),
+    nativeToScVal(requirements.payTo, { type: "address" }),
+    nativeToScVal(BigInt(requirements.amount), { type: "i128" }),
+  ];
+  const { sequence } = await server.getLatestLedger();
+  const validUntil = sequence + Math.ceil(requirements.maxTimeoutSeconds / 5);
+  const entry = await delegatedEntry({ vaultId, token: requirements.asset, args, agent, validUntil, networkPassphrase });
+  const tx = new TransactionBuilder(new Account(NO_ACCOUNT, "0"), { fee: PLACEHOLDER_FEE, networkPassphrase })
+    .addOperation(Operation.invokeContractFunction({ contract: requirements.asset, function: "transfer", args, auth: [entry] }))
+    .setTimeout(requirements.maxTimeoutSeconds)
+    .build();
+  const sim = await server.simulateTransaction(tx);
   let preflight: ParsecX402PaymentResult["preflight"] = { ok: true };
-  let transactionXdr = signedXdr;
-  if (tx.simulation && rpc.Api.isSimulationError(tx.simulation)) {
-    const full = String(tx.simulation.error);
-    const code = parseContractErrorCode(full) ?? contractErrorCodeFromEvents(tx.simulation.events);
-    const decoded = code === undefined ? null : decodeContractError(code, "TreasuryError");
+  let transaction = tx.toXDR();
+  if (rpc.Api.isSimulationError(sim)) {
+    const firstLine = String(sim.error).split("\n")[0] ?? "";
+    const { vaultErrorCode, tokenError } = readRefusal(sim.events, vaultId);
+    const decoded = vaultErrorCode === null ? null : decodeContractError(vaultErrorCode, "TreasuryError");
     preflight = {
       ok: false,
-      error: full.split("\n")[0] ?? full,
-      contractError: decoded
-        ? { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine: full.split("\n")[0] ?? "" }
-        : null,
+      error: tokenError ?? firstLine,
+      contractError: decoded && { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine },
     };
   } else {
-    transactionXdr = tx.built!.toXDR();
+    transaction = rpc.assembleTransaction(tx, sim).build().toXDR();
   }
   const payload: PaymentPayload = {
     x402Version: X402_VERSION,
     resource: params.paymentRequired.resource,
     accepted: requirements,
-    payload: { transaction: transactionXdr },
+    payload: { transaction },
   };
   return { payload, header: encodePaymentSignatureHeader(payload), preflight };
 }

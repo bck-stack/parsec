@@ -1,8 +1,9 @@
 #![no_std]
 
 use parsec_types::{
-    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
+    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes, spent_in_window,
     verify_pq_commitment_and_sig, AgentPolicy, Bucket, PqKeyCommitment, PqSignaturePayload,
+    SpendWindow,
 };
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
@@ -28,7 +29,7 @@ pub enum DataKey {
     BucketBalance(Bucket, Address),
     TotalTracked(Address),
     AgentPolicyKey(Address),
-    AgentDailySpend(Address, u64),
+    AgentSpendWindow(Address),
     AgentLastTx(Address),
     DelegateSigner(Address),
     ReconciledTx(BytesN<32>),
@@ -283,11 +284,13 @@ fn verify_and_advance_pq_nonce(
     Ok(())
 }
 
-const SECONDS_PER_DAY: u64 = 86_400;
-
 #[contractimpl]
 impl ParsecLockdownVault {
     pub fn is_lockdown_image(_env: Env) -> bool {
+        true
+    }
+
+    pub fn is_frozen(_env: Env) -> bool {
         true
     }
 
@@ -501,11 +504,12 @@ impl ParsecLockdownVault {
     }
 
     pub fn get_agent_daily_spend(env: Env, agent: Address) -> i128 {
-        let day_index = env.ledger().timestamp() / SECONDS_PER_DAY;
         env.storage()
             .persistent()
-            .get(&DataKey::AgentDailySpend(agent, day_index))
-            .unwrap_or(0)
+            .get::<DataKey, SpendWindow>(&DataKey::AgentSpendWindow(agent))
+            .map_or(0, |window| {
+                spent_in_window(&window, env.ledger().timestamp())
+            })
     }
 
     pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
@@ -541,7 +545,7 @@ impl CustomAccountInterface for ParsecLockdownVault {
 mod tests {
     use super::*;
     use ml_dsa::{ExpandedSigningKey, MlDsa65};
-    use parsec_types::{compute_pk_hash, PqParamSet, SplitRule};
+    use parsec_types::{add_to_window, compute_pk_hash, PqParamSet, SplitRule};
     use soroban_sdk::{
         symbol_short,
         testutils::{Address as _, Ledger as _},
@@ -707,9 +711,10 @@ mod tests {
             env.storage()
                 .persistent()
                 .set(&DataKey::TokenSymbol(token.clone()), &symbol_short!("XLM"));
-            env.storage()
-                .persistent()
-                .set(&DataKey::AgentDailySpend(agent.clone(), 12), &7_000i128);
+            env.storage().persistent().set(
+                &DataKey::AgentSpendWindow(agent.clone()),
+                &add_to_window(&env, &Map::new(&env), env.ledger().timestamp(), 7_000),
+            );
         });
         assert_eq!(client.get_agent_policy(&agent), Some(policy));
         assert_eq!(client.get_agent_policy(&Address::generate(&env)), None);

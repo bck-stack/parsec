@@ -3,8 +3,8 @@ import type { UiMode } from "../copy.js";
 import type { P30AuthVerification, ParsecState, ProofTx } from "../types.js";
 import { copyText, formatInt, shortHash } from "../format.js";
 
-const P30_PROOF_TX = "72a9fdb82c96c510aa00dc1131c5869a986b701363948dc411aab53a15e10369";
-const P30_ENFORCING_CPU = 4_806_187;
+const P30_PROOF_TX = "0abc3cbc83550fa3dbb7739c7363a5f80fc6290bafb8b74d9767a422021b78b4";
+const P30_ENFORCING_CPU = 4_816_293;
 
 /** One live re-verification check: `pass` (emerald), `skip` (neutral, by design) or `fail` (red). */
 export type CheckStatus = "pass" | "skip" | "fail";

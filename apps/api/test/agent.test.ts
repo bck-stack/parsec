@@ -189,11 +189,22 @@ describe("agent routes", () => {
     expect((await request(app).post("/api/agent/run").send({ message: "  " })).status).toBe(400);
     const first = await request(app).post("/api/agent/run").send({ message: "hi" });
     expect(first.body).toMatchObject({ reply: "Hello.", steps: [], buckets: { before: { agent_hot: "1" } } });
-    for (let i = 0; i < 5; i++) expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(200);
+    for (let i = 0; i < 11; i++) expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(200);
     const refused = await request(app).post("/api/agent/run").send({ message: "hi" });
     expect(refused.status).toBe(429);
-    expect(refused.body).toMatchObject({ reason: "visitor", error: expect.stringContaining("6 messages in 10 minutes") });
+    expect(refused.body).toMatchObject({ reason: "visitor", error: expect.stringContaining("12 messages in 10 minutes") });
     expect(Number(refused.headers["retry-after"])).toBeGreaterThan(590);
+  });
+
+  it("has the shared vault refilled after a payment, and not after a talk without one", async () => {
+    const refillSharedVault = vi.fn(async () => null);
+    const withRefill = { ...relay, refillSharedVault } as unknown as ParsecRelay;
+    const talk = createApp({ config, relay: withRefill, agentRuntime: { model: scripted([{ content: "Hello." }]).model, wallet: walletReturning(PAID).wallet } });
+    await request(talk).post("/api/agent/run").send({ message: "hi" });
+    expect(refillSharedVault).not.toHaveBeenCalled();
+    const { model } = scripted([{ pay: [{ to: "supplier", amount_xlm: "0.05", reason: "x" }] }, { content: "Paid." }]);
+    await request(createApp({ config, relay: withRefill, agentRuntime: { model, wallet: walletReturning(PAID).wallet } })).post("/api/agent/run").send({ message: "pay" });
+    expect(refillSharedVault).toHaveBeenCalledExactlyOnceWith(VAULT);
   });
 
   it("answers visitors side by side, settles their payments one at a time, and tells the ninth how long to wait", async () => {

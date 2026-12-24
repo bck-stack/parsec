@@ -214,7 +214,12 @@ async function main() {
     const moved = changes.find((x) => x.type === "transfer" && x.from === proof.payer && x.to === proof.payTo);
     assert(moved && BigInt(Math.round(Number(moved.amount) * 1e7)) === BigInt(proof.amountStroops), "the transaction does not move the recorded amount from the vault to the merchant");
     assert(proof.blocked.overCap.contractError.includes("#13") && proof.blocked.attackerPayTo.contractError.includes("#10"), "refusals are not recorded as #13 and #10");
-    return `${row}, ${Number(proof.amountStroops) / 1e7} XLM vault to merchant; 20 XLM refused #13, other payee refused #10`;
+    for (const { txHash } of [proof.blocked.overCap, proof.blocked.attackerPayTo]) {
+      const tx = await fetch(`${HORIZON_URL}/transactions/${txHash}`, { signal: AbortSignal.timeout(15_000) });
+      assert(tx.ok && (await tx.json()).successful === false, `refused payment ${txHash} is not a failed transaction (HTTP ${tx.status})`);
+    }
+    assert(String(deploy.lockdownVerification.x402PaymentDuringLockdown).includes("#24"), "the fleet freeze is not recorded as #24 on the x402 vault");
+    return `${row}, ${Number(proof.amountStroops) / 1e7} XLM vault to merchant; 20 XLM refused #13 and other payee refused #10, both as failed transactions; frozen fleet refuses #24`;
   });
 
   await check("4c. P30 recording-mode bug controls (live re-run of Control A)", async () => {

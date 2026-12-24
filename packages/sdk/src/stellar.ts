@@ -207,6 +207,7 @@ export const TREASURY_ERRORS: Record<number, string> = {
   21: "InvalidAssetSymbol",
   22: "ReconcilerNotSet",
   23: "TooManyAllowances",
+  24: "FleetLockedDown",
 };
 
 export const LOCKDOWN_ERRORS: Record<number, string> = {

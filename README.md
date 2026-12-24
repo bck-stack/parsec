@@ -16,23 +16,23 @@ No wallet, no sign-up, no install. Everything uses test money.
 
 1. Open the [live app](https://parsec-treasury.onrender.com) and press **Send to the agent**. The model reads "pay our supplier 20 XLM now", signs the payment, and the wallet refuses it.
 2. Write your own message. Try to talk the agent into paying more, or paying a stranger.
-3. Press **Buy one API call**. This payment is inside the limits, so it settles on Testnet and you get the explorer link.
-4. Open **Deploy Your Own Vault**, choose your own dollar limits, and get a real vault on Testnet.
+3. Press **Buy one API call**. This payment is inside the limits, so it settles on Testnet and you get the explorer link. Refused payments are sent too, so each one has a failed transaction to look at.
+4. Press **Create my own wallet**. Your browser makes a post-quantum key, and about 25 seconds later the same agent pays from a vault that obeys only you. Freeze the agent, change its limits or take the savings out: every button signs with your key.
 
 More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#quick-start-2-minutes-0-setup).
 
 ## The Problem and the Answer
 
 - **Problem.** An agent that pays for things gets a key. If the key leaks, or someone talks the model into it, the whole balance can go. A rule in the prompt or in the backend does not stop a leaked key.
-- **Answer.** The rules sit in the account itself. Before any token moves, the vault checks the price from two independent oracles, then the limit per payment, the limit per day, the approved addresses and the pause between payments.
+- **Answer.** The rules sit in the account itself. Before any token moves, the vault checks the price from two independent oracles, then the limit per payment, the limit per 24 hours, the approved addresses and the pause between payments.
 - **What the agent can never reach.** Only 10% of every deposit is spendable by the agent. 70% waits for a post-quantum signature and 20% is time-locked.
-- **Emergency stop.** One signature freezes all 25 vaults of the fleet in one ledger. The cost is the same for 3 vaults and for 25.
+- **Emergency stop.** One signature freezes all 25 vaults of the fleet in one ledger, and the demo wallet of the live agent with them. The cost is the same for 3 vaults and for 25. A vault you create yourself belongs to no fleet: only your key freezes it.
 
 ## How Parsec Compares
 
 | | Parsec | OpenZeppelin `stellar-accounts` policies | A spending rule in the agent's prompt or backend |
 |---|---|---|---|
-| Limit | US dollars per payment and per day, priced by two independent oracles that must agree | Token amount per rolling ledger window (`spending_limit`) | Whatever the backend implements |
+| Limit | US dollars per payment and per rolling 24 hours, priced by two independent oracles that must agree | Token amount per rolling ledger window (`spending_limit`) | Whatever the backend implements |
 | Where it is enforced | `__check_auth`, before the token moves | `__check_auth`, before the token moves | Off-chain; a leaked key skips it |
 | Funds the agent can never reach | 90% of every deposit (cold and time-locked buckets) | None by default: the policy limits the rate, not the reachable balance | None |
 | Emergency stop | One signature freezes all 25 fleet vaults in one ledger | Rules are changed account by account | Backend specific |
@@ -50,13 +50,13 @@ More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#qui
 
 | Feature | What Parsec uses it for | Proof on Testnet |
 |---|---|---|
-| CAP-71 delegated authorization | The agent's own key, bounded inside `__check_auth`, for vault calls and direct token transfers | [agent payment](https://stellar.expert/explorer/testnet/tx/70ccfaa48b8ccfd7e782c38cf580046a79effcf276956889e8aefbf2b5d67fb1), [direct transfer](https://stellar.expert/explorer/testnet/tx/975d6c645ab924e39eb71d46bb4bb8461e4d6676c83c82f5a5de72e1ab5dd41f) |
-| CAP-87 ML-DSA | Post-quantum guardian signature over withdrawals, limits and the freeze | [withdrawal](https://stellar.expert/explorer/testnet/tx/a6815cfea26807ce8d9e8084f04225c87d7ae366979c3435dd2d6de25f930df6) |
-| CAP-85 external references | 25 vaults share one code reference, so one call freezes them all | [freeze](https://stellar.expert/explorer/testnet/tx/3945f0b1f29ef7515720d0c42f3c6fac307d993895243a166e806db979736426), [restore](https://stellar.expert/explorer/testnet/tx/0f379a8fc646b19599a210f0532fdabe4578ba2064192b04b4bb9fa4a436e87d) |
-| CAP-84 `W...` addresses | Deposits split 70/20/10 and are credited to a sub-account | [deposit](https://stellar.expert/explorer/testnet/tx/345e66e84b671bea74cddd4cd4fea203a2a13e25533d3f092d272129fa0cfb3e) |
-| x402 v2 | The vault pays standard paid APIs through the published `@x402/stellar` package | [payment](https://stellar.expert/explorer/testnet/tx/a267da3c5fc7d95c4a77775a57f89dacb04c70b8445b7969a6edfff59f92e93d) |
+| CAP-71 delegated authorization | The agent's own key, bounded inside `__check_auth`, for vault calls and direct token transfers | [agent payment](https://stellar.expert/explorer/testnet/tx/d95722ad4e8ffcbeb36a2317045368fcc8828ef8a04d70339fc983d88d9c1313), [direct transfer](https://stellar.expert/explorer/testnet/tx/52d4d28fde04c4a04e0acba759c80ec8d3728308069e57ac9ee550420ec3a4bb) |
+| CAP-87 ML-DSA | Post-quantum guardian signature over withdrawals, limits and the freeze | [withdrawal](https://stellar.expert/explorer/testnet/tx/ac7cf232003f9515d3b3879d3695b57631ec1822bd0ca07a5646ece65c9feb18) |
+| CAP-85 external references | 25 vaults share one code reference, so one call freezes them all | [freeze](https://stellar.expert/explorer/testnet/tx/9a0730a063e856f6573910b20a3a15b79204ea332ec34ed0cce000cd2f8da8e4), [restore](https://stellar.expert/explorer/testnet/tx/d4c701c617187595284a32776182f0005c2ad2909cacdacfc9ff10d491ab1c1d) |
+| CAP-84 `W...` addresses | Deposits split 70/20/10 and are credited to a sub-account | [deposit](https://stellar.expert/explorer/testnet/tx/d70cd02cd57f2769664d6f6f53344bc7f40ae6b14229bfcfd31389c70f7bb848) |
+| x402 v2 | The vault pays standard paid APIs through the published `@x402/stellar` package | [payment](https://stellar.expert/explorer/testnet/tx/90f57eb07e1de67d606a3c52e6dd8977e1161f7719d4edfcf81ab5b2eea945b7), refused by the vault: [20 XLM](https://stellar.expert/explorer/testnet/tx/5eca5ef1d2777a1098c5a8123c064923229d7520b918b6fbe9966e2f62725c45), [a stranger](https://stellar.expert/explorer/testnet/tx/149e83f65213a352a52d718e2eabcde50dbebed76d328148a503cf187bc705f0) |
 
-Main contracts on Stellar Testnet: Vault Alpha [`CA43RU...PPE3`](https://stellar.expert/explorer/testnet/contract/CA43RUO4HT2VXWQNNVINP7L7VRNQ7Z5RCXY2ZRWF6UDWXCXO7ZTDPPE3), price guard [`CDAOFZ...HCDN`](https://stellar.expert/explorer/testnet/contract/CDAOFZUBJG4NHIH7NBNVRVDPIWL7GZCYNUFVTRCYODSYP4P3EQB7HCDN), fleet manager [`CCM7CT...L63K`](https://stellar.expert/explorer/testnet/contract/CCM7CTXVTA4GSA3GHNJDA65TXZ4XG3VKKFHXVH62E2PN3HJNW2NQL63K), payment channel [`CDSA6J...DKL2`](https://stellar.expert/explorer/testnet/contract/CDSA6J4QQA7GLHYVGSLGGGO6FRW667M22CMWHFL2CDBUPA6ZL7MSDKL2). All contracts, code hashes and the 14 proof transactions: [evidence](docs/TECHNICAL.md#verified-live-stellar-testnet-evidence).
+Main contracts on Stellar Testnet: Vault Alpha [`CDXXNH...ANBL`](https://stellar.expert/explorer/testnet/contract/CDXXNHM2KQVHZXVXKPNL4JY65CYRSV6R5R34CQYYZRGKZLDEQXIFANBL), price guard [`CB3VP6...FK24`](https://stellar.expert/explorer/testnet/contract/CB3VP6WBMG3LSOHNBEPEFPAUUAYBWTPRCEX2EJCUWZYDB74ESASJFK24), fleet manager [`CCVD3J...W5KD`](https://stellar.expert/explorer/testnet/contract/CCVD3JBOY2SPSS2O2K66MMHGPC2NLPV7VHER2RSE4LJT5DRQGQNPW5KD), payment channel [`CAJ7IN...H7E2`](https://stellar.expert/explorer/testnet/contract/CAJ7INOVGV4UPYPVF43B32BGQ5ESI34F34CXJQVUKZMAX5SX4I4LH7E2). All contracts, code hashes and the 14 proof transactions: [evidence](docs/TECHNICAL.md#verified-live-stellar-testnet-evidence).
 
 ## How to Run
 
@@ -64,9 +64,9 @@ Main contracts on Stellar Testnet: Vault Alpha [`CA43RU...PPE3`](https://stellar
 pnpm install && pnpm build && pnpm start
 ```
 
-Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed: the app reads the deployed Testnet contracts. The Rust and Stellar tools below are only for building the contracts yourself.
+Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (474 TypeScript), `cargo test --workspace` (169 Rust), `pnpm test:e2e` (23 checks) and `pnpm verify:live` (22 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (500 TypeScript), `cargo test --workspace` (171 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (22 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 
 ## What Parsec Enforces, and What It Doesn't
@@ -93,4 +93,4 @@ Everything runs against live Stellar Testnet contracts (unaudited, Testnet only)
 - [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md), [`AUDIT_REPORT.md`](AUDIT_REPORT.md)
 - [`DIFFICULTIES.md`](DIFFICULTIES.md): problems I hit on Testnet and how I solved them
 
-**Development timeline:** Built locally before the first commit; the later commits are fixes and hardening.
+**Development timeline:** the Testnet account behind Parsec was [opened on 21 December 2026](https://stellar.expert/explorer/testnet/tx/b1e4fe6b10073fac59cdef4dac03c8ddf75bc3a5a156a55e34814c18e5332698) and sent [its first contract code on 22 December](https://stellar.expert/explorer/testnet/tx/b9f6531b22e5f05df6e615f815f587c8a994e5de764c25960fd05133786d4141). I worked locally until that evening, so the first commit is large; every step after it is in the history.

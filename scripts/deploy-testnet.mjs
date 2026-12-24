@@ -568,7 +568,8 @@ async function main() {
 
   // 4d. x402 vault: the same treasury WASM as a normal (non-ExternalRef) contract, because x402
   // clients simulate in recording mode and Protocol 30 cannot record an ExternalRef account yet.
-  // Agent payments from it go only to the merchant.
+  // Agent payments from it go only to the merchant. It keeps its own code, so it asks the fleet
+  // manager before every payment whether the fleet is frozen.
   console.log("Deploying the normal-Wasm x402 vault...");
   const x402VaultId = stellarDeploy(wasmHashes.treasury, [
     "--guardian",
@@ -579,6 +580,8 @@ async function main() {
     JSON.stringify({ cold_bps: split.coldBps, reserve_bps: split.reserveBps, hot_bps: split.hotBps }),
     "--tax_unlock_timestamp",
     String(reserveUnlock()),
+    "--fleet_manager",
+    JSON.stringify(fleetManagerId),
   ]);
   console.log("x402 vault:", x402VaultId);
   await registerTokens(x402VaultId, "x402 vault");
@@ -1093,6 +1096,18 @@ async function main() {
       throw new Error("Lockdown image did not serve get_agent_policy / get_token_symbol");
     }
     lockdownVerification.readOnlyViewsDuringLockdown = "get_agent_policy, get_subaccount_total, get_token_symbol";
+
+    // The x402 vault keeps its own code, so the same switch reaches it through its fleet check.
+    const frozenPayment = await submitDelegated(server, kp, agentKp, x402VaultId, XLM_SAC_ID, "transfer", [
+      Address.fromString(x402VaultId).toScVal(),
+      Address.fromString(merchant).toScVal(),
+      nativeToScVal(500_000n, { type: "i128" }),
+    ], { submit: false });
+    if (frozenPayment.contractError?.code !== 24) {
+      throw new Error(`Expected TreasuryError #24 from the x402 vault, got ${JSON.stringify(frozenPayment)}`);
+    }
+    lockdownVerification.x402PaymentDuringLockdown = `ContractError #24 (${frozenPayment.contractError.qualifiedName})`;
+    console.log("  [verify] x402 vault payment during the freeze ->", lockdownVerification.x402PaymentDuringLockdown);
     console.log("  [verify] Vault Alpha is_lockdown_image() = true; agent_spend ->", lockdownVerification.agentSpendDuringLockdown);
 
     const restNonce = lockNonce + 1n;

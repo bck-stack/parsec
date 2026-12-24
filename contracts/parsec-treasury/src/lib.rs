@@ -1,9 +1,9 @@
 #![no_std]
 
 use parsec_types::{
-    build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
-    verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket, PqKeyCommitment, PqSignaturePayload,
-    PriceGuardClient, SplitRule,
+    add_to_window, build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
+    spent_in_window, verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket, FleetFreezeClient,
+    PqKeyCommitment, PqSignaturePayload, PriceGuardClient, SpendWindow, SplitRule,
 };
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
@@ -13,8 +13,6 @@ use soroban_sdk::{
     xdr::ToXdr,
     Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, Symbol, TryFromVal, Val, Vec,
 };
-
-const SECONDS_PER_DAY: u64 = 86_400;
 
 /// The vault function a delegated (non-PQ) CAP-71 signer may authorize on the vault itself.
 const AGENT_SPEND_FN: &str = "agent_spend";
@@ -44,7 +42,8 @@ pub enum DataKey {
     BucketBalance(Bucket, Address),
     TotalTracked(Address),
     AgentPolicyKey(Address),
-    AgentDailySpend(Address, u64),
+    /// What an agent spent in the last 24 hours ([`SpendWindow`]).
+    AgentSpendWindow(Address),
     AgentLastTx(Address),
     DelegateSigner(Address),
     ReconciledTx(BytesN<32>),
@@ -168,6 +167,8 @@ pub enum TreasuryError {
     InvalidAssetSymbol = 21,
     ReconcilerNotSet = 22,
     TooManyAllowances = 23,
+    /// The fleet this vault follows is frozen by its guardian.
+    FleetLockedDown = 24,
 }
 
 #[contract]
@@ -317,6 +318,29 @@ fn price_spend_usd_e7(
         .map_err(|_| TreasuryError::OracleCheckFailed)
 }
 
+/// Refuses agent spending while the vault or the fleet it follows is frozen.
+///
+/// A vault that references the fleet's Wasm never gets here during a freeze, because the freeze
+/// replaced its code. A vault with its own copy of the code (`fleet_manager` set in the
+/// constructor) asks the fleet, and an answer it cannot read counts as frozen. The guardian's own
+/// signature does not depend on either.
+fn ensure_not_frozen(env: &Env) -> Result<(), TreasuryError> {
+    let storage = env.storage().instance();
+    if storage.get(&DataKey::LockedDown).unwrap_or(false) {
+        return Err(TreasuryError::VaultLockedDown);
+    }
+    let fleet: Option<Address> = storage.get(&DataKey::FleetManager).unwrap_or(None);
+    if let Some(fleet) = fleet {
+        if !matches!(
+            FleetFreezeClient::new(env, &fleet).try_is_lockdown_active(),
+            Ok(Ok(false))
+        ) {
+            return Err(TreasuryError::FleetLockedDown);
+        }
+    }
+    Ok(())
+}
+
 fn check_velocity(
     env: &Env,
     who: &Address,
@@ -335,8 +359,8 @@ fn check_velocity(
     Ok(())
 }
 
-/// Enforces one agent identity's velocity, per-tx and daily USD limits for a spend worth
-/// `usd_e7`, then records it in `AgentDailySpend(who, day)` and `AgentLastTx(who)`.
+/// Enforces one agent identity's velocity, per-tx and 24-hour USD limits for a spend worth
+/// `usd_e7`, then records it in `AgentSpendWindow(who)` and `AgentLastTx(who)`.
 ///
 /// `agent_spend` charges the `agent` argument; the delegated CAP-71 path in `__check_auth`
 /// additionally charges every delegate that signed, so each delegate keeps its own independent
@@ -352,16 +376,19 @@ fn charge_agent_limits(
     if usd_e7 > policy.per_tx_usd_cap_e7 {
         return Err(TreasuryError::PerTxCapExceeded);
     }
-    let day_index = now / SECONDS_PER_DAY;
-    let spend_key = DataKey::AgentDailySpend(who.clone(), day_index);
-    let spent_today: i128 = env.storage().persistent().get(&spend_key).unwrap_or(0);
-    let next_daily = spent_today
+    let spend_key = DataKey::AgentSpendWindow(who.clone());
+    let window: SpendWindow = env
+        .storage()
+        .persistent()
+        .get(&spend_key)
+        .unwrap_or_else(|| Map::new(env));
+    let spent = spent_in_window(&window, now)
         .checked_add(usd_e7)
         .ok_or(TreasuryError::ArithmeticOverflow)?;
-    if next_daily > policy.daily_usd_cap_e7 {
+    if spent > policy.daily_usd_cap_e7 {
         return Err(TreasuryError::DailyCapExceeded);
     }
-    put_persistent(env, &spend_key, &next_daily);
+    put_persistent(env, &spend_key, &add_to_window(env, &window, now, usd_e7));
     put_persistent(env, &DataKey::AgentLastTx(who.clone()), &now);
     bump_persistent_ttl(env, &DataKey::AgentPolicyKey(who.clone()));
     Ok(())
@@ -525,15 +552,7 @@ fn check_delegated_scope(
     // `transfer(vault, to, amount)` on a guardian-registered token. It can never approve, transfer_from or burn from the vault,
     // call any pq_* entry point, or touch an unregistered contract.
     let spends = delegated_spends(env, auth_contexts)?;
-
-    let locked: bool = env
-        .storage()
-        .instance()
-        .get(&DataKey::LockedDown)
-        .unwrap_or(false);
-    if locked {
-        return Err(TreasuryError::VaultLockedDown);
-    }
+    ensure_not_frozen(env)?;
     Ok(spends)
 }
 
@@ -579,7 +598,7 @@ fn enforce_delegate_limits(
 
     // Per-delegate USD limits: every spend is priced once with the guardian-registered
     // symbol, then charged against each signing delegate's own per-tx cap, daily cap and
-    // velocity (`AgentDailySpend(delegate, day)`, `AgentLastTx(delegate)`). `agent_spend`
+    // velocity (`AgentSpendWindow(delegate)`, `AgentLastTx(delegate)`). `agent_spend`
     // separately charges the vault-level policy (`agent = vault`), so a delegated
     // `agent_spend` must fit both budgets.
     //
@@ -1069,15 +1088,7 @@ impl ParsecTreasury {
         asset_symbol: Symbol,
     ) -> Result<i128, TreasuryError> {
         agent.require_auth();
-
-        let locked: bool = env
-            .storage()
-            .instance()
-            .get(&DataKey::LockedDown)
-            .unwrap_or(false);
-        if locked {
-            return Err(TreasuryError::VaultLockedDown);
-        }
+        ensure_not_frozen(&env)?;
         if amount <= 0 {
             return Err(TreasuryError::InvalidAmount);
         }
@@ -1361,12 +1372,19 @@ impl ParsecTreasury {
         env.storage().persistent().get(&DataKey::TokenSymbol(token))
     }
 
+    /// USD (e7) that `agent` spent in the last 24 hours and that still counts against its cap.
     pub fn get_agent_daily_spend(env: Env, agent: Address) -> i128 {
-        let day_index = env.ledger().timestamp() / SECONDS_PER_DAY;
         env.storage()
             .persistent()
-            .get(&DataKey::AgentDailySpend(agent, day_index))
-            .unwrap_or(0)
+            .get::<DataKey, SpendWindow>(&DataKey::AgentSpendWindow(agent))
+            .map_or(0, |window| {
+                spent_in_window(&window, env.ledger().timestamp())
+            })
+    }
+
+    /// True while no agent can spend from this vault: frozen by its own guardian or by its fleet.
+    pub fn is_frozen(env: Env) -> bool {
+        ensure_not_frozen(&env).is_err()
     }
 }
 

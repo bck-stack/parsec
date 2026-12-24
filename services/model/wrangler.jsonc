@@ -5,6 +5,15 @@
   "workers_dev": true,
   "observability": { "enabled": true },
   "ai": { "binding": "AI" },
-  "ratelimits": [{ "name": "LIMIT", "namespace_id": "3001", "simple": { "limit": 40, "period": 60 } }],
-  "vars": { "CALLER_PK_HEX": "fb2d3b00003fb93445b1df21fd23882ee92391c7c020eaac46c133addc0ffcd1" }
+  "ratelimits": [
+    { "name": "LIMIT", "namespace_id": "3001", "simple": { "limit": 40, "period": 60 } },
+    { "name": "GUEST_LIMIT", "namespace_id": "3002", "simple": { "limit": 12, "period": 60 } }
+  ],
+  "durable_objects": { "bindings": [{ "name": "GUEST_BUDGET", "class_name": "GuestBudget" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GuestBudget"] }],
+  "vars": {
+    "CALLER_PK_HEX": "fb2d3b00003fb93445b1df21fd23882ee92391c7c020eaac46c133addc0ffcd1",
+    // Prompt and tools of the live agent (agentFingerprints in apps/api/src/agent.ts); a test keeps them in step.
+    "GUEST_SHA256": "00c58899abeee7cce42e9c34345f4af510c5b15546d701b5d6a5c81e70eb0f2d,da9d97a51a926db9aac2dc7ced15ffbc77b61918543cd965d0e12df9edee3217,957ec50d0d3110826882ae3f4a81236676aec7fe620558da98759dda8b262f5c"
+  }
 }

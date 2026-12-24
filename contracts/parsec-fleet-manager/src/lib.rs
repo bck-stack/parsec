@@ -466,6 +466,15 @@ impl ParsecFleetManager {
         }
     }
 
+    /// Vaults that run their own copy of the code read this before an agent may spend. The vaults
+    /// that reference the fleet's Wasm need no such check: the freeze replaces their code.
+    pub fn is_lockdown_active(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::LockdownActive)
+            .unwrap_or(false)
+    }
+
     pub fn get_pending_upgrade(env: Env) -> Option<PendingUpgrade> {
         env.storage().instance().get(&DataKey::PendingUpgrade)
     }

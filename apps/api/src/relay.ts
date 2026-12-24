@@ -28,11 +28,13 @@ import {
   generatePqKeypair,
   hexToBytes,
   parseContractErrorCode,
+  sendSigned,
   signPqAction,
   type GuardPolicySnapshot,
   type GuardQuote,
   type GuardianCommitmentObservation,
   type LiveGuardObservation,
+  type VaultActionCall,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import { type TtlStatus, buildTtlTargets, summarizeTtl } from "./ttl.js";
@@ -402,10 +404,31 @@ export interface ParsecRelay {
   withFeePayer?<T>(job: () => Promise<T>): Promise<T>;
   /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */
   getVaultBuckets?(vaultId: string): Promise<BucketSnapshot | null>;
+  /** Opens and funds a Testnet account through Friendbot. */
+  fundWithFriendbot?(publicKey: string): Promise<void>;
+  /** Deposits 10 XLM into a shared demo vault whose `AgentHot` fell below 1 XLM; null when it still has enough. */
+  refillSharedVault?(vaultId: string): Promise<AgentHotTopUp | null>;
+  /** Policy of `agent` on a vault that runs this deployment's treasury code; null for anything else. */
+  readAgentVault?(contractId: string, agent: string): Promise<{ allowlist: string[] } | null>;
+  /** Guardian commitment and next nonce of a vault that runs this deployment's treasury code; null for anything else. */
+  readVaultGuardian?(contractId: string): Promise<{ pkHashHex: string; nonce: string } | null>;
+  /** Submits one guardian-signed order to a self-service vault. The sponsor pays the fee and cannot change the order. */
+  submitVaultAction?(params: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }>;
   /** Deploys a self-service normal-Wasm vault whose guardian signatures the visitor supplied. */
   deployCustomVault?(params: CustomVaultDeployParams): Promise<CustomVaultDeployResult>;
   /** Read-only view of a vault: guardian, nonce, policy, buckets and a simulated over-cap spend. */
   inspectCustomVault?(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection>;
+}
+
+/** Test XLM in every new self-service vault: 2 for the agent, 14 in savings, 4 time-locked. */
+export const CUSTOM_VAULT_DEPOSIT_STROOPS = 200_000_000n;
+
+export interface VaultActionParams {
+  contractId: string;
+  call: VaultActionCall;
+  nonce: bigint;
+  publicKey: Uint8Array;
+  signature: Uint8Array;
 }
 
 export interface CustomVaultDeployParams {
@@ -438,6 +461,8 @@ export interface CustomVaultInspection {
   paramSet: number | null;
   pqNonce: string | null;
   isLockdownImage: boolean | null;
+  /** Frozen by its own guardian. */
+  frozen: boolean | null;
   tokenSymbolXlm: string | null;
   policy: { perTxUsd: number; dailyUsd: number; allowlist: string[]; expiresAt: string; revoked: boolean } | null;
   buckets: BucketSnapshot | null;
@@ -474,6 +499,8 @@ function pinnedHash(value: string | undefined): string | null {
 
 /** Approximate Soroban CPU cost of a classical Ed25519 auth verification. */
 export const ED25519_BASELINE_CPU = 820_000;
+/** Sub-account number of the first deposit into a self-service vault. */
+const SELF_SERVICE_SUB_ACCOUNT = 1;
 const DEFAULT_SPLIT = { coldBps: 7000, reserveBps: 2000, hotBps: 1000 };
 const MAX_DIAGNOSTIC_CHARS = 1_500;
 
@@ -541,7 +568,7 @@ export class LiveStellarRelay implements ParsecRelay {
       throw new Error("PARSEC_FEE_PAYER_SECRET is required for relay writes outside Stellar Testnet");
     }
     if (!this.ephemeralPayer) {
-      const kp = Keypair.random();
+      const kp = this.cfg.local ? Keypair.fromSecret(this.cfg.local.feePayerSecret) : Keypair.random();
       this.ephemeralPayer = { kp, funded: null };
       console.log(
         `[parsec-api] PARSEC_FEE_PAYER_SECRET unset: using ephemeral Testnet fee payer ${kp.publicKey()} (funded via Friendbot on first write)`
@@ -556,7 +583,7 @@ export class LiveStellarRelay implements ParsecRelay {
     return payer.kp;
   }
 
-  private async fundWithFriendbot(publicKey: string): Promise<void> {
+  public async fundWithFriendbot(publicKey: string): Promise<void> {
     const base = (this.cfg.friendbotUrl || "https://friendbot.stellar.org").replace(/\/+$/, "");
     const res = await fetch(`${base}/?addr=${encodeURIComponent(publicKey)}`);
     // Friendbot answers 400 when the account already exists; the account is usable either way.
@@ -604,7 +631,8 @@ export class LiveStellarRelay implements ParsecRelay {
   }
 
   public withFeePayer<T>(job: () => Promise<T>): Promise<T> {
-    const run = this.submitQueue.then(job);
+    // Without a configured key the first job funds the in-memory payer, whoever builds its transaction.
+    const run = this.submitQueue.then(() => (this.cfg.local ? this.getSponsorKeypair() : undefined)).then(job);
     this.submitQueue = run.catch(() => undefined);
     return run;
   }
@@ -659,10 +687,7 @@ export class LiveStellarRelay implements ParsecRelay {
     const assembled = rpc.assembleTransaction(tx, sim).build();
     assembled.sign(sponsor);
 
-    const sent = await this.rpcClient.server.sendTransaction(assembled);
-    if (sent.status === "ERROR") {
-      throw new Error(`Transaction rejected by RPC: ${JSON.stringify(sent.errorResult)}`);
-    }
+    const sent = await sendSigned(this.rpcClient.server, assembled);
 
     let final = await this.rpcClient.server.getTransaction(sent.hash);
     for (let i = 0; i < 30 && final.status === "NOT_FOUND"; i++) {
@@ -1373,7 +1398,12 @@ export class LiveStellarRelay implements ParsecRelay {
     return bal ? BigInt(bal.agent_hot) : null;
   }
 
-  /** Sponsor `deposit_muxed` of 10 XLM into Vault Alpha W... #4021 (refills AgentHot by 1 XLM). */
+  public async refillSharedVault(vaultId: string): Promise<AgentHotTopUp | null> {
+    const hot = await this.readAgentHotStroops(vaultId);
+    return hot !== null && hot < AGENT_HOT_REFILL_THRESHOLD_STROOPS ? this.refillAgentHot(vaultId, hot) : null;
+  }
+
+  /** Sponsor `deposit_muxed` of 10 XLM into sub-account #4021 of a shared demo vault (refills AgentHot by 1 XLM). */
   private async refillAgentHot(vaultId: string, before: bigint): Promise<AgentHotTopUp> {
     const sponsor = await this.getSponsorKeypair();
     const wAddr = encodeSubAccountAddress(vaultId, 4021);
@@ -1863,6 +1893,18 @@ export class LiveStellarRelay implements ParsecRelay {
       "Self-service pq_register_token XLM (visitor ML-DSA-65)"
     );
     txs.push({ label: "pq_register_token (XLM SAC -> \"XLM\", nonce 1)", txHash: reg.txHash, explorerUrl: explorerTxUrl(reg.txHash) });
+    const deposit = await this.submitContractTx(
+      contractId,
+      "deposit_muxed",
+      [
+        Address.fromString(sponsor.publicKey()).toScVal(),
+        Address.fromString(encodeSubAccountAddress(contractId, SELF_SERVICE_SUB_ACCOUNT)).toScVal(),
+        Address.fromString(xlmSacId).toScVal(),
+        nativeToScVal(CUSTOM_VAULT_DEPOSIT_STROOPS, { type: "i128" }),
+      ],
+      "Self-service deposit_muxed (test XLM, 70/20/10)"
+    );
+    txs.push({ label: `deposit_muxed (${xlm(CUSTOM_VAULT_DEPOSIT_STROOPS)} test XLM, 70/20/10)`, txHash: deposit.txHash, explorerUrl: explorerTxUrl(deposit.txHash) });
     return {
       contractId,
       explorerUrl: `https://stellar.expert/explorer/testnet/contract/${contractId}`,
@@ -1872,10 +1914,41 @@ export class LiveStellarRelay implements ParsecRelay {
     };
   }
 
+  /** True when `contractId` runs exactly this deployment's treasury code, so a look-alike contract is never trusted. */
+  private async runsTreasuryCode(contractId: string): Promise<boolean> {
+    const { entries } = await this.rpcClient.server.getLedgerEntries(new Contract(contractId).getFootprint());
+    const instance = entries[0]?.val as unknown as { contractData: { val: { instance: { executable: { wasmHash?: { value: Uint8Array } } } } } } | undefined;
+    const code = instance?.contractData.val.instance.executable.wasmHash?.value;
+    return code !== undefined && bytesToHex(new Uint8Array(code)) === this.cfg.deployment.wasmHashes.treasury;
+  }
+
+  public async readAgentVault(contractId: string, agent: string): Promise<{ allowlist: string[] } | null> {
+    if (!(await this.runsTreasuryCode(contractId))) return null;
+    const policy = await this.rpcClient.readContractView<{ allowlist: string[] } | null>(contractId, "get_agent_policy", [Address.fromString(agent).toScVal()]);
+    return policy ? { allowlist: policy.allowlist.map(String) } : null;
+  }
+
+  public async readVaultGuardian(contractId: string): Promise<{ pkHashHex: string; nonce: string } | null> {
+    if (!(await this.runsTreasuryCode(contractId))) return null;
+    const state = await this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint }>(contractId, "get_state");
+    return { pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)), nonce: String(state.pq_nonce) };
+  }
+
+  public async submitVaultAction(p: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }> {
+    const { txHash, cpuInstructions } = await this.submitContractTx(
+      p.contractId,
+      p.call.method,
+      [...p.call.args, nativeToScVal(p.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, p.signature)],
+      `Self-service ${p.call.method} (visitor ML-DSA-65)`
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash), cpuInstructions };
+  }
+
   public async inspectCustomVault(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection> {
     const { contractId, agent, recipient } = params;
     const { xlmSacId } = this.cfg.deployment.contracts;
-    const [guardian, nonce, lockdown, symbol, policy, buckets] = await Promise.all([
+    const [state, guardian, nonce, lockdown, symbol, policy, buckets] = await Promise.all([
+      this.rpcClient.readContractView<{ locked_down: boolean }>(contractId, "get_state").catch(() => null),
       this.rpcClient.readContractView<{ param_set: number; pk_hash: Uint8Array | Buffer }>(contractId, "get_guardian").catch(() => null),
       this.rpcClient.readContractView<bigint>(contractId, "get_nonce").catch(() => null),
       this.rpcClient.readContractView<boolean>(contractId, "is_lockdown_image").catch(() => null),
@@ -1928,6 +2001,7 @@ export class LiveStellarRelay implements ParsecRelay {
       paramSet: guardian ? Number(guardian.param_set) : null,
       pqNonce: nonce === null ? null : String(nonce),
       isLockdownImage: lockdown,
+      frozen: state ? Boolean(state.locked_down) : null,
       tokenSymbolXlm: symbol ?? null,
       policy: policy
         ? {

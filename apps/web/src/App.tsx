@@ -948,7 +948,7 @@ export default function App() {
       ) : (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
         <section className="grid items-start gap-x-10 gap-y-6 pb-6 pt-2 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
-          <div className="min-w-0 lg:pt-4">
+          <div className="min-w-0 lg:sticky lg:top-24 lg:pt-4">
             <h1 className="text-balance text-[2.1rem] font-semibold leading-[1.08] tracking-tight sm:text-5xl" data-testid="hero-title">
               {copy.heroTitle}
             </h1>

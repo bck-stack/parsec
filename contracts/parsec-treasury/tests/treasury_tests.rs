@@ -478,7 +478,7 @@ fn test_reconcile_enforces_default_split_even_with_custom_100_percent_hot_subacc
 }
 
 #[test]
-fn test_agent_spend_happy_path_and_daily_cap_reset() {
+fn test_agent_spend_happy_path_and_rolling_24_hour_cap() {
     let f = setup_fixture();
     deposit_for_agent(&f, 1_000_000_000, 4021); // 100 XLM -> 10 XLM in AgentHot
 
@@ -521,13 +521,27 @@ fn test_agent_spend_happy_path_and_daily_cap_reset() {
         Err(Ok(TreasuryError::DailyCapExceeded))
     );
 
-    // Advance to next day and refresh oracle -> daily cap resets cleanly!
-    f.env.ledger().set_timestamp(1_000_000 + 86_400);
-    MockOracleClient::new(&f.env, &f.oracle_id).set(
-        &14,
-        &25_000_000_000_000,
-        &(1_000_000 + 86_400),
+    // Midnight is no fresh start: 1_036_800 begins a new UTC day, 10 hours after the first spend.
+    let at = |now: u64| {
+        f.env.ledger().set_timestamp(now);
+        MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &25_000_000_000_000, &now);
+    };
+    at(1_036_800 + 60);
+    assert_eq!(
+        f.treasury.try_agent_spend(
+            &agent,
+            &f.token_id,
+            &to_w,
+            &40_000_000,
+            &symbol_short!("XLM")
+        ),
+        Err(Ok(TreasuryError::DailyCapExceeded))
     );
+    assert_eq!(f.treasury.get_agent_daily_spend(&agent), 10_000_000);
+
+    // The first spend stops counting once its clock hour is more than 24 hours old.
+    at(1_000_000 + 90_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&agent), 0);
     let usd2 = f.treasury.agent_spend(
         &agent,
         &f.token_id,
@@ -3045,4 +3059,74 @@ fn test_pq_live_allowances_per_token_are_bounded() {
         args: (f.treasury_id.clone(), spender, 1i128, 20_000u32).into_val(&f.env),
     });
     assert_eq!(pq_check_auth(&f, vec![&f.env, ctx]), Ok(()));
+}
+
+#[test]
+fn test_no_24_hours_ever_exceed_the_cap_whatever_the_agent_tries() {
+    let f = setup_fixture();
+    deposit_for_agent(&f, 100_000_000_000, 4021); // 10,000 XLM -> 1,000 XLM in AgentHot
+    let agent = Address::generate(&f.env);
+    let recipient = Address::generate(&f.env);
+    let cap = 50_000_000i128; // $5
+    let policy = AgentPolicy {
+        agent: agent.clone(),
+        daily_usd_cap_e7: cap,
+        per_tx_usd_cap_e7: 20_000_000,
+        min_interval_secs: 0,
+        allowlist: vec![&f.env, recipient.clone()],
+        expires_at: 9_999_999,
+        revoked: false,
+    };
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
+    f.treasury.pq_set_agent_policy(&policy, &0, &sig);
+    let to = MuxedAddress::from(recipient);
+
+    // An agent that tries to pay a pseudo-random amount every 0 to 83 minutes for a week.
+    let mut seed = 0x2545_F491u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut now = 1_000_000u64;
+    let mut paid: std::vec::Vec<(u64, i128)> = std::vec::Vec::new();
+    let mut refused = 0;
+    while now < 1_000_000 + 7 * 86_400 {
+        now += next(5_000);
+        f.env.ledger().set_timestamp(now);
+        MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &25_000_000_000_000, &now);
+        let amount = 4_000_000 + next(60_000_000) as i128;
+        match f
+            .treasury
+            .try_agent_spend(&agent, &f.token_id, &to, &amount, &symbol_short!("XLM"))
+        {
+            Ok(Ok(usd)) => paid.push((now, usd)),
+            Err(Ok(TreasuryError::DailyCapExceeded)) => refused += 1,
+            other => panic!("unexpected answer {other:?}"),
+        }
+    }
+    assert!(
+        paid.len() > 20 && refused > 20,
+        "{} paid, {refused} refused",
+        paid.len()
+    );
+    for (start, _) in &paid {
+        let total: i128 = paid
+            .iter()
+            .filter(|(t, _)| t >= start && *t < start + 86_400)
+            .map(|(_, usd)| usd)
+            .sum();
+        assert!(total <= cap, "{total} within 24 hours of {start}");
+    }
+    // One ledger entry holds the window, however long the agent works.
+    f.env.as_contract(&f.treasury_id, || {
+        let window: parsec_types::SpendWindow = f
+            .env
+            .storage()
+            .persistent()
+            .get(&DataKey::AgentSpendWindow(agent.clone()))
+            .unwrap();
+        assert!(window.len() <= 25);
+    });
 }

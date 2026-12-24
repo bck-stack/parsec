@@ -26,7 +26,7 @@ export interface X402ProofView {
   agentHotAfterStroops?: string;
   coldPqStroops?: string;
   taxReserveStroops?: string;
-  blocked?: Record<string, { amountStroops?: string; payTo?: string; contractError?: string; facilitatorReason?: string }>;
+  blocked?: Record<string, { amountStroops?: string; payTo?: string; contractError?: string; facilitatorReason?: string; txHash?: string; explorerUrl?: string }>;
 }
 
 function decodeHeader(value: string | null): PaymentRequiredView | null {
@@ -156,6 +156,14 @@ export function X402Arena({ state, mode }: X402ArenaProps) {
                 <span className="text-[#EF4444]">BLOCKED</span>{" "}
                 {k === "overCap" ? `prompt-injected ${formatXlm(b.amountStroops)} XLM` : `${formatXlm(b.amountStroops)} XLM to attacker ${shortHash(b.payTo, 5, 4)}`}{" "}
                 · <span className="mono-tabular">{b.contractError}</span>
+                {b.txHash && (
+                  <>
+                    {" · "}
+                    <a className="mono-tabular text-[#F59E0B] underline" href={b.explorerUrl} target="_blank" rel="noreferrer">
+                      {shortHash(b.txHash, 8, 6)}
+                    </a>
+                  </>
+                )}
               </li>
             ))}
           </ul>

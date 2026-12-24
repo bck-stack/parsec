@@ -3,35 +3,35 @@
   "network": "testnet",
   "networkPassphrase": "Test SDF Network ; September 2015",
   "protocolVersion": 30,
-  "recordedAt": "2026-12-23T12:41:13.187Z",
-  "latestLedger": 6401202,
+  "recordedAt": "2026-12-24T04:10:32.724Z",
+  "latestLedger": 6412354,
   "submitted": "Control A deploy only; every simulation is read-only",
-  "treasuryWasmHash": "ff2e7b4092650cc4ffa3d0b720020f7effd2d96be7a0274d4b1f63f570553b95",
+  "treasuryWasmHash": "e87b2f157c69f9ac953524016913c96aeaea51a5f0d2a23eb7b40928935e038c",
   "vaultAlpha": {
-    "contractId": "CA43RUO4HT2VXWQNNVINP7L7VRNQ7Z5RCXY2ZRWF6UDWXCXO7ZTDPPE3",
+    "contractId": "CDXXNHM2KQVHZXVXKPNL4JY65CYRSV6R5R34CQYYZRGKZLDEQXIFANBL",
     "executable": {
       "kind": "contractExecutableExternalRef",
-      "liveUntilLedgerSeq": 6522069,
-      "executableOwner": "CCM7CTXVTA4GSA3GHNJDA65TXZ4XG3VKKFHXVH62E2PN3HJNW2NQL63K",
+      "liveUntilLedgerSeq": 6533240,
+      "executableOwner": "CCVD3JBOY2SPSS2O2K66MMHGPC2NLPV7VHER2RSE4LJT5DRQGQNPW5KD",
       "tag": "parsec-fleet-v1"
     }
   },
   "controlVault": {
-    "contractId": "CAEIPMKSD4JXDVNQJC4QRVOIDOSXFJTKN6YZ2TGYCIUPQIEM7HDWK44Q",
-    "txHash": "ed2d969edd88dfec01424fd293dfcd29a09aaae7e7b80e65bfd3c2a08e29a65b",
-    "ledger": 6401202,
+    "contractId": "CBIESDUFQDF33NFIQHMXINSZZ4HGV7GYHHNAA7S2Y3JUEPH6K7RMJHHL",
+    "txHash": "9e6ebb413ca036097fee5153c2df51cd1fb91940ee61a4194f25ddcbd39384e8",
+    "ledger": 6412354,
     "executable": {
       "kind": "contractExecutableWasm",
-      "liveUntilLedgerSeq": 6522161,
-      "wasmHash": "ff2e7b4092650cc4ffa3d0b720020f7effd2d96be7a0274d4b1f63f570553b95"
+      "liveUntilLedgerSeq": 6533313,
+      "wasmHash": "e87b2f157c69f9ac953524016913c96aeaea51a5f0d2a23eb7b40928935e038c"
     },
-    "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ed2d969edd88dfec01424fd293dfcd29a09aaae7e7b80e65bfd3c2a08e29a65b"
+    "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9e6ebb413ca036097fee5153c2df51cd1fb91940ee61a4194f25ddcbd39384e8"
   },
   "results": {
     "baseline": {
       "label": "Baseline: XLM SAC.approve(Vault Alpha, sponsor) - ExternalRef vault authorizes itself",
       "authMode": "recording",
-      "latestLedger": 6401202,
+      "latestLedger": 6412354,
       "outcome": "FAILED",
       "reproducesTryBorrowMut": true,
       "diagnosticExcerpt": "fn_return approve   error $host.0.storage.try_borrow_mut failed",
@@ -42,14 +42,14 @@
     "controlA": {
       "label": "Control A: XLM SAC.approve(normal Wasm vault, sponsor) - same treasury WASM, vault authorizes itself",
       "authMode": "recording",
-      "latestLedger": 6401202,
+      "latestLedger": 6412354,
       "outcome": "SUCCESS",
       "reproducesTryBorrowMut": false,
-      "minResourceFee": "186767",
-      "cpuInstructions": 1604031,
+      "minResourceFee": "117862",
+      "cpuInstructions": 1651946,
       "recordedAuthEntries": 1,
       "recordedAuthAddresses": [
-        "CAEIPMKSD4JXDVNQJC4QRVOIDOSXFJTKN6YZ2TGYCIUPQIEM7HDWK44Q"
+        "CBIESDUFQDF33NFIQHMXINSZZ4HGV7GYHHNAA7S2Y3JUEPH6K7RMJHHL"
       ],
       "recordedAuthCredentialTypes": [
         "sorobanCredentialsAddressV2"
@@ -59,11 +59,11 @@
     "controlB": {
       "label": "Control B: VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM) - ExternalRef vault executes, sponsor G... account authorizes",
       "authMode": "recording",
-      "latestLedger": 6401202,
+      "latestLedger": 6412354,
       "outcome": "SUCCESS",
       "reproducesTryBorrowMut": false,
-      "minResourceFee": "21629",
-      "cpuInstructions": 1870575,
+      "minResourceFee": "21634",
+      "cpuInstructions": 1888384,
       "recordedAuthEntries": 1,
       "recordedAuthAddresses": [
         "sorobanCredentialsSourceAccount"
@@ -76,15 +76,15 @@
     "controlB2": {
       "label": "Control B2: VaultAlpha.get_state() - ExternalRef vault, read-only, no authorization",
       "authMode": "recording",
-      "latestLedger": 6401202,
+      "latestLedger": 6412354,
       "outcome": "SUCCESS",
       "reproducesTryBorrowMut": false,
-      "minResourceFee": "7890",
-      "cpuInstructions": 1006789,
+      "minResourceFee": "7894",
+      "cpuInstructions": 1022841,
       "recordedAuthEntries": 0,
       "recordedAuthAddresses": [],
       "recordedAuthCredentialTypes": [],
-      "returnValue": "{\"default_split\":{\"cold_bps\":7000,\"hot_bps\":1000,\"reserve_bps\":2000},\"fleet_manager\":\"CCM7CTXVTA4GSA3GHNJDA65TXZ4XG3VKKFHXVH62E2PN3HJNW2NQL63K\",\"guardian\":{\"param_set\":65,\"pk_hash\":{\"0\":227,\"1\":239,\"2\":193,\"3\":65,\"4\":153,\"5\":167,\"6\":91,\"7\":188,\"8\":193,\"9\":212,\"10\":23,\"11\":186,\"12\":23,\"13\":240,\"14\":109,\"15\":246,\"16\":224,\"17\":165,\"18\":235,\"19\":86,\"20\":93,\"21\":167,\"22\":52,\"23\":52,\"24\":15,\"25\":134,\"26\":165,\"27\":90,\"28\":63,\"29\":23,\"30\":32,\"31\":169}},\"locked_down\":false,\"pq_nonce\":\"8\",\"price_guard\":\"CDAOFZUBJG4NHIH7NBNVRVDPIWL7GZCYNUFVTRCYODSYP4P3EQB7HCDN\",\"tax_unlock_timestamp\":\"1805805204\"}"
+      "returnValue": "{\"default_split\":{\"cold_bps\":7000,\"hot_bps\":1000,\"reserve_bps\":2000},\"fleet_manager\":\"CCVD3JBOY2SPSS2O2K66MMHGPC2NLPV7VHER2RSE4LJT5DRQGQNPW5KD\",\"guardian\":{\"param_set\":65,\"pk_hash\":{\"0\":227,\"1\":239,\"2\":193,\"3\":65,\"4\":153,\"5\":167,\"6\":91,\"7\":188,\"8\":193,\"9\":212,\"10\":23,\"11\":186,\"12\":23,\"13\":240,\"14\":109,\"15\":246,\"16\":224,\"17\":165,\"18\":235,\"19\":86,\"20\":93,\"21\":167,\"22\":52,\"23\":52,\"24\":15,\"25\":134,\"26\":165,\"27\":90,\"28\":63,\"29\":23,\"30\":32,\"31\":169}},\"locked_down\":false,\"pq_nonce\":\"8\",\"price_guard\":\"CB3VP6WBMG3LSOHNBEPEFPAUUAYBWTPRCEX2EJCUWZYDB74ESASJFK24\",\"tax_unlock_timestamp\":\"1805861062\"}"
     }
   },
   "isolated": true,

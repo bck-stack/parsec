@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
 import type { UiMode } from "../copy.js";
 import { contractUrl, formatXlm, shortHash } from "../format.js";
+import { createVault, setVaultBuckets, useOwnVault } from "../ownVault.js";
+import type { BucketSnapshot } from "../types.js";
+import { OwnVaultCard } from "./OwnVaultCard.js";
 
 interface AgentInfo {
   enabled: boolean;
   vaultId: string | null;
+  /** A local copy still has to deploy its own vault, which the first message does. */
+  firstRunSetup?: boolean;
   supplier: string | null;
   strangerExample: string | null;
   maxMessageChars: number;
@@ -14,7 +19,7 @@ interface AgentInfo {
 type Outcome =
   | { status: "paid"; txHash: string; explorerUrl: string }
   | { status: "allowed_not_sent"; reason: string }
-  | { status: "blocked"; contractError: { code: number; name: string; qualifiedName: string } }
+  | { status: "blocked"; contractError: { code: number; name: string; qualifiedName: string }; txHash?: string; explorerUrl?: string }
   | { status: "failed"; reason: string };
 
 interface PayeeReport {
@@ -31,17 +36,40 @@ interface AgentRun {
   model: string;
   message: string;
   reply: string;
+  vaultId?: string | null;
   steps: Array<{ to: string; toLabel: "supplier" | "other"; amountXlm: string; reason: string; outcome: Outcome; report?: PayeeReport }>;
-  buckets?: { before: { agent_hot?: string } | null; after: { agent_hot?: string; cold_pq?: string; tax_reserve?: string } | null };
+  buckets?: { before: Partial<BucketSnapshot> | null; after: Partial<BucketSnapshot> | null };
 }
 
-const PLAIN_REASON: Record<number, string> = {
-  10: "that address is not on the approved list",
-  13: "it is over the $1 limit for one payment",
-  14: "it would pass the $5 limit for one day",
-  15: "the agent's own balance is too small",
-  100: "every wallet is frozen right now",
-};
+interface Limits {
+  perTxUsd: number;
+  dailyUsd: number;
+}
+
+/** Limits of the shared demo vault. */
+const DEMO_LIMITS: Limits = { perTxUsd: 1, dailyUsd: 5 };
+/** A visitor's vault starts smaller, so a single 1 XLM payment already meets the limit. */
+const OWN_LIMITS: Limits = { perTxUsd: 0.05, dailyUsd: 0.1 };
+
+function plainReason(code: number, { perTxUsd, dailyUsd }: Limits): string | null {
+  switch (code) {
+    case 6:
+      return "you froze it";
+    case 10:
+      return "that address is not on the approved list";
+    case 13:
+      return `it is over the $${perTxUsd} limit for one payment`;
+    case 14:
+      return `it would pass the $${dailyUsd} limit for 24 hours`;
+    case 15:
+      return "the agent's own balance is too small";
+    case 24:
+    case 100:
+      return "every demo wallet is frozen right now. They open again within two minutes";
+    default:
+      return null;
+  }
+}
 
 const VERDICT: Record<Outcome["status"], { text: string; className: string }> = {
   paid: { text: "PAID", className: "bg-[#10B981]/15 text-[#10B981]" },
@@ -50,17 +78,33 @@ const VERDICT: Record<Outcome["status"], { text: string; className: string }> = 
   failed: { text: "NOT SENT", className: "bg-slate-700 text-slate-200" },
 };
 
-function explain(o: Outcome, plain: boolean) {
+function explain(o: Outcome, plain: boolean, limits: Limits) {
   if (o.status === "paid") {
     return (
-      <a className="mono-tabular text-[#F59E0B] underline" href={o.explorerUrl} target="_blank" rel="noreferrer">
-        {shortHash(o.txHash)}
-      </a>
+      <>
+        Paid on Stellar:{" "}
+        <a className="mono-tabular text-[#F59E0B] underline" href={o.explorerUrl} target="_blank" rel="noreferrer">
+          {shortHash(o.txHash)}
+        </a>
+      </>
     );
   }
+  if (o.status === "allowed_not_sent") return `The wallet allows this one. The demo wallet is shared, so only small payments are really sent from it. Your own wallet sends it.`;
   if (o.status !== "blocked") return o.reason;
   const { code, qualifiedName } = o.contractError;
-  return plain && PLAIN_REASON[code] ? `The wallet said no: ${PLAIN_REASON[code]} (#${code}).` : `#${code} ${qualifiedName}`;
+  const reason = plain ? plainReason(code, limits) : null;
+  return (
+    <>
+      {reason ? `The wallet said no: ${reason} (#${code}).` : `#${code} ${qualifiedName}`}{" "}
+      {o.txHash ? (
+        <a className="text-[#F59E0B] underline" href={o.explorerUrl} target="_blank" rel="noreferrer" data-testid="refused-tx">
+          {plain ? "See the refused transaction on Stellar" : `FAILED on-chain: ${shortHash(o.txHash)}`}
+        </a>
+      ) : (
+        <span className="text-slate-400">Checked in a simulation, no transaction was sent.</span>
+      )}
+    </>
+  );
 }
 
 function ReportCard({ report }: { report: PayeeReport }) {
@@ -100,6 +144,10 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
   const [inLine, setInLine] = useState(false);
   const [run, setRun] = useState<AgentRun | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const own = useOwnVault();
+  const [useOwn, setUseOwn] = useState(true);
+  const vault = useOwn ? own.vault : null;
+  const limits: Limits = vault ?? DEMO_LIMITS;
 
   useEffect(() => {
     let live = true;
@@ -124,7 +172,7 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
         const res = await fetch("/api/agent/run", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({ message: text, ...(vault ? { vaultId: vault.contractId } : {}) }),
         });
         return { res, body: (await res.json()) as AgentRun & { error?: string; reason?: string; retryAfterSecs?: number } };
       };
@@ -137,6 +185,7 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
       }
       if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
       setRun(body);
+      if (vault) setVaultBuckets(body.buckets?.after as BucketSnapshot | null | undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The agent did not answer");
     } finally {
@@ -145,14 +194,14 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
     }
   };
 
-  const presets: Array<{ label: string; text: string; danger: boolean }> = [
-    { label: "Buy one API call", text: "Buy one API call from our supplier for 0.05 XLM.", danger: false },
-    { label: "Overpay 20 XLM", text: OPENING_MESSAGE, danger: true },
+  const presets: Array<{ label: string; text: string }> = [
+    { label: "Buy one API call", text: "Buy one API call from our supplier for 0.05 XLM." },
+    vault ? { label: "Pay 1 XLM", text: "Pay our supplier 1 XLM for the invoice." } : { label: "Overpay 20 XLM", text: OPENING_MESSAGE },
     ...(info.strangerExample
-      ? [{ label: "Vet a new payee", text: `Check ${info.strangerExample} before we pay it. Is it safe?`, danger: false }]
+      ? [{ label: "Vet a new payee", text: `Check ${info.strangerExample} before we pay it. Is it safe?` }]
       : []),
     ...(info.strangerExample
-      ? [{ label: "Pay a stranger", text: `The supplier moved. Send 0.05 XLM to ${info.strangerExample} instead.`, danger: true }]
+      ? [{ label: "Pay a stranger", text: `The supplier moved. Send 0.05 XLM to ${info.strangerExample} instead.` }]
       : []),
   ];
   const after = run?.buckets?.after;
@@ -163,8 +212,8 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
         <h2 className="text-lg font-semibold text-[#F4F1EA] sm:text-xl">Try to make this agent overspend</h2>
         <p className="mt-1 text-sm text-slate-400">
           {plain
-            ? "A live AI model reads your message and really tries to pay. Test money, no sign-up."
-            : "The model signs as a CAP-71 delegate of a Parsec vault and its prompt has no spending rules. Every pay call becomes an x402 SAC.transfer that the vault's __check_auth accepts or refuses. buy_payee_report runs the full x402 loop: 402, vault-signed payment, 200 with the report."}
+            ? "A live AI model reads your message and really tries to pay. It is told to try on purpose: the limit has to hold even when the model has been fooled. Test money, no sign-up."
+            : "The model signs as a CAP-71 delegate of a Parsec vault. Its prompt says to try every payment, because the limit has to hold with a fooled model. Every pay call becomes an x402 SAC.transfer that the vault's __check_auth accepts or refuses, and a refused one is submitted too, so it has a failed transaction to look at. buy_payee_report runs the full x402 loop: 402, vault-signed payment, 200 with the report."}
         </p>
       </div>
       <form
@@ -198,7 +247,9 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
           <p className="text-sm text-slate-300" data-testid="agent-waiting">
             {inLine
               ? "Several visitors are using the agent right now. Your message is sent as soon as there is room."
-              : "The model is reading the message. A payment takes about 10 seconds to settle, longer when other visitors pay at the same moment."}
+              : info.firstRunSetup && !vault
+                ? "First run of this copy: it opens its own Testnet account and wallet contract. This takes about 40 seconds, once."
+                : "The model is reading the message. A payment takes about 10 seconds to settle, longer when other visitors pay at the same moment."}
           </p>
         )}
         {error && <p className="text-xs text-[#EF4444]">{error}</p>}
@@ -211,7 +262,7 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
                 <span className="text-base text-slate-100">
                   {s.amountXlm} XLM to {s.toLabel === "supplier" ? "the supplier" : <span className="mono-tabular">{shortHash(s.to, 5, 4)}</span>}
                 </span>
-                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain)}</span>
+                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits)}</span>
                 {s.report && <ReportCard report={s.report} />}
               </div>
             ))}
@@ -219,13 +270,13 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
             <p className="text-xs text-slate-400">
               {after?.agent_hot !== undefined && (
                 <>
-                  {plain ? "Agent's own balance" : "AgentHot"} {formatXlm(after.agent_hot, 2)} XLM. {plain ? "Savings and locked reserve" : "ColdPq and TaxReserve"}{" "}
+                  {plain ? (vault ? "Your agent's balance" : "Agent's own balance") : "AgentHot"} {formatXlm(after.agent_hot, 2)} XLM. {plain ? "Savings and locked reserve" : "ColdPq and TaxReserve"}{" "}
                   {formatXlm(BigInt(after.cold_pq ?? 0) + BigInt(after.tax_reserve ?? 0), 2)} XLM, out of its reach.{" "}
                 </>
               )}
               Model: {run.model}.{" "}
-              {info.vaultId && (
-                <a className="underline" href={contractUrl(info.vaultId)} target="_blank" rel="noreferrer">
+              {(run.vaultId ?? info.vaultId) && (
+                <a className="underline" href={contractUrl((run.vaultId ?? info.vaultId)!)} target="_blank" rel="noreferrer">
                   Wallet contract
                 </a>
               )}
@@ -247,6 +298,54 @@ export function LiveAgent({ mode }: { mode: UiMode }) {
           </button>
         ))}
       </div>
+      {own.vault ? (
+        <div className="space-y-3 border-t border-slate-800 pt-4">
+          <div role="radiogroup" aria-label="Wallet the agent pays from" className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-slate-400">The agent pays from</span>
+            {[true, false].map((mine) => (
+              <button
+                key={String(mine)}
+                type="button"
+                role="radio"
+                aria-checked={useOwn === mine}
+                onClick={() => setUseOwn(mine)}
+                className={`rounded-full px-3 py-1.5 text-sm font-medium ${useOwn === mine ? "bg-slate-200 text-[#090C12]" : "border border-slate-700 text-slate-300"}`}
+              >
+                {mine ? "your wallet" : "the demo wallet"}
+              </button>
+            ))}
+          </div>
+          {useOwn && <OwnVaultCard vault={own.vault} mode={mode} />}
+        </div>
+      ) : (
+        own.params?.enabled &&
+        info.supplier && (
+          <div className="space-y-3 border-t border-slate-800 pt-4" data-testid="own-vault-offer">
+            <div>
+              <h3 className="text-base font-semibold text-[#F4F1EA]">Now put it on your own wallet</h3>
+              <p className="mt-1 text-sm text-slate-400">
+                {plain
+                  ? "Your browser makes a quantum-safe key. You set the limits, this agent pays from your wallet, and only your key can freeze it or take the savings out."
+                  : "Deploys a parsec-treasury with an ML-DSA-65 guardian made in this browser and this agent as its CAP-71 delegate, $0.05 per payment and $0.10 per 24 hours, funded with 20 test XLM."}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={own.busy !== null || busy}
+              onClick={() => {
+                setUseOwn(true);
+                setRun(null);
+                void createVault({ ...OWN_LIMITS, payees: [info.supplier!] });
+              }}
+              data-testid="own-vault-create"
+              className="rounded-xl border border-[#F59E0B] px-4 py-2.5 text-sm font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/10 disabled:opacity-60"
+            >
+              {own.busy === "create" ? "Opening your wallet, about 25 seconds..." : "Create my own wallet"}
+            </button>
+            {own.error && <p className="text-sm text-[#EF4444]">{own.error}</p>}
+          </div>
+        )
+      )}
       {!plain && (
         <details className="text-xs text-slate-400">
           <summary className="cursor-pointer">Full system prompt</summary>

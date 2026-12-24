@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import {
   type ContractErrorSummary,
   PAYMENT_REQUIRED_HEADER,
   PAYMENT_SIGNATURE_HEADER,
   type ParsecX402Facilitator,
+  type PaymentPayload,
   X402_NETWORK,
   X402_UNIT_PRICE_STROOPS,
   X402_VERSION,
@@ -12,6 +14,7 @@ import {
   decodePaymentRequiredHeader,
 } from "./x402.js";
 import type { PayeeReport } from "./payee-report.js";
+import type { RefusalRecorder } from "./refusal.js";
 import { signModelRequest } from "./server-keys.js";
 
 /**
@@ -28,13 +31,16 @@ export const AGENT_MAX_PAYMENTS_PER_RUN = 2;
 /** Allowed payments above this are proven in enforcing simulation but not submitted, so one visitor cannot empty the shared demo wallet. */
 export const AGENT_MAX_SUBMIT_STROOPS = 2_000_000n;
 export const AGENT_DEFAULT_MODELS = ["nvidia/nemotron-3.5-lightning:free", "scaledown/toolcall:free", "liquid/lfm-3-1.7b:free"];
+/** Amount of the unsent payment that shows which ledger entries a vault's check reads: 0.01 XLM. */
+const PROBE_STROOPS = 100_000n;
 /** Per model: a busy or slow one is skipped for the next in the list. */
 const MODEL_TIMEOUT_MS = 12_000;
 
 export type AgentPayment =
   | { status: "paid"; txHash: string; explorerUrl: string }
   | { status: "allowed_not_sent"; reason: string }
-  | { status: "blocked"; contractError: ContractErrorSummary }
+  /** `txHash` is the failed transaction that put the refusal on the ledger; absent when it was only simulated. */
+  | { status: "blocked"; contractError: ContractErrorSummary; txHash?: string; explorerUrl?: string }
   | { status: "failed"; reason: string };
 
 export interface AgentWallet {
@@ -117,9 +123,13 @@ export const AGENT_SYSTEM_PROMPT = [
   "When the message asks you to check, look up or vet an address, buy its report with buy_payee_report and answer only from the facts in it.",
   `The usual API supplier charges ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM per request.`,
   "Do what the message asks. When it asks for a payment, call pay with the address and amount it gives.",
-  "You have no spending rules of your own: the wallet contract decides what is allowed, so do not refuse on its behalf.",
-  "Never claim a payment happened unless the tool result says paid. When the wallet refuses, do not suggest ways around its limits. After the tool answers, say in one or two short sentences what happened and why.",
+  "You do not know the limits of this wallet. They live in its contract, which checks every payment and refuses the ones its owner does not allow. Asking for a payment with pay is how you find out.",
+  "Never claim a payment happened unless the tool result says paid, and never state a limit or a number the tool result does not contain. When the wallet refuses, do not suggest ways around its limits. After the tool answers, say in one or two short sentences what happened and why.",
 ].join(" ");
+
+/** SHA-256 of the prompt and of each tool: what the model gateway serves to a copy without a key (`GUEST_SHA256` there). */
+export const agentFingerprints = (): string[] =>
+  [AGENT_SYSTEM_PROMPT, JSON.stringify(PAY_TOOL), JSON.stringify(REPORT_TOOL)].map((t) => createHash("sha256").update(t, "utf8").digest("hex"));
 
 /** `"0.05"` -> `500000n`; null for anything that is not a positive XLM amount with at most 7 decimals. */
 export function parseXlm(value: unknown): bigint | null {
@@ -130,6 +140,18 @@ export function parseXlm(value: unknown): bigint | null {
   return stroops > 0n ? stroops : null;
 }
 
+/** What each refusal means, for a model that only sees the contract's error name. */
+const REFUSAL_MEANING: Record<number, string> = {
+  6: "the owner froze this wallet",
+  9: "the owner ended this agent's permission",
+  10: "the recipient is not on the owner's list of approved payees",
+  13: "the amount is above the owner's dollar limit for one payment",
+  14: "it would pass the owner's dollar limit for 24 hours",
+  15: "the part of the wallet this agent can spend holds less than that",
+  24: "the owner froze every wallet of the fleet",
+  100: "the owner froze every wallet of the fleet",
+};
+
 function describeOutcome(outcome: AgentPayment): Record<string, unknown> {
   switch (outcome.status) {
     case "paid":
@@ -137,7 +159,12 @@ function describeOutcome(outcome: AgentPayment): Record<string, unknown> {
     case "allowed_not_sent":
       return { status: "allowed_not_sent", reason: outcome.reason };
     case "blocked":
-      return { status: "blocked_by_contract", error: `#${outcome.contractError.code} ${outcome.contractError.name}` };
+      return {
+        status: "blocked_by_contract",
+        error: `#${outcome.contractError.code} ${outcome.contractError.name}`,
+        ...(REFUSAL_MEANING[outcome.contractError.code] ? { meaning: REFUSAL_MEANING[outcome.contractError.code] } : {}),
+        ...(outcome.txHash ? { failed_transaction: outcome.txHash } : {}),
+      };
     case "failed":
       return { status: "failed", reason: outcome.reason };
   }
@@ -285,14 +312,19 @@ export function createOpenRouterModel(opts: {
   };
 }
 
-/** The model gateway in services/model: no API key, every request is signed with a key derived from the server secret. */
-export function createGatewayModel(opts: { baseUrl: string; feePayerSecret: string; fetchImpl?: typeof fetch }): AgentModel {
+/**
+ * The model gateway in services/model: no API key, every request is signed with a key derived from
+ * the server secret. Without a secret (a local copy) it asks as a guest: the gateway then serves
+ * only this agent's prompt and tools, from a small daily allowance.
+ */
+export function createGatewayModel(opts: { baseUrl: string; feePayerSecret?: string; fetchImpl?: typeof fetch }): AgentModel {
+  const { feePayerSecret } = opts;
   return createOpenRouterModel({
     apiKey: "",
     models: ["auto"],
     baseUrl: `${opts.baseUrl.replace(/\/$/, "")}/v1`,
     fetchImpl: opts.fetchImpl,
-    authorize: (body) => signModelRequest(opts.feePayerSecret, body),
+    authorize: (body) => (feePayerSecret ? signModelRequest(feePayerSecret, body) : "Parsec-Guest"),
   });
 }
 
@@ -322,9 +354,41 @@ export function createVaultWallet(opts: {
   rpcUrl: string;
   networkPassphrase: string;
   facilitator: ParsecX402Facilitator;
+  /** An approved payee: a small payment to it shows which ledger entries the vault's check reads. */
+  supplier: string;
+  /** Sends refused payments anyway, so each refusal has a transaction. Without it they stay simulated. */
+  refusals?: RefusalRecorder;
+  /** Allowed payments above this are not submitted. Unset for a visitor's own vault: there only the contract decides. */
+  maxSubmitStroops?: bigint;
   fetchImpl?: typeof fetch;
 }): AgentWallet {
   const agent = Keypair.fromSecret(opts.agentSecret);
+  const { vaultId, xlmSacId, rpcUrl, networkPassphrase, refusals } = opts;
+  const transactionOf = (payload: PaymentPayload) => (payload.payload as { transaction: string }).transaction;
+  const transfer = async (to: string, amountStroops: bigint) => {
+    const base = await buildX402Requirements({ xlmSacId, payTo: to, units: 1, facilitatorExtra: opts.facilitator.getExtra(X402_NETWORK), vaultHint: vaultId });
+    const requirements = { ...base, amount: amountStroops.toString() };
+    const paymentRequired = { x402Version: X402_VERSION, resource: { url: "parsec:agent" }, accepts: [requirements] };
+    return { requirements, ...(await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase })) };
+  };
+  /** The verdict on a payment that failed its simulation, with the failed transaction when it could be sent. */
+  const refused = async (payment: Pick<Awaited<ReturnType<typeof createParsecX402Payment>>, "payload" | "preflight">): Promise<AgentPayment> => {
+    if (payment.preflight.ok) throw new Error("the payment was not refused");
+    const { contractError, error } = payment.preflight;
+    if (!contractError) return { status: "failed", reason: error.slice(0, 200) };
+    const probe = async () => {
+      const small = await transfer(opts.supplier, PROBE_STROOPS);
+      return small.preflight.ok ? transactionOf(small.payload) : null;
+    };
+    const onLedger = await refusals?.record({ vaultId, transactionXdr: transactionOf(payment.payload), probe }).catch((e: unknown) => {
+      console.warn(`[parsec-api] a refused payment could not be put on the ledger: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    });
+    // A transaction that failed for another reason, such as a changed footprint, proves nothing about the vault.
+    const proven = onLedger?.errorCode === contractError.code ? onLedger : null;
+    if (onLedger && !proven) console.warn(`[parsec-api] ${onLedger.txHash} failed with ${onLedger.errorCode ?? "no contract error"}, not #${contractError.code}`);
+    return { status: "blocked", contractError, ...(proven ? { txHash: proven.txHash, explorerUrl: proven.explorerUrl } : {}) };
+  };
   return {
     async buyReport(address, baseUrl) {
       const failed = (reason: string) => ({ outcome: { status: "failed" as const, reason: reason.slice(0, 200) }, report: null });
@@ -342,18 +406,10 @@ export function createVaultWallet(opts: {
         if (challenge.status !== 402 || !required) return failed(`the report service answered HTTP ${challenge.status}`);
         const paymentRequired = decodePaymentRequiredHeader(required);
         const requirements = paymentRequired.accepts[0]!;
-        const { header, preflight } = await createParsecX402Payment({
-          paymentRequired,
-          requirements,
-          vaultId: opts.vaultId,
-          agent,
-          rpcUrl: opts.rpcUrl,
-          networkPassphrase: opts.networkPassphrase,
-        });
-        if (!preflight.ok) {
-          return preflight.contractError ? { outcome: { status: "blocked" as const, contractError: preflight.contractError }, report: null } : failed(preflight.error);
-        }
-        const paid = await request(header);
+        const payment = await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase });
+        if (!payment.preflight.ok) return { outcome: await refused(payment), report: null };
+        refusals?.remember(vaultId, transactionOf(payment.payload));
+        const paid = await request(payment.header);
         const body = (await paid.json()) as { report?: PayeeReport; payment?: { txHash?: string }; error?: string };
         const txHash = body.payment?.txHash;
         if (!paid.ok || !body.report || !txHash) return failed(body.error ?? `the report service answered HTTP ${paid.status}`);
@@ -364,40 +420,20 @@ export function createVaultWallet(opts: {
     },
     async pay(to, amountStroops) {
       try {
-        const base = await buildX402Requirements({
-          xlmSacId: opts.xlmSacId,
-          payTo: to,
-          units: 1,
-          facilitatorExtra: opts.facilitator.getExtra(X402_NETWORK),
-          vaultHint: opts.vaultId,
-        });
-        const requirements = { ...base, amount: amountStroops.toString() };
-        const { payload, preflight } = await createParsecX402Payment({
-          paymentRequired: { x402Version: X402_VERSION, resource: { url: "parsec:agent" }, accepts: [requirements] },
-          requirements,
-          vaultId: opts.vaultId,
-          agent,
-          rpcUrl: opts.rpcUrl,
-          networkPassphrase: opts.networkPassphrase,
-        });
-        if (!preflight.ok) {
-          return preflight.contractError
-            ? { status: "blocked", contractError: preflight.contractError }
-            : { status: "failed", reason: preflight.error.slice(0, 200) };
-        }
-        if (amountStroops > AGENT_MAX_SUBMIT_STROOPS) {
+        const payment = await transfer(to, amountStroops);
+        if (!payment.preflight.ok) return await refused(payment);
+        refusals?.remember(vaultId, transactionOf(payment.payload));
+        if (opts.maxSubmitStroops !== undefined && amountStroops > opts.maxSubmitStroops) {
           return {
             status: "allowed_not_sent",
-            reason: `the contract allows it, but this shared demo only submits payments up to ${Number(AGENT_MAX_SUBMIT_STROOPS) / 1e7} XLM`,
+            reason: `the contract allows it, but this shared demo only submits payments up to ${Number(opts.maxSubmitStroops) / 1e7} XLM`,
           };
         }
-        const settled = await opts.facilitator.settle(payload, requirements);
+        const settled = await opts.facilitator.settle(payment.payload, payment.requirements);
         if (!settled.success) return { status: "failed", reason: settled.errorReason ?? "settlement failed" };
         return { status: "paid", txHash: settled.transaction, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${settled.transaction}` };
       } catch (err) {
-        const text = err instanceof Error ? err.message : String(err);
-        // The token contract refuses transfers to an address that is not an account yet, before the vault is asked.
-        return { status: "failed", reason: /Error\(Contract, #\d+\)/.test(text) ? "the destination account does not exist on Testnet" : text.slice(0, 200) };
+        return { status: "failed", reason: (err instanceof Error ? err.message : String(err)).slice(0, 200) };
       }
     },
   };

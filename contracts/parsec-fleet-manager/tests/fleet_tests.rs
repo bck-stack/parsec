@@ -5,7 +5,7 @@ use parsec_fleet_manager::{
 };
 use parsec_lockdown_wasm::ParsecLockdownVaultClient;
 use parsec_price_guard::{OracleConfig, ParsecPriceGuard};
-use parsec_treasury::{ParsecTreasuryClient, TreasuryError};
+use parsec_treasury::{ParsecTreasury, ParsecTreasuryClient, TreasuryError};
 use parsec_types::{
     build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket,
     PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
@@ -1521,4 +1521,144 @@ fn test_fleet_tag_preserved_in_status() {
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
     assert_eq!(fleet.get_fleet_status().tag, tag);
+}
+
+/// A vault with its own copy of the code (such as the live agent's vault, which standard x402
+/// clients must be able to simulate) follows the freeze of the fleet it was created with.
+#[test]
+fn test_vault_with_its_own_code_follows_the_fleet_freeze() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let oracle_id = env.register(MockOracle, ());
+    MockOracleClient::new(&env, &oracle_id).set(&14, &25_000_000_000_000, &999_990);
+    let guard_id = register_guard(&env, &oracle_id);
+    let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+    let token_id = sac.address();
+    let token = TokenClient::new(&env, &token_id);
+
+    let treasury_wasm = load_wasm(&env, "parsec_treasury.wasm");
+    let fleet_seed = [0x44; 32];
+    let fleet_id = env.register(
+        ParsecFleetManager,
+        (
+            &commitment_65(&env, fleet_seed),
+            &SorobanString::from_str(&env, "parsec-fleet-v1"),
+            &treasury_wasm,
+            &load_wasm(&env, "parsec_lockdown_wasm.wasm"),
+            3_600u64,
+        ),
+    );
+    let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
+
+    let vault_seed = [0x55; 32];
+    let agent = Address::generate(&env);
+    let rcpt = Address::generate(&env);
+    let depositor = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&depositor, &400_000_000);
+    let xlm = symbol_short!("XLM");
+    let new_vault = |follows: Option<Address>| {
+        let id = env.register(
+            ParsecTreasury,
+            (
+                &commitment_65(&env, vault_seed),
+                &guard_id,
+                &split_70_20_10(),
+                1_005_000u64,
+                &follows,
+            ),
+        );
+        let tc = ParsecTreasuryClient::new(&env, &id);
+        tc.deposit_muxed(
+            &depositor,
+            MuxedAddress::new(id.clone(), 4021),
+            &token_id,
+            &100_000_000,
+        );
+        let mut raw = token_id.clone().to_xdr(&env);
+        raw.append(&xlm.clone().to_xdr(&env));
+        tc.pq_register_token(
+            &token_id,
+            &xlm,
+            &0,
+            &sign_vault_action(&env, &id, vault_seed, b"reg_token", 0, &raw),
+        );
+        let policy = AgentPolicy {
+            agent: agent.clone(),
+            daily_usd_cap_e7: 50_000_000,
+            per_tx_usd_cap_e7: 50_000_000,
+            min_interval_secs: 0,
+            allowlist: vec![&env, rcpt.clone()],
+            expires_at: 2_000_000,
+            revoked: false,
+        };
+        let policy_raw = policy.clone().to_xdr(&env);
+        tc.pq_set_agent_policy(
+            &policy,
+            &1,
+            &sign_vault_action(&env, &id, vault_seed, b"set_agent", 1, &policy_raw),
+        );
+        id
+    };
+    let follower = new_vault(Some(fleet_id.clone()));
+    let independent = new_vault(None);
+    let spend = |vault: &Address| {
+        ParsecTreasuryClient::new(&env, vault).try_agent_spend(
+            &agent,
+            &token_id,
+            MuxedAddress::from(rcpt.clone()),
+            &1_000_000,
+            &xlm,
+        )
+    };
+    let frozen = |vault: &Address| ParsecTreasuryClient::new(&env, vault).is_frozen();
+    assert!(spend(&follower).is_ok());
+    assert!(!frozen(&follower));
+
+    let lock = sign_vault_action(
+        &env,
+        &fleet_id,
+        fleet_seed,
+        b"fleet_lock",
+        0,
+        &Bytes::from_slice(&env, b"FLEET_LOCKDOWN"),
+    );
+    fleet.activate_fleet_lockdown(&0, &lock);
+    assert!(fleet.is_lockdown_active());
+    let before = token.balance(&rcpt);
+    assert_eq!(spend(&follower), Err(Ok(TreasuryError::FleetLockedDown)));
+    assert!(frozen(&follower));
+    assert_eq!(token.balance(&rcpt), before);
+    // Somebody else's vault is none of this fleet's business.
+    assert!(spend(&independent).is_ok());
+    assert!(!frozen(&independent));
+
+    // The owner's own key keeps working during the freeze.
+    let mut raw = MuxedAddress::from(rcpt.clone()).to_xdr(&env);
+    raw.append(&token_id.clone().to_xdr(&env));
+    raw.append(&Bucket::ColdPq.to_xdr(&env));
+    raw.append(&Bytes::from_array(&env, &5_000_000i128.to_be_bytes()));
+    ParsecTreasuryClient::new(&env, &follower).pq_withdraw(
+        MuxedAddress::from(rcpt.clone()),
+        &token_id,
+        &Bucket::ColdPq,
+        &5_000_000,
+        &2,
+        &sign_vault_action(&env, &follower, vault_seed, b"withdraw", 2, &raw),
+    );
+
+    let restore = sign_vault_action(
+        &env,
+        &fleet_id,
+        fleet_seed,
+        b"fleet_rest",
+        1,
+        &Bytes::from_slice(&env, b"FLEET_RESTORE"),
+    );
+    fleet.restore_fleet_normal(&1, &restore);
+    assert!(spend(&follower).is_ok());
+
+    // A fleet that cannot be read counts as frozen.
+    let orphan = new_vault(Some(guard_id.clone()));
+    assert_eq!(spend(&orphan), Err(Ok(TreasuryError::FleetLockedDown)));
 }

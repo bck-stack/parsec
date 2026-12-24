@@ -3,7 +3,7 @@ import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import { z } from "zod";
-import { Keypair, StrKey, hash as sha256 } from "@stellar/stellar-sdk";
+import { StrKey, hash as sha256 } from "@stellar/stellar-sdk";
 import { randomUUID } from "node:crypto";
 import {
   MCP_HTTP_PROTOCOL_VERSIONS,
@@ -11,10 +11,8 @@ import {
   type SignedVoucher,
   StreamSession,
   buildPqActionMessage,
-  buildCustomVaultGovernanceMessages,
   bytesToHex,
   checkStreamVoucher,
-  computeDeployedContractId,
   decodeSubAccountAddress,
   ed25519PublicKeyFromSeed,
   finalizeLiveGuardRun,
@@ -27,7 +25,6 @@ import {
   parseSubAccountAddress,
   parseVoucherAuthorization,
   signPqAction,
-  verifyPqAction,
   verifyVoucherSignature,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
@@ -105,17 +102,13 @@ import {
   sameRequirements,
 } from "./x402.js";
 import {
-  AGENT_MAX_MESSAGE_CHARS,
-  AGENT_MAX_SUBMIT_STROOPS,
-  AGENT_SYSTEM_PROMPT,
   type AgentModel,
-  type AgentWallet,
   createGatewayModel,
   createOpenRouterModel,
-  createVaultWallet,
   firstAvailableModel,
-  runAgent,
 } from "./agent.js";
+import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
+import { registerVaultRoutes } from "./vault-routes.js";
 import { createMeteredWriter } from "./metered-text.js";
 import { buildPayeeReport } from "./payee-report.js";
 import { selectChannelSeed } from "./server-keys.js";
@@ -187,13 +180,6 @@ export interface CreateAppOptions {
   customVaultLimits?: { perIpPerHour?: number; globalPerDay?: number };
 }
 
-/** Self-service vault caps a visitor may choose. */
-export const CUSTOM_VAULT_MAX_PER_TX_USD = 100;
-export const CUSTOM_VAULT_MAX_DAILY_USD = 1_000;
-export const CUSTOM_VAULT_MAX_ALLOWLIST = 5;
-const CUSTOM_VAULT_PER_IP_PER_HOUR = 3;
-const CUSTOM_VAULT_GLOBAL_PER_DAY = 40;
-
 /** Live-server default for {@link CreateAppOptions.autoRestoreLockdownMs}. */
 export const DEMO_AUTO_RESTORE_MS = 120_000;
 /** Default for {@link CreateAppOptions.demoLockdownCooldownMs}: 3 minutes. */
@@ -250,18 +236,6 @@ class GuardianNotConfiguredError extends Error {
   }
 }
 
-interface AgentRuntime {
-  model: AgentModel;
-  wallet: AgentWallet;
-}
-/** Limits of the shared live agent: per visitor, per day, and at the same time. */
-const AGENT_WINDOW_MS = 10 * 60_000;
-const AGENT_RUNS_PER_WINDOW = 6;
-const AGENT_RUNS_PER_DAY = 300;
-/** Payments settle one after another, about 8 seconds each: the last of 8 answers within a proxy's request timeout. */
-const AGENT_MAX_AT_ONCE = 8;
-const AGENT_RETRY_SECS = 15;
-
 export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
   // One TLS-terminating proxy hop (Render, a load balancer) sits in front of the live service.
@@ -300,6 +274,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     const models: AgentModel[] = [];
     if (modelGatewayUrl && StrKey.isValidEd25519SecretSeed(feePayerSecret)) models.push(createGatewayModel({ baseUrl: modelGatewayUrl, feePayerSecret }));
     if (llmApiKey) models.push(createOpenRouterModel({ apiKey: llmApiKey, models: llmModels }));
+    if (modelGatewayUrl && opts.config.local) models.push(createGatewayModel({ baseUrl: modelGatewayUrl }));
     hostedModel = models.length ? firstAvailableModel(models) : null;
     return hostedModel;
   }
@@ -1274,9 +1249,10 @@ export function createApp(opts: CreateAppOptions): express.Express {
   let x402Facilitator: ParsecX402Facilitator | null | undefined = opts.x402Facilitator;
   function getX402Facilitator(): ParsecX402Facilitator | null {
     if (x402Facilitator !== undefined) return x402Facilitator;
-    x402Facilitator = opts.config.feePayerSecret
+    const feePayerSecret = opts.config.feePayerSecret || opts.config.local?.feePayerSecret;
+    x402Facilitator = feePayerSecret
       ? createParsecX402Facilitator({
-          feePayerSecret: opts.config.feePayerSecret,
+          feePayerSecret,
           rpcUrl: opts.config.rpcUrl,
           networkPassphrase: opts.config.networkPassphrase,
           // Settlements and relay writes pay from one account, so they share its queue.
@@ -1437,297 +1413,21 @@ export function createApp(opts: CreateAppOptions): express.Express {
     });
   });
 
-  // ------------------------------------------------------------------------------------------
-  // Live agent: a language model with a wallet tool. The vault contract judges every payment.
-  // ------------------------------------------------------------------------------------------
-  let agentRuntime: AgentRuntime | null | undefined = opts.agentRuntime;
-  function getAgentRuntime(): AgentRuntime | null {
-    if (agentRuntime !== undefined) return agentRuntime;
-    const { agentSecret, deployment } = opts.config;
-    const model = getHostedModel();
-    const { x402VaultId, xlmSacId } = deployment.contracts;
-    const facilitator = getX402Facilitator();
-    agentRuntime =
-      agentSecret && model && x402VaultId && facilitator && isStellarAddress(deployment.merchantPublicKey)
-        ? {
-            model,
-            wallet: createVaultWallet({ agentSecret, vaultId: x402VaultId, xlmSacId, rpcUrl: opts.config.rpcUrl, networkPassphrase: opts.config.networkPassphrase, facilitator }),
-          }
-        : null;
-    return agentRuntime;
-  }
-  const agentHits = new Map<string, number[]>();
-  const agentGlobal: number[] = [];
-  let agentAtOnce = 0;
-  let agentWalletQueue: Promise<unknown> = Promise.resolve();
-  /** One wallet call at a time: two payments signed in the same ledger would race for the same AgentHot balance. */
-  const withAgentWallet = <T>(job: () => Promise<T>): Promise<T> => {
-    const run = agentWalletQueue.then(job);
-    agentWalletQueue = run.catch(() => undefined);
-    return run;
-  };
-
-  app.get("/api/agent", (_req, res) => {
-    const { deployment } = opts.config;
-    const attacker = (deployment.proofs?.x402AgentPayment as { blocked?: { attackerPayTo?: { payTo?: string } } } | undefined)?.blocked?.attackerPayTo?.payTo;
-    res.setHeader("Cache-Control", "no-store");
-    res.status(200).json({
-      enabled: getAgentRuntime() !== null,
-      vaultId: deployment.contracts.x402VaultId ?? null,
-      supplier: deployment.merchantPublicKey ?? null,
-      strangerExample: attacker ?? null,
-      maxMessageChars: AGENT_MAX_MESSAGE_CHARS,
-      maxSubmitXlm: Number(AGENT_MAX_SUBMIT_STROOPS) / 1e7,
-      systemPrompt: AGENT_SYSTEM_PROMPT,
-    });
+  registerAgentRoutes(app, {
+    config: opts.config,
+    relay: opts.relay,
+    rateLimit,
+    agentRuntime: opts.agentRuntime,
+    getModel: getHostedModel,
+    getFacilitator: getX402Facilitator,
+    recordSession,
+    onBlocked: () => {
+      counters.spendBlocks += 1;
+    },
+    onPaid: () => invalidateState(),
   });
 
-  app.post("/api/agent/run", rateLimit, async (req, res) => {
-    const parsed = z.object({ message: z.string().trim().min(1).max(AGENT_MAX_MESSAGE_CHARS) }).safeParse(req.body ?? {});
-    if (!parsed.success) return res.status(400).json({ error: `message must be 1 to ${AGENT_MAX_MESSAGE_CHARS} characters` });
-    const runtime = getAgentRuntime();
-    const { merchantPublicKey, contracts } = opts.config.deployment;
-    if (!runtime || !isStellarAddress(merchantPublicKey)) {
-      return res.status(503).json({ error: "The live agent is not configured on this API (PARSEC_FEE_PAYER_SECRET)" });
-    }
-    const now = Date.now();
-    const ip = req.ip || "local";
-    const recent = (agentHits.get(ip) ?? []).filter((t) => now - t < AGENT_WINDOW_MS);
-    while (agentGlobal.length > 0 && now - agentGlobal[0]! > 86_400_000) agentGlobal.shift();
-    const refuse = (reason: "visitor" | "day" | "queue", retryAfterSecs: number, error: string) =>
-      res.status(429).setHeader("retry-after", String(retryAfterSecs)).json({ error, reason, retryAfterSecs });
-    if (recent.length >= AGENT_RUNS_PER_WINDOW) {
-      const wait = Math.ceil((recent[0]! + AGENT_WINDOW_MS - now) / 1000);
-      return refuse("visitor", wait, `You sent ${AGENT_RUNS_PER_WINDOW} messages in 10 minutes, the limit for one visitor. The next one is free in ${Math.ceil(wait / 60)} min.`);
-    }
-    if (agentGlobal.length >= AGENT_RUNS_PER_DAY) {
-      return refuse("day", Math.ceil((agentGlobal[0]! + 86_400_000 - now) / 1000), "The shared demo agent has used its messages for today. The other demos on this page still run live.");
-    }
-    if (agentAtOnce >= AGENT_MAX_AT_ONCE) {
-      return refuse("queue", AGENT_RETRY_SECS, `Several visitors are using the agent right now. Please try again in ${AGENT_RETRY_SECS} seconds.`);
-    }
-    agentHits.set(ip, [...recent, now]);
-    agentGlobal.push(now);
-    const buckets = () =>
-      contracts.x402VaultId && opts.relay.getVaultBuckets ? opts.relay.getVaultBuckets(contracts.x402VaultId).catch(() => null) : Promise.resolve(null);
-    agentAtOnce += 1;
-    const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
-    // The balances around this run's own wallet calls, read while no other run can pay.
-    let before: Awaited<ReturnType<typeof buckets>> | undefined;
-    let after: typeof before;
-    const pays = <T>(job: () => Promise<T>) =>
-      withAgentWallet(async () => {
-        before ??= await buckets();
-        const outcome = await job();
-        after = await buckets();
-        return outcome;
-      });
-    const { wallet } = runtime;
-    const queuedWallet: AgentWallet = {
-      pay: (to, amountStroops) => pays(() => wallet.pay(to, amountStroops)),
-      ...(wallet.buyReport ? { buyReport: (address: string, url: string) => pays(() => wallet.buyReport!(address, url)) } : {}),
-    };
-    try {
-      const run = await runAgent({ message: parsed.data.message, supplier: merchantPublicKey, model: runtime.model, wallet: queuedWallet, baseUrl });
-      after ??= await buckets();
-      const result = { ...run, buckets: { before: before ?? after, after } };
-      for (const step of result.steps) {
-        const o = step.outcome;
-        if (o.status !== "paid" && o.status !== "blocked") continue;
-        if (o.status === "blocked") counters.spendBlocks += 1;
-        recordSession({
-          kind: o.status === "paid" ? "agent_payment" : "agent_blocked",
-          label: o.status === "paid" ? `Live agent paid ${step.amountXlm} XLM` : `Live agent refused by the vault (${o.contractError.qualifiedName})`,
-          function: "transfer",
-          contract: contracts.xlmSacId,
-          txHash: o.status === "paid" ? o.txHash : "",
-          ledger: null,
-          cpuInstructions: null,
-          detail: `pay_to=${step.to}; amount_xlm=${step.amountXlm}`,
-        });
-      }
-      if (result.steps.some((s) => s.outcome.status === "paid")) invalidateState();
-      return res.status(200).json(result);
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : "unknown error";
-      return res.status(502).json({ error: `The agent run failed: ${reason}` });
-    } finally {
-      agentAtOnce -= 1;
-    }
-  });
-
-  // ------------------------------------------------------------------------------------------
-  // Self-service vault: the visitor's browser generates an ephemeral ML-DSA-65 guardian, picks
-  // USD caps, and signs pq_set_agent_policy + pq_register_token for the deterministic contract ID
-  // of its salt. The API checks every signature off-chain before it spends a stroop, then the
-  // sponsor deploys a normal-Wasm parsec-treasury instance and submits the signed calls.
-  // ------------------------------------------------------------------------------------------
-  /** The fee payer that deploys self-service vaults (contract IDs derive from it); null without a configured key. */
-  function customVaultDeployer(): string | null {
-    try {
-      return opts.config.feePayerSecret ? Keypair.fromSecret(opts.config.feePayerSecret).publicKey() : null;
-    } catch {
-      return null;
-    }
-  }
-  const customVaultHits = new Map<string, number[]>();
-  const customVaultGlobal: number[] = [];
-  const perIpPerHour = opts.customVaultLimits?.perIpPerHour ?? CUSTOM_VAULT_PER_IP_PER_HOUR;
-  const globalPerDay = opts.customVaultLimits?.globalPerDay ?? CUSTOM_VAULT_GLOBAL_PER_DAY;
-
-  app.get("/api/vaults/deploy-custom", (_req, res) => {
-    const dep = opts.config.deployment;
-    res.setHeader("Cache-Control", "no-store");
-    res.status(200).json({
-      deployer: customVaultDeployer(),
-      networkPassphrase: opts.config.networkPassphrase,
-      priceGuardId: dep.contracts.priceGuardId,
-      xlmSacId: dep.contracts.xlmSacId,
-      treasuryWasmHash: dep.wasmHashes.treasury,
-      split: { coldBps: 7000, reserveBps: 2000, hotBps: 1000 },
-      guardianAlgorithm: "ml-dsa-65",
-      limits: {
-        maxPerTxUsd: CUSTOM_VAULT_MAX_PER_TX_USD,
-        maxDailyUsd: CUSTOM_VAULT_MAX_DAILY_USD,
-        maxAllowlist: CUSTOM_VAULT_MAX_ALLOWLIST,
-        perIpPerHour,
-        globalPerDay,
-      },
-      sign: [
-        "pq_set_agent_policy(policy) at nonce 0, tag set_agent, payload sha256(AgentPolicy XDR)",
-        "pq_register_token(XLM SAC, \"XLM\") at nonce 1, tag reg_token",
-      ],
-      enabled: Boolean(opts.relay.deployCustomVault && customVaultDeployer() && dep.wasmHashes.treasury),
-    });
-  });
-
-  const usdNumber = z.number().positive().finite();
-  const CustomVaultSchema = z.object({
-    saltHex: z.string().regex(/^[0-9a-fA-F]{64}$/),
-    contractId: z.string().regex(/^C[A-Z2-7]{55}$/),
-    guardianPublicKeyHex: z.string().regex(/^[0-9a-fA-F]{3904}$/),
-    perTxUsd: usdNumber.max(CUSTOM_VAULT_MAX_PER_TX_USD),
-    dailyUsd: usdNumber.max(CUSTOM_VAULT_MAX_DAILY_USD),
-    agent: z.string().regex(/^G[A-Z2-7]{55}$/),
-    allowlist: z.array(z.string().regex(/^[GC][A-Z2-7]{55}$/)).min(1).max(CUSTOM_VAULT_MAX_ALLOWLIST),
-    expiresAt: z.string().regex(/^\d+$/),
-    setAgentSigHex: z.string().regex(/^[0-9a-fA-F]{6618}$/),
-    registerTokenSigHex: z.string().regex(/^[0-9a-fA-F]{6618}$/),
-  });
-
-  app.post("/api/vaults/deploy-custom", rateLimit, async (req, res) => {
-    const parsed = CustomVaultSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payload", path: parsed.error.issues[0]?.path });
-    }
-    const body = parsed.data;
-    const dep = opts.config.deployment;
-    const deployer = customVaultDeployer();
-    if (!opts.relay.deployCustomVault || !deployer || !dep.contracts.xlmSacId) {
-      return res.status(503).json({ error: "Self-service vault deployment is not configured on this API" });
-    }
-    if (body.dailyUsd < body.perTxUsd) {
-      return res.status(400).json({ error: "dailyUsd must be at least perTxUsd" });
-    }
-    const nowSec = Math.floor(Date.now() / 1000);
-    const expiresAt = Number(body.expiresAt);
-    if (expiresAt <= nowSec || expiresAt > nowSec + 90 * 86_400) {
-      return res.status(400).json({ error: "expiresAt must be within the next 90 days" });
-    }
-    for (const a of [body.agent, ...body.allowlist]) {
-      if (!isStellarAddress(a)) return res.status(400).json({ error: `Invalid Stellar address ${a}` });
-    }
-    const expected = computeDeployedContractId({
-      deployer,
-      salt: hexToBytes(body.saltHex),
-      networkPassphrase: opts.config.networkPassphrase,
-    });
-    if (expected !== body.contractId) {
-      return res.status(400).json({ error: "contractId does not match the sponsor + salt derivation", expectedContractId: expected });
-    }
-    const policy = {
-      agent: body.agent,
-      dailyUsdCapE7: BigInt(Math.round(body.dailyUsd * 1e7)),
-      perTxUsdCapE7: BigInt(Math.round(body.perTxUsd * 1e7)),
-      minIntervalSecs: 0n,
-      allowlist: body.allowlist,
-      expiresAt: BigInt(expiresAt),
-      revoked: false,
-    };
-    const pk = hexToBytes(body.guardianPublicKeyHex);
-    const msgs = buildCustomVaultGovernanceMessages({
-      networkPassphrase: opts.config.networkPassphrase,
-      contractId: expected,
-      policy,
-      xlmSacId: dep.contracts.xlmSacId,
-    });
-    const sigOk =
-      verifyPqAction(hexToBytes(body.setAgentSigHex), pk, "ml-dsa-65", msgs.setAgentMessage) &&
-      verifyPqAction(hexToBytes(body.registerTokenSigHex), pk, "ml-dsa-65", msgs.registerTokenMessage);
-    if (!sigOk) {
-      return res.status(401).json({ error: "ML-DSA-65 signatures do not verify for this vault, policy and nonces" });
-    }
-    // Rate limits: per IP per hour and a global daily cap protect the sponsor's Testnet balance.
-    const now = Date.now();
-    const ip = req.ip || "local";
-    const ipHits = (customVaultHits.get(ip) ?? []).filter((t) => now - t < 3_600_000);
-    while (customVaultGlobal.length && now - customVaultGlobal[0]! >= 86_400_000) customVaultGlobal.shift();
-    if (ipHits.length >= perIpPerHour || customVaultGlobal.length >= globalPerDay) {
-      return res.status(429).json({ error: "Self-service vault deploy limit reached; try again later", perIpPerHour, globalPerDay });
-    }
-    ipHits.push(now);
-    customVaultHits.set(ip, ipHits);
-    customVaultGlobal.push(now);
-    try {
-      const result = await opts.relay.deployCustomVault({
-        saltHex: body.saltHex,
-        guardianPkHashHex: bytesToHex(new Uint8Array(sha256(Buffer.from(pk)))),
-        guardianPublicKeyHex: body.guardianPublicKeyHex,
-        policy: {
-          agent: policy.agent,
-          dailyUsdCapE7: policy.dailyUsdCapE7,
-          perTxUsdCapE7: policy.perTxUsdCapE7,
-          allowlist: policy.allowlist,
-          expiresAt: policy.expiresAt,
-        },
-        setAgentSigHex: body.setAgentSigHex,
-        registerTokenSigHex: body.registerTokenSigHex,
-        expectedContractId: expected,
-      });
-      for (const t of result.txs) {
-        recordSession({
-          kind: "custom_vault",
-          label: `${t.label} (${result.contractId})`,
-          function: t.label.split(" ")[0] ?? "",
-          contract: result.contractId,
-          txHash: t.txHash,
-          ledger: null,
-          cpuInstructions: null,
-          detail: `per_tx_usd=${body.perTxUsd}; daily_usd=${body.dailyUsd}`,
-        });
-      }
-      return res.status(201).json({ ...result, guardianPkHashHex: bytesToHex(new Uint8Array(sha256(Buffer.from(pk)))), perTxUsd: body.perTxUsd, dailyUsd: body.dailyUsd });
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : "Vault deployment failed" });
-    }
-  });
-
-  app.get("/api/vaults/custom/:contractId", rateLimit, async (req, res) => {
-    const contractId = String(req.params.contractId ?? "");
-    const agent = String(req.query.agent ?? "");
-    const recipient = String(req.query.recipient ?? agent);
-    if (!/^C[A-Z2-7]{55}$/.test(contractId) || !isStellarAddress(agent) || !isStellarAddress(recipient)) {
-      return res.status(400).json({ error: "Expected /api/vaults/custom/<C...>?agent=<G...>&recipient=<G...>" });
-    }
-    if (!opts.relay.inspectCustomVault) {
-      return res.status(503).json({ error: "Vault inspection is not available on this API" });
-    }
-    try {
-      return res.status(200).json(await opts.relay.inspectCustomVault({ contractId, agent, recipient }));
-    } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : "Inspection failed" });
-    }
-  });
+  registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession });
 
   const DepositSchema = z.object({
     muxedId: z.string().regex(/^\d+$/),

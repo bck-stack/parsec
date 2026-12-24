@@ -6,7 +6,8 @@
 //                                                -> 200 + PAYMENT-RESPONSE, settled by @x402/stellar
 //   3. the same resource asking for 20 XLM       -> the vault refuses it on-chain (#13)
 //   4. a payment to an attacker's address        -> the vault refuses it on-chain (#10)
-// Steps 3 and 4 are signed for real and sent to the facilitator too, which must refuse them.
+// Steps 3 and 4 are signed for real and sent to the facilitator too, which must refuse them. Then
+// both are submitted anyway, so each refusal is a FAILED transaction anyone can look up.
 //
 // Needs PARSEC_FEE_PAYER_SECRET (facilitator fees) and PARSEC_AGENT_SECRET from the local .env.
 // The proof is written to deployments/testnet.json as `proofs.x402AgentPayment`.
@@ -55,6 +56,7 @@ async function main() {
   const { loadApiConfig } = await load("config.js");
   const { LiveStellarRelay } = await load("relay.js");
   const x402 = await load("x402.js");
+  const { createRefusalRecorder } = await load("refusal.js");
   const config = loadApiConfig();
   const app = createApp({ config, relay: new LiveStellarRelay(config), telegramSender: null });
   const http = await new Promise((resolve, reject) => {
@@ -135,6 +137,23 @@ async function main() {
       "ColdPq or TaxReserve changed"
     );
 
+    const refusals = createRefusalRecorder({
+      feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET,
+      rpcUrl: deploy.rpcUrl,
+      networkPassphrase: deploy.networkPassphrase,
+      submit: (job) => job(),
+    });
+    refusals.remember(x402VaultId, paid.payload.payload.transaction);
+    const onLedger = async (payment, code) => {
+      const r = await refusals.record({ vaultId: x402VaultId, transactionXdr: payment.payload.payload.transaction, probe: async () => null });
+      assert(r && r.errorCode === code, `expected a FAILED transaction with #${code}, got ${JSON.stringify(r)}`);
+      console.log(`Refused on the ledger with #${code}: ${r.txHash}`);
+      return { txHash: r.txHash, explorerUrl: r.explorerUrl };
+    };
+    // Signed again: the first signatures may have run out by now.
+    const overCapTx = await onLedger(await sign(bigQuote), 13);
+    const attackerTx = await onLedger(await sign({ ...smallQuote, accepts: [redirected] }, redirected), 10);
+
     const proof = {
       label: "Proof #14: x402 v2 payment (exact, stellar:testnet) from a Parsec vault, signed by its CAP-71 agent and settled by @x402/stellar",
       txHash: receipt.transaction,
@@ -155,12 +174,14 @@ async function main() {
           payTo: merchant,
           contractError: describe(big.preflight.contractError),
           facilitatorReason: bigBody.error,
+          ...overCapTx,
         },
         attackerPayTo: {
           amountStroops: redirected.amount,
           payTo: attacker,
           contractError: describe(theft.preflight.contractError),
           facilitatorReason: theftVerdict.invalidReason,
+          ...attackerTx,
         },
       },
     };

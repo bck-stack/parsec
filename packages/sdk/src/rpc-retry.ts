@@ -1,4 +1,4 @@
-import { rpc } from "@stellar/stellar-sdk";
+import { rpc, type FeeBumpTransaction, type Transaction } from "@stellar/stellar-sdk";
 
 /** JSON-RPC code of an RPC node whose simulation queue is full ("preflight queue full; retry later"). */
 export const RPC_BUSY_CODE = -32004;
@@ -9,10 +9,40 @@ const READS = ["simulateTransaction", "getTransaction", "getLedgerEntry", "getLe
 type Call = (this: rpc.Server, ...args: unknown[]) => Promise<unknown>;
 const patientCalls = new WeakSet<Call>();
 
-/** True when the node had no room for the request, or the connection broke before any answer. */
+/** A gateway in front of the node answered instead of the node. */
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+/** True when the node had no room for the request, its gateway could not reach it, or the connection broke before any answer. */
 export function isTransientRpcError(e: unknown): boolean {
-  const { code, isAxiosError, response } = (e ?? {}) as { code?: unknown; isAxiosError?: unknown; response?: unknown };
-  return code === RPC_BUSY_CODE || (isAxiosError === true && response === undefined);
+  const { code, isAxiosError, response } = (e ?? {}) as { code?: unknown; isAxiosError?: unknown; response?: { status?: number } };
+  return code === RPC_BUSY_CODE || (isAxiosError === true && (response === undefined || GATEWAY_STATUSES.has(response.status ?? 0)));
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms * (0.75 + Math.random() / 2)));
+
+/**
+ * Submits a signed envelope. When no answer comes back, the node may still have it, so the ledger is
+ * asked first and the same envelope is sent again only while it is not there. One envelope has one
+ * hash and one sequence number: the network can apply it once at most.
+ */
+export async function sendSigned(
+  server: rpc.Server,
+  envelope: Transaction | FeeBumpTransaction,
+  delaysMs: readonly number[] = RETRY_DELAYS_MS,
+): Promise<{ hash: string }> {
+  const hash = Array.from(envelope.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
+  const onLedger = async () => (await server.getTransaction(hash)).status !== rpc.Api.GetTransactionStatus.NOT_FOUND;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const sent = await server.sendTransaction(envelope);
+      if (sent.status !== "ERROR" || (attempt > 0 && (await onLedger()))) return { hash };
+      throw new Error(`transaction rejected: ${sent.errorResult ? sent.errorResult.toXDR("base64") : JSON.stringify(sent)}`);
+    } catch (e) {
+      if (!isTransientRpcError(e) || attempt >= delaysMs.length) throw e;
+      await pause(delaysMs[attempt]!);
+      if (await onLedger()) return { hash };
+    }
+  }
 }
 
 /**
@@ -31,7 +61,7 @@ export function withRpcRetry<T extends rpc.Server>(server: T, delaysMs: readonly
           return await call.apply(this, args);
         } catch (e) {
           if (!isTransientRpcError(e) || attempt >= delaysMs.length) throw e;
-          await new Promise((r) => setTimeout(r, delaysMs[attempt]! * (0.75 + Math.random() / 2)));
+          await pause(delaysMs[attempt]!);
         }
       }
     };

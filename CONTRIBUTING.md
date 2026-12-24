@@ -1,4 +1,4 @@
-# AGENTS.md
+# Contributing
 
 How to build, run and test Parsec, and where each part lives.
 
@@ -76,7 +76,7 @@ pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 70 l
 curl -s http://127.0.0.1:8787/api/agent
 curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Buy one API call from our supplier for 0.05 XLM."}'
 # The agent pays 0.05 XLM through x402 for a payee report and answers from it
-curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GDI425YBWIQI5UTE36BECTQ4RJD5JOOEJACDOC24S2UTEYJW7MNRRZSC before we pay it. Is it safe?"}'
+curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GCTD4LRAAG4LSFTYBDCA3UMGVJJUHS42SP76SPMLM6WQOCT4EZYE33UP before we pay it. Is it safe?"}'
 ```
 
 ## Expected Results

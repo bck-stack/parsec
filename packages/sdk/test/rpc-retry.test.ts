@@ -2,7 +2,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { RPC_BUSY_CODE, withRpcRetry } from "../src/rpc-retry.js";
+import { RPC_BUSY_CODE, sendSigned, withRpcRetry } from "../src/rpc-retry.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
   .addOperation(Operation.bumpSequence({ bumpTo: "1" }))
@@ -13,11 +13,12 @@ const DONE = { result: { id: "1", latestLedger: 7, error: "HostError: Error(Cont
 
 let node: HttpServer;
 /** A local RPC node that plays back `answers`, then repeats the last one. */
-async function nodeAnswering(...answers: Array<object | "drop">) {
+async function nodeAnswering(...answers: Array<object | "drop" | number>) {
   let calls = 0;
   node = createServer((req, res) => {
     const body = answers[Math.min(calls++, answers.length - 1)];
     if (body === "drop") return void req.socket.destroy();
+    if (typeof body === "number") return void res.writeHead(body).end("bad gateway");
     res.setHeader("content-type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }));
   });
   await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
@@ -54,10 +55,51 @@ describe("withRpcRetry", () => {
     expect(calls()).toBe(4);
   });
 
+  it.each([502, 503, 504])("asks again when a gateway answers %i for the node", async (status) => {
+    const { url, calls } = await nodeAnswering(status, status, status, status, DONE);
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1, 1, 1]);
+    expect(await server.simulateTransaction(tx)).toMatchObject({ latestLedger: 7 });
+    expect(calls()).toBe(5);
+  });
+
+  it("does not repeat a request the node itself refused", async () => {
+    const { url, calls } = await nodeAnswering(400);
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
+    await expect(server.simulateTransaction(tx)).rejects.toThrow();
+    expect(calls()).toBe(1);
+  });
+
   it("never sends a transaction twice by itself", async () => {
     const { url, calls } = await nodeAnswering("drop");
     const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
     await expect(server.sendTransaction(tx)).rejects.toThrow();
+    expect(calls()).toBe(1);
+  });
+});
+
+describe("sendSigned", () => {
+  const hash = Buffer.from(tx.hash()).toString("hex");
+  const lookup = (status: string) => ({ result: { status, latestLedger: 7 } });
+  const accepted = { result: { status: "PENDING", hash, latestLedger: 7 } };
+  const send = (url: string) => sendSigned(withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]), tx, [1, 1]);
+
+  it("sends the same envelope again when the gateway failed and the ledger does not have it", async () => {
+    const { url, calls } = await nodeAnswering(502, lookup("NOT_FOUND"), accepted);
+    expect(await send(url)).toEqual({ hash });
+    expect(calls()).toBe(3);
+  });
+
+  it("does not send again when the first try reached the network", async () => {
+    const { url, calls } = await nodeAnswering("drop");
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
+    server.getTransaction = async () => ({ status: "SUCCESS" }) as rpc.Api.GetSuccessfulTransactionResponse;
+    expect(await sendSigned(server, tx, [1, 1])).toEqual({ hash });
+    expect(calls()).toBe(1);
+  });
+
+  it("reports a rejected transaction at once", async () => {
+    const { url, calls } = await nodeAnswering({ result: { status: "ERROR", hash, latestLedger: 7 } });
+    await expect(send(url)).rejects.toThrow("transaction rejected");
     expect(calls()).toBe(1);
   });
 });

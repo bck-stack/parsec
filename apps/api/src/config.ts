@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Keypair, Networks } from "@stellar/stellar-sdk";
 import dotenv from "dotenv";
 import { selectAgentSecret } from "./server-keys.js";
 
@@ -92,6 +93,12 @@ export interface ApiConfig {
   rpcUrl: string;
   networkPassphrase: string;
   feePayerSecret: string;
+  /**
+   * Random Testnet keys for a copy that runs without `PARSEC_FEE_PAYER_SECRET`: a fee payer that
+   * Friendbot funds on the first write, and an agent key. They live in memory only and are undefined
+   * when a fee payer is configured.
+   */
+  local?: { feePayerSecret: string; agentSecret: string };
   mppEd25519SeedHex: string;
   /** Testnet CAP-71 agent key (`PARSEC_AGENT_SECRET`) of the live agent; unset disables it. */
   agentSecret?: string;
@@ -226,6 +233,10 @@ export function loadApiConfig(): ApiConfig {
     rpcUrl: deployment.rpcUrl,
     networkPassphrase: deployment.networkPassphrase,
     feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET || "",
+    local:
+      !process.env.PARSEC_FEE_PAYER_SECRET && deployment.networkPassphrase === Networks.TESTNET
+        ? { feePayerSecret: Keypair.random().secret(), agentSecret: Keypair.random().secret() }
+        : undefined,
     mppEd25519SeedHex: process.env.PARSEC_MPP_ED25519_SEED_HEX || "",
     agentSecret: selectAgentSecret({
       configured: process.env.PARSEC_AGENT_SECRET?.trim(),

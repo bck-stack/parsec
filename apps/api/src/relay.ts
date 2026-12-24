@@ -612,7 +612,7 @@ export class LiveStellarRelay implements ParsecRelay {
 
   public async fundWithFriendbot(publicKey: string): Promise<void> {
     const base = (this.cfg.friendbotUrl || "https://friendbot.stellar.org").replace(/\/+$/, "");
-    const res = await fetch(`${base}/?addr=${encodeURIComponent(publicKey)}`);
+    const res = await fetch(`${base}/?addr=${encodeURIComponent(publicKey)}`, { signal: AbortSignal.timeout(30_000) });
     // Friendbot answers 400 when the account already exists; the account is usable either way.
     if (!res.ok && res.status !== 400) {
       throw new Error(`Friendbot funding failed for ${publicKey}: HTTP ${res.status}`);

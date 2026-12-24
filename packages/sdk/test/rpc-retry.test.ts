@@ -13,10 +13,11 @@ const DONE = { result: { id: "1", latestLedger: 7, error: "HostError: Error(Cont
 
 let node: HttpServer;
 /** A local RPC node that plays back `answers`, then repeats the last one. */
-async function nodeAnswering(...answers: Array<object | "drop" | number>) {
+async function nodeAnswering(...answers: Array<object | "drop" | "silent" | number>) {
   let calls = 0;
   node = createServer((req, res) => {
     const body = answers[Math.min(calls++, answers.length - 1)];
+    if (body === "silent") return;
     if (body === "drop") return void req.socket.destroy();
     if (typeof body === "number") return void res.writeHead(body).end("bad gateway");
     res.setHeader("content-type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }));
@@ -39,6 +40,22 @@ describe("withRpcRetry", () => {
     const server = withRpcRetry(withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]), [1, 1]);
     await expect(server.simulateTransaction(tx)).rejects.toMatchObject({ code: RPC_BUSY_CODE });
     expect(calls()).toBe(3);
+  });
+
+  it("does not wait without end for a node that stays silent", async () => {
+    const { url, calls } = await nodeAnswering("silent", DONE);
+    expect(withRpcRetry(new rpc.Server(url, { allowHttp: true })).httpClient.defaults.timeout).toBe(10_000);
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true, timeout: 200 }), [1]);
+    expect(await server.simulateTransaction(tx)).toMatchObject({ latestLedger: 7 });
+    expect(calls()).toBe(2);
+  });
+
+  it("also limits servers that a library makes from a wrapped class", async () => {
+    class Own extends rpc.Server {}
+    withRpcRetry(Own.prototype);
+    const server = new Own((await nodeAnswering(DONE)).url, { allowHttp: true });
+    await server.simulateTransaction(tx);
+    expect(server.httpClient.defaults.timeout).toBe(10_000);
   });
 
   it("does not repeat other errors", async () => {

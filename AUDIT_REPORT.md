@@ -97,7 +97,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - `cargo fmt --all -- --check`: 0 diffs.
    - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
    - `cargo test --workspace`: 196 Rust tests passing (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch), including in a fresh clone without pre-built WASMs.
-   - `pnpm test`: 537 TypeScript tests passing (147 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 293 `@parsec/api`, 43 `@parsec/web` component tests in jsdom).
+   - `pnpm test`: 539 TypeScript tests passing (149 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 293 `@parsec/api`, 43 `@parsec/web` component tests in jsdom).
    - `pnpm build`: no Vite chunk-size warning (first page about 413 kB; tools and ML-DSA are on-demand chunks).
    - Live verification results: `pnpm test:e2e` 24/24 E2E checks; `pnpm verify:live` 25/25 checks (100% PASS); `pnpm heartbeat` 15/15 runs at 8/8 (100% PASS) against the live Testnet fleet; `node scripts/check-hygiene.mjs` passes.
 23. **Critical: `execute_fleet_upgrade` let anyone lift an active lockdown (`parsec-fleet-manager`):**
@@ -200,3 +200,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - Finding: two causes in a row. The model returned the address two letters short, so its checksum failed. After that, `@x402/stellar` rejected the payment, because it compares the payee with the `to` of the transfer event, and the ledger writes the plain address there and the ID in a field of its own.
    - Fix: an address with a broken checksum is replaced by the one in the visitor's message that shares its beginning and its checksum, if there is exactly one. A direct transfer to an `M...` address is sent by the API's fee payer without the x402 check, which only purchases need.
    - Tests: `apps/api/test/agent.test.ts`, `apps/api/test/refusal.test.ts`.
+56. **Low: a silent or busy RPC node was not handled (`packages/sdk/src/rpc-retry.ts`):**
+   - Finding: a call to a node that accepts the connection and never answers had no time limit, and `TRY_AGAIN_LATER`, the answer of a node with a full queue, was taken for an accepted transaction.
+   - Fix: each try ends after 10 seconds and counts as a broken connection; a transaction the node had no room for is offered again as the same envelope, and the error says so when the queue stays full.
+   - Tests: `packages/sdk/test/rpc-retry.test.ts`, with a local node that stays silent or busy.

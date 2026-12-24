@@ -173,7 +173,7 @@ Copy `.env.example` to `.env` (`pnpm deploy:testnet` writes it). Secrets are onl
 
 - **Derived hot keys:** the API derives the channel voucher signer, the live agent key and the model gateway key from `PARSEC_FEE_PAYER_SECRET` (HKDF-SHA256, one label per role). `pnpm deploy:testnet` registers them; `pnpm register:hosted-keys` does it for an existing deployment.
 - **Language model:** the API calls `services/model`, a Cloudflare Worker with a Workers AI binding and no API key. It tries three models in order and accepts only requests signed with the derived gateway key. For your own deployment, put your public key in `services/model/wrangler.jsonc`, run `npx wrangler deploy` there and set `PARSEC_MODEL_GATEWAY_URL`; or set `PARSEC_LLM_API_KEY` (OpenRouter), which is also used as a fallback after the gateway.
-- **Error reports:** set `SENTRY_DSN` to receive crashes, warnings, failed API answers and browser errors in Sentry; the hosted API sends them through the same signed gateway. Request bodies, headers and IP addresses are never included.
+- **Error reports:** set `SENTRY_DSN` to receive crashes, warnings, failed API answers and browser errors in Sentry; the hosted API sends them through the same signed gateway. Request bodies, IP addresses and query strings are never included. The server prints one JSON line per page view and API call (`logRequests` in `apps/api/src/monitoring.ts`).
 
 ### Build & Test
 ```bash
@@ -200,7 +200,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 176 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 76 treasury, 10 types); `pnpm test` 513 TypeScript tests (141 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 281 `@parsec/api`, 37 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 23/23 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 176 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 76 treasury, 10 types); `pnpm test` 514 TypeScript tests (141 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 282 `@parsec/api`, 37 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 23/23 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

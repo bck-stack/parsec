@@ -95,7 +95,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - `cargo fmt --all -- --check`: 0 diffs.
    - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
    - `cargo test --workspace`: 176 Rust tests passing (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 76 treasury, 10 types), including in a fresh clone without pre-built WASMs.
-   - `pnpm test`: 513 TypeScript tests passing (141 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 281 `@parsec/api`, 37 `@parsec/web` component tests in jsdom).
+   - `pnpm test`: 514 TypeScript tests passing (141 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 282 `@parsec/api`, 37 `@parsec/web` component tests in jsdom).
    - `pnpm build`: no Vite chunk-size warning (main chunk about 472 kB; ML-DSA split into a 28 kB on-demand chunk).
    - Live verification results: `pnpm test:e2e` 24/24 E2E checks; `pnpm verify:live` 23/23 checks (100% PASS); `pnpm heartbeat` 15/15 runs at 8/8 (100% PASS) against the live Testnet fleet; `node scripts/check-hygiene.mjs` passes.
 23. **Critical: `execute_fleet_upgrade` let anyone lift an active lockdown (`parsec-fleet-manager`):**
@@ -148,7 +148,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - Finding: after a tool call the conversation holds an assistant message with `content: null`. The OpenAI message shape allows that, but the second and third Workers AI model accept only text there, so they refused exactly the turn in which they had to take over from the first.
    - Fix: the gateway sends an empty text instead of `null`, and names every model that failed before the answer, so the API can log it.
    - Tests: `apps/api/test/server-keys.test.ts`.
-40. **Error reporting without visitor data (`apps/api/src/monitoring.ts`, `apps/web/src/monitoring.ts`):** crashes, warnings, API answers of 400 and above and browser errors are reported to Sentry, directly with `SENTRY_DSN` or through the signed gateway. Request bodies, headers, IP addresses and query strings are never part of an event, secret values and `S...` seeds are masked first, and a repeated problem is sent once per 10 minutes. Tests: `apps/api/test/monitoring.test.ts`.
+40. **Error reporting without addresses or bodies (`apps/api/src/monitoring.ts`, `apps/web/src/monitoring.ts`):** crashes, warnings, API answers of 400 and above and browser errors are reported to Sentry, directly with `SENTRY_DSN` or through the signed gateway. A failed answer names the client, the country and a daily visitor code; request bodies, other headers, IP addresses and query strings are never part of an event, secret values and `S...` seeds are masked first, and a repeated problem is sent once per 10 minutes. Tests: `apps/api/test/monitoring.test.ts`.
 41. **High: the fleet freeze did not reach the live agent's vault (`parsec-treasury`, `parsec-fleet-manager`):**
    - Finding: the x402 vault runs its own copy of the code, so repointing the fleet's shared reference froze 25 vaults and left this one paying.
    - Fix: a vault created with `fleet_manager` asks `is_lockdown_active()` before every agent payment and refuses with `#24 FleetLockedDown`. When the fleet manager cannot be read, it refuses too.

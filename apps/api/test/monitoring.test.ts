@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { describe, expect, it } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
-import { ErrorReporter, clientErrors, reportFailedResponses, reporterFromEnv } from "../src/monitoring.js";
+import { ErrorReporter, clientErrors, logRequests, reportFailedResponses, reporterFromEnv } from "../src/monitoring.js";
 import { deriveServerKeypair } from "../src/server-keys.js";
 import worker from "../../../services/model/worker.mjs";
 
@@ -119,5 +119,32 @@ describe("error reporting", () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe("request log", () => {
+  it("says who called and what was answered, without the address, the query or the body", async () => {
+    const lines: string[] = [];
+    const { reporter, events } = setup();
+    const app = express();
+    app.use(logRequests((line) => lines.push(line)), reportFailedResponses(reporter), express.json());
+    app.get("/api/health", (_req, res) => void res.json({ ok: true }));
+    app.post("/api/pay", (_req, res) => void res.status(400).json({ error: "bad address" }));
+    const server = createServer(app).listen(0);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await fetch(`${base}/api/health`);
+    await fetch(`${base}/api/pay?code=private`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": "shop-bot/1.0", "cf-ipcountry": "DE", referer: "https://shop.example.test/cart?id=7" },
+      body: JSON.stringify({ address: "private" }),
+    });
+    await new Promise((done) => server.close(done));
+    await reporter.flush();
+    expect(lines).toHaveLength(1);
+    const line = JSON.parse(lines[0]!);
+    expect(line).toMatchObject({ log: "request", method: "POST", path: "/api/pay", status: 400, client: "shop-bot/1.0", country: "DE", from: "https://shop.example.test" });
+    expect(line.visitor).toMatch(/^[0-9a-f]{10}$/);
+    expect(lines[0]).not.toMatch(/private|127\.0\.0\.1|cart/);
+    expect(events[0]!.event.tags).toMatchObject({ visitor: line.visitor, client: "shop-bot/1.0", country: "DE" });
   });
 });

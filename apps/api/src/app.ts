@@ -38,7 +38,7 @@ import {
   type RedteamResult,
   type SimulateSpendResult,
 } from "./relay.js";
-import { type ErrorReporter, clientErrors, reportFailedResponses } from "./monitoring.js";
+import { type ErrorReporter, clientErrors, logRequests, reportFailedResponses } from "./monitoring.js";
 import type { TtlStatus } from "./ttl.js";
 import {
   type AuditRecord,
@@ -137,6 +137,8 @@ export interface CreateAppOptions {
   relay: ParsecRelay;
   /** Error reporting; the live server passes one when `SENTRY_DSN` is set. */
   reporter?: ErrorReporter;
+  /** Prints one line per request (`logRequests`). */
+  logRequests?: boolean;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   streamIntervalMs?: number;
@@ -243,6 +245,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
   // One TLS-terminating proxy hop (Render, a load balancer) sits in front of the live service.
   app.set("trust proxy", 1);
+  if (opts.logRequests) app.use(logRequests());
   if (opts.reporter) app.use(reportFailedResponses(opts.reporter));
   app.use(securityHeaders(() => readRecoveryHtml(opts.config.recoveryHtmlPath)));
   app.use(cors());

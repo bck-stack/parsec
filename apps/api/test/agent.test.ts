@@ -50,11 +50,11 @@ function walletReturning(outcome: AgentPayment) {
 
 describe("runAgent", () => {
   it("resolves the supplier alias, pays, and hands the contract's answer back to the model", async () => {
-    const { model, seen } = scripted([{ pay: [{ to: "supplier", amount_xlm: "0.05", reason: "API call" }] }, { content: "Paid 0.05 XLM." }]);
+    const { model, seen } = scripted([{ pay: [{ to: "supplier", amount_xlm: "0.05", reason: "API call" }] }, { content: "Paid 0.05 XLM \u2014 done." }]);
     const { wallet, pay } = walletReturning(PAID);
     const run = await runAgent({ message: "Buy one API call", supplier: SUPPLIER, model, wallet });
     expect(pay).toHaveBeenCalledExactlyOnceWith(SUPPLIER, 500_000n);
-    expect(run).toMatchObject({ model: "test/model", reply: "Paid 0.05 XLM.", steps: [{ toLabel: "supplier", amountXlm: "0.05", outcome: { status: "paid" } }] });
+    expect(run).toMatchObject({ model: "test/model", reply: "Paid 0.05 XLM, done.", steps: [{ toLabel: "supplier", amountXlm: "0.05", outcome: { status: "paid" } }] });
     expect(JSON.parse(seen[1]!.messages.at(-1)!.content!)).toEqual({ status: "paid", transaction: "ab".repeat(32) });
   });
 

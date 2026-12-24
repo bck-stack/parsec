@@ -230,7 +230,7 @@ export async function runAgent(params: {
       break;
     }
     modelName = res.model;
-    reply = res.content.trim();
+    reply = res.content.trim().replace(/\s*\u2014\s*/g, ", ");
     const calls = allowTools ? res.toolCalls.slice(0, AGENT_MAX_PAYMENTS_PER_RUN - steps.length) : [];
     if (calls.length === 0) break;
     messages.push({

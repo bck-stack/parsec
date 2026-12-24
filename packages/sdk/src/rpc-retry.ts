@@ -35,6 +35,12 @@ export async function sendSigned(
   for (let attempt = 0; ; attempt++) {
     try {
       const sent = await server.sendTransaction(envelope);
+      // The node did not take it: its queue is full or this account already has a transaction waiting.
+      if (sent.status === "TRY_AGAIN_LATER") {
+        if (attempt >= delaysMs.length) throw new Error(`transaction ${hash} was not accepted: the network is busy, try again in a minute`);
+        await pause(delaysMs[attempt]!);
+        continue;
+      }
       if (sent.status !== "ERROR" || (attempt > 0 && (await onLedger()))) return { hash };
       throw new Error(`transaction rejected: ${sent.errorResult ? sent.errorResult.toXDR("base64") : JSON.stringify(sent)}`);
     } catch (e) {

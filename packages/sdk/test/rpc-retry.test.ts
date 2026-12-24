@@ -89,6 +89,15 @@ describe("sendSigned", () => {
     expect(calls()).toBe(3);
   });
 
+  it("offers the same envelope again while the node's queue is full, and says so when it stays full", async () => {
+    const full = { result: { status: "TRY_AGAIN_LATER", hash, latestLedger: 7 } };
+    const { url, calls } = await nodeAnswering(full, full, accepted);
+    expect(await send(url)).toEqual({ hash });
+    expect(calls()).toBe(3);
+    await new Promise((r) => node.close(r));
+    await expect(send((await nodeAnswering(full)).url)).rejects.toThrow("not accepted: the network is busy");
+  });
+
   it("does not send again when the first try reached the network", async () => {
     const { url, calls } = await nodeAnswering("drop");
     const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);

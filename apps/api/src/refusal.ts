@@ -1,6 +1,5 @@
 import { Address, Keypair, Networks, SorobanDataBuilder, type Transaction, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
-import { sendSigned, withRpcRetry } from "@parsec/sdk";
-import { readRefusal } from "./x402.js";
+import { readRefusal, sendSigned, withRpcRetry } from "@parsec/sdk";
 
 /**
  * Puts a payment the vault refuses on the ledger.
@@ -40,8 +39,8 @@ const sorobanDataOf = (tx: Transaction): xdr.SorobanTransactionData => {
 
 /** Nonce of the vault's auth entry. */
 const authNonceOf = (tx: Transaction): xdr.Int64 => {
-  const { auth } = tx.operations[0] as unknown as { auth: Array<{ credentials: { addressWithDelegates: { addressCredentials: { nonce: xdr.Int64 } } } }> };
-  return auth[0]!.credentials.addressWithDelegates.addressCredentials.nonce;
+  const { auth } = tx.operations[0] as unknown as { auth: Array<{ credentials: { address: { nonce: xdr.Int64 } } }> };
+  return auth[0]!.credentials.address.nonce;
 };
 
 /** The entry the host writes so that an authorization is used once. */

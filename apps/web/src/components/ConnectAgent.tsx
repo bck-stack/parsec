@@ -1,0 +1,97 @@
+import { useState } from "react";
+import type { UiMode } from "../copy.js";
+import { type OwnVault, connectOwnAgent, useOwnVault } from "../ownVault.js";
+import { CopyBlock } from "./AgentQuickConnect.js";
+
+type Way = "mcp" | "code";
+
+/** A key for an agent the visitor runs somewhere else, and the lines that agent needs. */
+export function ConnectAgent({ vault, mode }: { vault: OwnVault; mode: UiMode }) {
+  const plain = mode === "plain";
+  const { busy, params } = useOwnVault();
+  const [way, setWay] = useState<Way>("mcp");
+  const { origin } = window.location;
+  const secret = vault.ownAgentSecret;
+
+  if (!secret) {
+    return (
+      <div className="space-y-2 border-t border-slate-800 pt-4">
+        <h4 className="text-sm font-semibold text-[#F4F1EA]">Let your own agent use this wallet</h4>
+        <p className="text-xs text-slate-400">
+          {plain
+            ? "It gets a key of its own with the same limits. It can buy things on the web by itself, and it stops when you press Freeze."
+            : "Makes an Ed25519 key and signs pq_set_agent_policy for it (key_signs = true), so stock x402 clients can sign for this vault."}
+        </p>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => void connectOwnAgent()}
+          className="rounded-lg border border-[#F59E0B] px-3 py-2 text-sm font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/10 disabled:opacity-50"
+          data-testid="connect-agent"
+        >
+          {busy === "connect_agent" ? "Signing..." : "Connect my agent"}
+        </button>
+      </div>
+    );
+  }
+
+  const mcp = JSON.stringify(
+    { mcpServers: { parsec: { command: "npx", args: ["-y", `${origin}/parsec-mcp.tgz`], env: { PARSEC_API_URL: origin, PARSEC_VAULT_ID: vault.contractId, PARSEC_AGENT_SECRET: secret } } } },
+    null,
+    2
+  );
+  const task = `Buy ${origin}/api/x402/payee-report with the JSON body {"address":"${vault.payees[0] ?? vault.agent}"} and tell me whether that payee looks safe.`;
+  const code = `// npm install @x402/fetch @x402/stellar
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
+import { createEd25519Signer } from "@x402/stellar";
+import { ExactStellarScheme } from "@x402/stellar/exact/client";
+
+const key = createEd25519Signer("${secret}", "stellar:testnet");
+const vault = { ...key, address: "${vault.contractId}" };
+// x402 allows only its default tokens unless told otherwise; this one is Testnet XLM.
+const client = new x402Client()
+  .register("stellar:*", new ExactStellarScheme(vault))
+  .setSpendControls({ allowedAssets: [{ network: "stellar:testnet", asset: "${params?.xlmSacId}" }] });
+const pay = wrapFetchWithPayment(fetch, client);
+
+const res = await pay("${origin}/api/x402/payee-report", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ address: "${vault.payees[0] ?? vault.agent}" }),
+});
+console.log(res.status, await res.json());`;
+
+  return (
+    <div className="space-y-3 border-t border-slate-800 pt-4" data-testid="connected-agent">
+      <h4 className="text-sm font-semibold text-[#F4F1EA]">Your agent is connected</h4>
+      <div role="radiogroup" aria-label="How your agent connects" className="flex flex-wrap gap-2">
+        {(
+          [
+            ["mcp", "Any MCP client"],
+            ["code", "Your own code"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={way === id}
+            onClick={() => setWay(id)}
+            className={`rounded-full px-3 py-1.5 text-sm font-medium ${way === id ? "bg-slate-200 text-[#090C12]" : "border border-slate-700 text-slate-300"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {way === "mcp" ? (
+        <>
+          <CopyBlock label="Paste into the MCP settings of your agent" text={mcp} />
+          <CopyBlock label="Then ask it to buy something, for example this 0.05 XLM report" text={task} />
+        </>
+      ) : (
+        <CopyBlock label="Standard x402 packages from npm, nothing of Parsec in between" text={code} />
+      )}
+      <p className="text-xs text-slate-400">The key above is a Testnet key and can spend only within your limits. Freeze stops it at once.</p>
+    </div>
+  );
+}

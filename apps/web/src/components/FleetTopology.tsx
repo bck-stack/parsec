@@ -72,7 +72,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
           )}
         </div>
         <div
-          className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px]"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px]"
           style={{ borderColor: `${tone}66`, backgroundColor: `${tone}14`, color: tone }}
         >
           <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: tone }} />
@@ -88,7 +88,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
                   <span className="mono-tabular whitespace-nowrap text-slate-400">{shortHash(activeHash, 6, 4)}</span>
                 </>
               )}
-              <span className="whitespace-nowrap text-slate-400">
+              <span className="text-slate-400">
                 {plain ? `· 1 step freezes all ${fleetSize}` : `· O(1) · freezes all ${fleetSize} in one ledger`}
               </span>
             </>

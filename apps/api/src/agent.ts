@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import {
-  type ContractErrorSummary,
   PAYMENT_REQUIRED_HEADER,
   PAYMENT_SIGNATURE_HEADER,
   type ParsecX402Facilitator,
@@ -13,6 +12,7 @@ import {
   createParsecX402Payment,
   decodePaymentRequiredHeader,
 } from "./x402.js";
+import type { ContractErrorSummary } from "@parsec/sdk";
 import type { PayeeReport } from "./payee-report.js";
 import type { RefusalRecorder } from "./refusal.js";
 import { signModelRequest } from "./server-keys.js";
@@ -22,7 +22,7 @@ import { signModelRequest } from "./server-keys.js";
  *
  * The model reads a visitor's message and may call `pay`, or buy a payee report from the x402
  * resource `/api/x402/payee-report` and use it in its answer. Either way the money moves in a real
- * `SAC.transfer` from the x402 vault signed by the CAP-71 agent key, so the answer to "may it
+ * `SAC.transfer` from the x402 vault signed with the agent's own key, so the answer to "may it
  * spend this?" always comes from the vault contract, never from the prompt or from this server.
  */
 export const AGENT_MAX_MESSAGE_CHARS = 400;

@@ -382,6 +382,7 @@ export interface ParsecRelay {
     restore?: boolean;
   }): Promise<{
     txHash: string;
+    ledger?: number;
     explorerUrl: string;
     cpuInstructions: number;
     ed25519BaselineCpu: number;
@@ -404,8 +405,6 @@ export interface ParsecRelay {
   withFeePayer?<T>(job: () => Promise<T>): Promise<T>;
   /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */
   getVaultBuckets?(vaultId: string): Promise<BucketSnapshot | null>;
-  /** Opens and funds a Testnet account through Friendbot. */
-  fundWithFriendbot?(publicKey: string): Promise<void>;
   /** Deposits 10 XLM into a shared demo vault whose `AgentHot` fell below 1 XLM; null when it still has enough. */
   refillSharedVault?(vaultId: string): Promise<AgentHotTopUp | null>;
   /** Policy of `agent` on a vault that runs this deployment's treasury code; null for anything else. */
@@ -422,6 +421,13 @@ export interface ParsecRelay {
 
 /** Test XLM in every new self-service vault: 2 for the agent, 14 in savings, 4 time-locked. */
 export const CUSTOM_VAULT_DEPOSIT_STROOPS = 200_000_000n;
+
+interface SubmittedTx {
+  txHash: string;
+  ledger: number;
+  cpuInstructions: number;
+  returnValue: xdr.ScVal | undefined;
+}
 
 export interface VaultActionParams {
   contractId: string;
@@ -642,7 +648,7 @@ export class LiveStellarRelay implements ParsecRelay {
     method: string,
     args: xdr.ScVal[],
     label: string
-  ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
+  ): Promise<SubmittedTx> {
     return this.withFeePayer(() => this.submitContractTxUnqueued(contractId, method, args, label));
   }
 
@@ -651,7 +657,7 @@ export class LiveStellarRelay implements ParsecRelay {
     method: string,
     args: xdr.ScVal[],
     label: string
-  ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
+  ): Promise<SubmittedTx> {
     return this.submitOperationUnqueued(new Contract(contractId).call(method, ...args), method, label);
   }
 
@@ -660,7 +666,7 @@ export class LiveStellarRelay implements ParsecRelay {
     op: xdr.Operation,
     what: string,
     label: string
-  ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
+  ): Promise<SubmittedTx> {
     return this.withFeePayer(() => this.submitOperationUnqueued(op, what, label));
   }
 
@@ -668,7 +674,7 @@ export class LiveStellarRelay implements ParsecRelay {
     op: xdr.Operation,
     method: string,
     label: string
-  ): Promise<{ txHash: string; cpuInstructions: number; returnValue: xdr.ScVal | undefined }> {
+  ): Promise<SubmittedTx> {
     const sponsor = await this.getSponsorKeypair();
     const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
     const tx = new TransactionBuilder(account, {
@@ -708,7 +714,7 @@ export class LiveStellarRelay implements ParsecRelay {
       this.recentTxs.length = 20;
     }
 
-    return { txHash: sent.hash, cpuInstructions, returnValue: final.returnValue };
+    return { txHash: sent.hash, ledger: final.ledger, cpuInstructions, returnValue: final.returnValue };
   }
 
   private describeSimError(errStr: string): string {
@@ -1873,6 +1879,7 @@ export class LiveStellarRelay implements ParsecRelay {
       allowlist: p.policy.allowlist,
       expiresAt: p.policy.expiresAt,
       revoked: false,
+      keySigns: true,
     });
     const setAgent = await this.submitContractTx(
       contractId,
@@ -2034,7 +2041,7 @@ export class LiveStellarRelay implements ParsecRelay {
       nativeToScVal(BigInt(params.nonce), { type: "u64" }),
       buildPqSignatureScVal(pk, sig),
     ];
-    const { txHash, cpuInstructions } = await this.submitContractTx(
+    const { txHash, ledger, cpuInstructions } = await this.submitContractTx(
       fleetManagerId,
       method,
       args,
@@ -2045,6 +2052,7 @@ export class LiveStellarRelay implements ParsecRelay {
     const fleetSize = (await this.rpcClient.listFleetVaults().catch(() => treasuryVaults)).length;
     return {
       txHash,
+      ledger,
       explorerUrl: explorerTxUrl(txHash),
       cpuInstructions,
       ed25519BaselineCpu: ED25519_BASELINE_CPU,

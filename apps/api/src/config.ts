@@ -26,18 +26,20 @@ export interface DeploymentInfo {
   mldsaLockdownCpuInstructions?: number;
   sponsorPublicKey?: string;
   /**
-   * Public key of the separate Testnet CAP-71 delegated agent (Proofs #12, #13 and #14). The API
+   * Public key of the separate Testnet agent (Proofs #12, #13 and #14). The API
    * only needs its secret (`PARSEC_AGENT_SECRET`) for the optional live agent, and whoever holds
    * it is limited by the vaults' on-chain policies.
    */
   agentPublicKey?: string;
-  /** CAP-71 agent key of the hosted live agent, derived from the API's server secret; registered on the x402 vault only. */
+  /** Key of the hosted live agent, derived from the API's server secret; registered on the x402 vault only. */
   hostedAgentPublicKey?: string;
   /**
    * Independent Testnet merchant (public key only): the payee of the live agent spends and of the
    * x402 `agent-service`. Distinct from the sponsor and the agent; its secret stays in `.env`.
    */
   merchantPublicKey?: string;
+  /** Fleet vaults that each have a hosted agent of their own (public keys only). */
+  fleetAgents?: Array<{ vaultId: string; agent: string }>;
   /** Number of CAP-85 vaults registered under `parsec-fleet-manager` (25 on the live deployment). */
   fleetSize?: number;
   /** Live `activate_fleet_lockdown` CPU at 3 vaults (simulated) and at the full fleet (submitted). */
@@ -100,7 +102,7 @@ export interface ApiConfig {
    */
   local?: { feePayerSecret: string; agentSecret: string };
   mppEd25519SeedHex: string;
-  /** Testnet CAP-71 agent key (`PARSEC_AGENT_SECRET`) of the live agent; unset disables it. */
+  /** Testnet agent key (`PARSEC_AGENT_SECRET`) of the live agent; unset disables it. */
   agentSecret?: string;
   /** OpenRouter key (`PARSEC_LLM_API_KEY`) of the live agent; unset disables it. */
   llmApiKey?: string;
@@ -149,7 +151,7 @@ export interface ApiConfig {
   publicOrigin?: string;
   /**
    * Shared-demo re-lock cooldown after a fleet restore (`PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS`,
-   * default 180000). Applies to `{ useDemoGuardian: true }` lockdowns only; `0` disables it.
+   * default 30000). Applies to `{ useDemoGuardian: true }` lockdowns only; `0` disables it.
    */
   demoLockdownCooldownMs?: number;
 }

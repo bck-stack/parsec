@@ -110,6 +110,7 @@ const policyOf = (l: Limits) => ({
   allowlist: l.allowlist,
   expiresAt: BigInt(l.expiresAt),
   revoked: false,
+  keySigns: true,
 });
 
 /**

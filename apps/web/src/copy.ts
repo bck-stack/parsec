@@ -54,9 +54,9 @@ interface ModeCopy {
 
 export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
-    heroTitle: "Cap what your AI agents spend.",
+    heroTitle: "Cap what your AI agents spend. Stop them all at once.",
     heroSubtitle:
-      "This AI agent holds the key to a wallet, and nobody told it what it may spend. Ask it to pay anything. It can be fooled; the wallet on Stellar still refuses whatever breaks your limits.",
+      "Each agent here pays from its own wallet on Stellar. The wallet refuses whatever breaks your limits, and one quantum-safe signature freezes every wallet you run in the same moment.",
     heroLimits: [
       ["$1", "at most per payment"],
       ["$5", "at most per day"],

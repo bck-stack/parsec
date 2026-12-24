@@ -169,7 +169,7 @@ export function X402Arena({ state, mode }: X402ArenaProps) {
           </ul>
         ) : (
           <p className="text-slate-400">
-            Not recorded yet. Run <code className="mono-tabular">node scripts/prove-x402-agent.mjs</code>.
+            Loading the recorded payment...
           </p>
         )}
       </div>

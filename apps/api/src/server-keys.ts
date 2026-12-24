@@ -9,7 +9,7 @@ import { bytesToHex, ed25519PublicKeyFromSeed, hexToBytes } from "@parsec/sdk";
  * the secret they come from. The host then stores one secret instead of four that can drift apart.
  * Guardian keys are never derived here; the vault guardian key stays offline.
  */
-export type ServerKeyRole = "mpp-channel" | "x402-agent" | "model-caller";
+export type ServerKeyRole = "mpp-channel" | "x402-agent" | "model-caller" | `fleet-agent-${number}`;
 
 export function deriveServerSeed(feePayerSecret: string, role: ServerKeyRole): Uint8Array {
   const ikm = StrKey.decodeEd25519SecretSeed(feePayerSecret);

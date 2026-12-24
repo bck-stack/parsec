@@ -2,7 +2,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { PARSEC_MCP_TOOLS } from "@parsec/sdk";
-import { createToolHandlers, dispatchTool, formatToolError, toolInputShape } from "./tools.js";
+import { createToolHandlers, dispatchTool, formatToolError, loadMcpConfig, toolInputShape } from "./tools.js";
+import { createWalletTools, walletFromEnv } from "./wallet.js";
 
 const server = new McpServer({
   name: "parsec-mcp",
@@ -30,6 +31,20 @@ for (const spec of PARSEC_MCP_TOOLS) {
       };
     }
   });
+}
+
+// With a vault and an agent key of your own the agent can also look at its limits and buy things.
+const wallet = walletFromEnv(process.env);
+if (wallet) {
+  for (const tool of createWalletTools(wallet, loadMcpConfig())) {
+    server.tool(tool.name, tool.description, tool.inputs, async (args: Record<string, unknown>) => {
+      try {
+        return jsonContent(await tool.run(args));
+      } catch (err) {
+        return { isError: true, content: [{ type: "text" as const, text: formatToolError(tool.name, err) }] };
+      }
+    });
+  }
 }
 
 async function main() {

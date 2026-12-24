@@ -26,6 +26,7 @@ import {
 } from "../packages/sdk/dist/index.js";
 import { registerAgent } from "./lib/hosted-keys.mjs";
 import { loadRecoveryPayloadModule } from "./lib/load-recovery-payload.mjs";
+import { fleetAgentKeys } from "../apps/api/dist/fleet-run.js";
 import { deriveServerKeypair, deriveServerSeed } from "../apps/api/dist/server-keys.js";
 
 const {
@@ -656,6 +657,7 @@ async function main() {
       allowlist: [merchant],
       expiresAt: BigInt(Math.floor(Date.now() / 1000)) + 86_400n * 365n,
       revoked: false,
+      keySigns: true,
     });
     const nonce = BigInt(await client.readContractView(x402VaultId, "get_nonce"));
     const set = await invoke(server, kp, x402VaultId, "pq_set_agent_policy", [
@@ -726,6 +728,7 @@ async function main() {
       allowlist: [merchant],
       expiresAt: nowSecs + 86_400n * 365n,
       revoked: false,
+      keySigns: true,
     });
     const agentNonce = BigInt(await client.readContractView(vaultAlpha, "get_nonce"));
     const agentPolicyHash = new Uint8Array(sha256(Buffer.from(agentPolicy.toXDR())));
@@ -1126,6 +1129,37 @@ async function main() {
     });
   }
 
+  // 10b. Fleet vaults with an agent of their own: 8 keys derived from the server secret, one per vault,
+  // each a funded account that pays its own fees. 40 XLM per vault gives every agent 4 XLM to spend,
+  // $0.05 per payment and $5 per day, to the merchant only.
+  const fleetAgents = [];
+  for (const [i, key] of fleetAgentKeys(secret).entries()) {
+    const vaultId = fleetVaults[SHOWCASE_VAULTS + i];
+    const name = `fleet vault #${SHOWCASE_VAULTS + i + 1}`;
+    await fundWithFriendbot(server, key.publicKey());
+    await registerTokens(vaultId, name);
+    const { txHash } = await invoke(server, kp, vaultId, "deposit_muxed", [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(encodeSubAccountAddress(vaultId, 4021)).toScVal(),
+      Address.fromString(XLM_SAC_ID).toScVal(),
+      nativeToScVal(400_000_000n, { type: "i128" }),
+    ]);
+    record(null, `deposit_muxed (${name} W... #4021, 40 XLM -> 70/20/10)`, txHash);
+    const set = await registerAgent({
+      sdk: StellarSdk,
+      invoke: (contractId, method, args) => invoke(server, kp, contractId, method, args),
+      client,
+      vaultKp,
+      networkPassphrase: NETWORK_PASSPHRASE,
+      vaultId,
+      agent: key.publicKey(),
+      payee: merchant,
+      perTxUsdCapE7: 500_000n,
+    });
+    record(null, `pq_set_agent_policy (own agent of ${name}, $0.05/tx, $5/day, allowlist = merchant)`, set.txHash);
+    fleetAgents.push({ vaultId, agent: key.publicKey() });
+  }
+
   // 11. Live red-team preconditions (simulation only, no state change)
   const redteamVerification = {};
   {
@@ -1191,9 +1225,10 @@ async function main() {
     networkPassphrase: NETWORK_PASSPHRASE,
     deployedAt: new Date().toISOString(),
     sponsorPublicKey: sponsor,
-    // Separate CAP-71 delegated agent key (public key only); its secret stays in the local .env.
+    // Separate agent key (public key only); its secret stays in the local .env.
     agentPublicKey: agent,
     hostedAgentPublicKey: hostedAgent,
+    fleetAgents,
     mppCommitmentPkHex: bytesToHex(mppEdPkBytes),
     // Independent payee of the agent payments (public key only).
     merchantPublicKey: merchant,

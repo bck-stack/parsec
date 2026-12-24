@@ -10,6 +10,7 @@ export * from "./voucher.js";
 export * from "./rpc-retry.js";
 export * from "./stellar.js";
 export * from "./vault-actions.js";
+export * from "./vault-payment.js";
 export * from "./policy.js";
 export * from "./waterfall.js";
 export * from "./qr.js";

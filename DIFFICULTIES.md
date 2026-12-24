@@ -18,9 +18,9 @@ The failure happens in recording mode, which is the default `simulateTransaction
 | Run | Contract executable | Who authorizes | Result |
 |---|---|---|---|
 | Baseline: `XLM_SAC.approve(Vault Alpha, sponsor, ...)` | Vault Alpha, `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`) | Vault Alpha as a CustomAccount | FAILED, `try_borrow_mut` |
-| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CBIESDUF...RMJHHL`, `contractExecutableWasm`, same treasury WASM `e87b2f15...` | The control vault as a CustomAccount | SUCCESS, 1,651,946 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
-| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,888,384 CPU |
-| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,022,841 CPU |
+| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CCK54XTL...7DWDZO`, `contractExecutableWasm`, same treasury WASM `0308ab3b...` | The control vault as a CustomAccount | SUCCESS, 1,683,985 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
+| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,899,766 CPU |
+| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,036,362 CPU |
 
 The same WASM works as a custom account when it is a normal `Wasm` executable, and the `ExternalRef` vault runs fine in recording mode as long as it is not the address being authorized. The failure therefore needs both: an `ExternalRef` executable and that contract authorizing itself through `__check_auth`. `pnpm verify:live` re-runs Control A live on every run.
 
@@ -28,11 +28,11 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) on the fleet vaults use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
 
-**Result.** Transaction `0abc3cbc83550fa3dbb7739c7363a5f80fc6290bafb8b74d9767a422021b78b4` is `SUCCESS` on Testnet, metered at `4,816,293` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
+**Result.** Transaction `e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91` is `SUCCESS` on Testnet, metered at `4,831,504` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
 
-**A delegate has to be an existing account.** A new `G...` delegate key with a valid guardian-signed policy still got `Error(Auth, InvalidAction)` with no contract code, while over-cap payments were refused with the right `#13`. The host verifies a `G...` signature against the account's signers, and this account did not exist on the network yet. Creating it was the only change needed; it does not need funds. `scripts/register-hosted-keys.mjs` and `scripts/deploy-testnet.mjs` now create it first.
+**A delegate has to be an existing account.** A new `G...` delegate key with a valid guardian-signed policy still got `Error(Auth, InvalidAction)` with no contract code, while over-cap payments were refused with the right `#13`. The host verifies a `G...` signature against the account's signers, and this account did not exist on the network yet. Creating it was the only change needed; it does not need funds. `scripts/register-hosted-keys.mjs` and `scripts/deploy-testnet.mjs` create it first. The vault now also accepts the agent's own signature and verifies that one itself, so an agent that only signs, like the one a visitor connects, needs no account.
 
 ## 2. Two-pass simulation is mandatory for ML-DSA auth
 
@@ -40,7 +40,7 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Cause.** Recording-mode simulation does not run `__check_auth`, because there is no signature yet. The CPU cost of `ml_dsa_65_verify` (about 2.7M instructions on its own) is therefore missing from the resource estimate, and the ledger rejects a transaction that then does far more work than it declared.
 
-**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,963,572` CPU for `activate_fleet_lockdown` and `4,816,293` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
+**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,963,646` CPU for `activate_fleet_lockdown` and `4,831,504` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
 
 ## 3. Post-quantum keys are large, so I store commitments
 
@@ -95,3 +95,27 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** A whole run, language model included, waited behind the previous one, although only the payments share a balance. The failed purchases came from the model: asked to buy one API call, it sometimes called the report tool with an invented address (4 of 15 runs).
 
 **Fix.** Only wallet calls wait for each other now, so eight runs fit where four did, and the page sends a ninth message again by itself. The report tool is offered only when the message contains an account address: 15 of 15 runs then chose the right tool. In the repeated load test all eight visitors got the contract's answer, the last one after 34 seconds.
+
+## 10. A page that worked in every test and died in the browser
+
+**Symptom.** After a change to the SDK the page no longer started: `Buffer is not defined`. All tests were green.
+
+**Cause.** Vitest runs in Node, where `Buffer` is a global. A browser has none. The web app adds it as its first step, but the modules it imports run before that step, and a new one used `Buffer` while it loaded.
+
+**Fix.** The module no longer needs `Buffer` while it loads, and a test now bundles the browser entry and runs it in a context without any Node global. I also run each flow once in a real browser before a release.
+
+## 11. The freeze that overtook a payment
+
+**Symptom.** Eight agents pay without a pause while one signature freezes the fleet. Now and then a payment that was already on its way did not end with the wallet's refusal `#100`, but with an error of the network itself.
+
+**Cause.** A transaction lists what it may read, and the list comes from the simulation. The payment was simulated against the treasury's code. By the time it ran, the shared reference pointed at the lockdown code, which was not on the list, so the call was stopped before any contract could answer.
+
+**Fix.** The payment also lists the lockdown code as something it may read. It costs 0.002 XLM more in the fee limit, and a freeze that arrives in the middle is now answered by the contract.
+
+## 12. An accepted transaction that never arrived
+
+**Symptom.** Extending the storage of the contracts takes 77 transactions. One of them was accepted by the RPC node and never appeared in a ledger, which ended the whole job.
+
+**Cause.** "Pending" means that a node took the transaction into its queue. The network may still drop it.
+
+**Fix.** Extending an entry twice does no harm, so the job builds the transaction again, up to three times.

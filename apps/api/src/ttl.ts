@@ -94,11 +94,22 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
       add(`${v} hosted agent AgentPolicy`, vaultId, dataKey("AgentPolicyKey", hostedAgent));
       add(`${v} hosted agent DelegateSigner`, vaultId, dataKey("DelegateSigner", hostedAgent));
       add(`${v} hosted agent AgentLastTx`, vaultId, dataKey("AgentLastTx", hostedAgent));
+      add(`${v} hosted agent AgentSpendWindow`, vaultId, dataKey("AgentSpendWindow", hostedAgent));
     }
     // Vault-level CAP-71 delegated-spend policy (agent = the vault itself).
     const self = Address.fromString(vaultId).toScVal();
     add(`${v} delegated-spend AgentPolicy`, vaultId, dataKey("AgentPolicyKey", self));
     add(`${v} delegated-spend AgentLastTx`, vaultId, dataKey("AgentLastTx", self));
+  });
+  (deploy.fleetAgents ?? []).forEach(({ vaultId, agent: own }, i) => {
+    const v = `fleet agent ${i + 1}`;
+    const key = Address.fromString(own).toScVal();
+    for (const bucket of [0, 1, 2]) add(`${v} bucket ${bucket} XLM`, vaultId, dataKey("BucketBalance", xdr.ScVal.scvU32(bucket), xlm));
+    add(`${v} TotalTracked XLM`, vaultId, dataKey("TotalTracked", xlm));
+    add(`${v} SubAccountTotal #4021`, vaultId, dataKey("SubAccountTotal", sampleId, xlm));
+    add(`${v} SubAccount #4021`, vaultId, dataKey("SubAccount", sampleId));
+    add(`${v} TokenSymbol XLM`, vaultId, dataKey("TokenSymbol", xlm));
+    for (const entry of ["AgentPolicyKey", "DelegateSigner", "AgentLastTx", "AgentSpendWindow"]) add(`${v} ${entry}`, vaultId, dataKey(entry, key));
   });
   if (c.channelId) {
     const channelId = BigInt(deploy.activeChannelId || "1");

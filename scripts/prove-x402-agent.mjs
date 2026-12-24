@@ -2,10 +2,12 @@
 //
 // Starts the Parsec API on a free local port, then plays the agent:
 //   1. POST /api/x402/agent-service              -> 402 + PAYMENT-REQUIRED (0.05 XLM to the merchant)
-//   2. sign SAC.transfer(vault, merchant, 0.05)  as the vault's CAP-71 delegate and retry
+//   2. sign SAC.transfer(vault, merchant, 0.05)  with the agent's own key and retry
 //                                                -> 200 + PAYMENT-RESPONSE, settled by @x402/stellar
 //   3. the same resource asking for 20 XLM       -> the vault refuses it on-chain (#13)
 //   4. a payment to an attacker's address        -> the vault refuses it on-chain (#10)
+//   5. the same payment again, built by the stock @x402/stellar client and settled by the public
+//      facilitator of the x402 Foundation (x402.org), with no Parsec code in between
 // Steps 3 and 4 are signed for real and sent to the facilitator too, which must refuse them. Then
 // both are submitted anyway, so each refusal is a FAILED transaction anyone can look up.
 //
@@ -137,6 +139,18 @@ async function main() {
       "ColdPq or TaxReserve changed"
     );
 
+    const viaPublic = await x402.payThroughPublicFacilitator({
+      requirements: smallQuote.accepts[0],
+      resourceUrl: smallQuote.resource.url,
+      vaultId: x402VaultId,
+      agentSecret: agent.secret(),
+      rpcUrl: deploy.rpcUrl,
+    });
+    assert(viaPublic.success, `x402.org did not settle: ${JSON.stringify(viaPublic)}`);
+    const publicTx = await client.server.getTransaction(viaPublic.transaction);
+    assert(publicTx.status === "SUCCESS", `public settlement ${viaPublic.transaction} is ${publicTx.status}`);
+    console.log(`Settled by ${x402.PUBLIC_FACILITATOR_URL}: ${viaPublic.transaction}`);
+
     const refusals = createRefusalRecorder({
       feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET,
       rpcUrl: deploy.rpcUrl,
@@ -155,19 +169,25 @@ async function main() {
     const attackerTx = await onLedger(await sign({ ...smallQuote, accepts: [redirected] }, redirected), 10);
 
     const proof = {
-      label: "Proof #14: x402 v2 payment (exact, stellar:testnet) from a Parsec vault, signed by its CAP-71 agent and settled by @x402/stellar",
+      label: "Proof #14: x402 v2 payment (exact, stellar:testnet) from a Parsec vault, signed by its agent and settled by @x402/stellar",
       txHash: receipt.transaction,
       explorerUrl: `https://stellar.expert/explorer/testnet/tx/${receipt.transaction}`,
       timestamp: new Date().toISOString(),
       ledger: tx.ledger,
       payer: x402VaultId,
       payTo: merchant,
-      delegate: agent.publicKey(),
+      signer: agent.publicKey(),
       amountStroops: amount.toString(),
       agentHotBeforeStroops: String(before.agent_hot),
       agentHotAfterStroops: String(after.agent_hot),
       coldPqStroops: String(after.cold_pq),
       taxReserveStroops: String(after.tax_reserve),
+      publicFacilitator: {
+        url: x402.PUBLIC_FACILITATOR_URL,
+        txHash: viaPublic.transaction,
+        explorerUrl: `https://stellar.expert/explorer/testnet/tx/${viaPublic.transaction}`,
+        amountStroops: smallQuote.accepts[0].amount,
+      },
       blocked: {
         overCap: {
           amountStroops: bigQuote.accepts[0].amount,

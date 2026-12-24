@@ -322,13 +322,26 @@ function buildExtendTx(account, deploy, target, extendTo, sorobanData, fee) {
     .build();
 }
 
-async function submitExtend(server, sponsor, deploy, target, extendTo, sim, resourceFee) {
+/** The network may drop a transaction that it accepted into its queue. Extending twice is harmless, so it is built again. */
+async function submitExtend(...args) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await submitExtendOnce(...args);
+    } catch (e) {
+      if (attempt === 3 || !/NOT_FOUND|TRY_AGAIN_LATER/.test(String(e))) throw e;
+      console.log(`  ${e.message}; trying again`);
+    }
+  }
+}
+
+async function submitExtendOnce(server, sponsor, deploy, target, extendTo, sim, resourceFee) {
   const account = await server.getAccount(sponsor.publicKey());
   // The resource fee carries a small buffer because rent is charged at the ledger the tx applies in.
   const sorobanData = sim.transactionData.setResourceFee(resourceFee).build();
   const tx = buildExtendTx(account, deploy, target, extendTo, sorobanData, String(INCLUSION_FEE_STROOPS));
   tx.sign(sponsor);
   const sent = await server.sendTransaction(tx);
+  if (sent.status === "TRY_AGAIN_LATER") throw new Error(`sendTransaction for ${target.name}: TRY_AGAIN_LATER`);
   if (sent.status === "ERROR") {
     throw new Error(`sendTransaction rejected for ${target.name}: ${JSON.stringify(sent.errorResult)}`);
   }

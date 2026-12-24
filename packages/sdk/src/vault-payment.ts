@@ -1,0 +1,213 @@
+import {
+  Account,
+  Address,
+  Keypair,
+  Operation,
+  StrKey,
+  TransactionBuilder,
+  authorizeEntry,
+  nativeToScVal,
+  rpc,
+  xdr,
+} from "@stellar/stellar-sdk";
+import { withRpcRetry } from "./rpc-retry.js";
+import { contractErrorCodeFromEvents, decodeContractError } from "./stellar.js";
+
+/**
+ * Payments an agent signs for a vault with its own Ed25519 key.
+ *
+ * The signature has the format of an ordinary Stellar account, which the guardian allows per agent
+ * (`AgentPolicy.key_signs`), so any x402 facilitator can verify and settle the payment.
+ */
+
+export interface ContractErrorSummary {
+  code: number;
+  name: string;
+  qualifiedName: string;
+  firstLine: string;
+}
+
+export interface VaultTransfer {
+  /** Token contract (SAC) the vault pays in. */
+  asset: string;
+  payTo: string;
+  /** Integer amount in the token's smallest unit. */
+  amount: string;
+  maxTimeoutSeconds: number;
+}
+
+export interface SignedVaultPayment {
+  /** XDR of the signed transfer. It names no fee payer: the facilitator resubmits its operation. */
+  transaction: string;
+  preflight: { ok: true } | { ok: false; error: string; contractError: ContractErrorSummary | null };
+}
+
+/** Fee of the unsent transaction the simulation needs; the facilitator sets the real one. */
+const PLACEHOLDER_FEE = "100";
+/** All-zero account: the payload's transaction names no payer. Written out, because a browser has no `Buffer` while this module loads. */
+const NO_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+/** `ContractError` of the Stellar Asset Contract. */
+const TOKEN_ERRORS: Record<number, string> = {
+  6: "the destination account does not exist on Testnet",
+  10: "the vault does not hold that much",
+  13: "the destination account does not accept this asset",
+};
+
+/**
+ * Who refused a payment, read from its diagnostic events. The vault and the token contract number
+ * their errors independently (#10 is a refusal in one and a missing balance in the other), so the
+ * contract that raised the error decides what the number means.
+ */
+export function readRefusal(events: unknown, vaultId: string): { vaultErrorCode: number | null; tokenError: string | null } {
+  const raised = (Array.isArray(events) ? events : []).flatMap((e) => {
+    const { contractId, body } = ((e as { event?: unknown }).event ?? e) as { contractId?: { value: Uint8Array } | null; body?: unknown };
+    const code = contractErrorCodeFromEvents(body);
+    return code !== undefined && contractId ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
+  });
+  const byVault = raised.find((r) => r.by === vaultId);
+  const byToken = byVault ? undefined : raised[0];
+  return { vaultErrorCode: byVault?.code ?? null, tokenError: byToken ? (TOKEN_ERRORS[byToken.code] ?? `the token contract answered error #${byToken.code}`) : null };
+}
+
+/** The vault's auth entry for one transfer, signed with the agent's own key like an ordinary account signs. */
+async function signedEntry(params: {
+  vaultId: string;
+  token: string;
+  args: xdr.ScVal[];
+  agent: Keypair;
+  validUntil: number;
+  networkPassphrase: string;
+}): Promise<xdr.SorobanAuthorizationEntry> {
+  const { vaultId, token, args, agent, validUntil, networkPassphrase } = params;
+  const nonce = new DataView(globalThis.crypto.getRandomValues(new Uint8Array(8)).buffer).getBigInt64(0);
+  const unsigned = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: Address.fromString(vaultId).toScAddress(),
+        nonce: xdr.Int64.fromString(nonce.toString()),
+        signatureExpirationLedger: validUntil,
+        signature: xdr.ScVal.scvVoid(),
+      })
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({ contractAddress: Address.fromString(token).toScAddress(), functionName: "transfer", args })
+      ),
+      subInvocations: [],
+    }),
+  });
+  return authorizeEntry(unsigned, agent, validUntil, networkPassphrase);
+}
+
+/**
+ * `SAC.transfer(vault, payTo, amount)` signed by `agent` for the vault and simulated in enforcing
+ * mode. A refusal (for example `TreasuryError::PerTxCapExceeded`) is returned, not thrown, together
+ * with the signed transaction, so a caller can show the verdict or put it on the ledger.
+ */
+export async function signVaultTransfer(params: {
+  transfer: VaultTransfer;
+  vaultId: string;
+  agent: Keypair;
+  rpcUrl: string;
+  networkPassphrase: string;
+}): Promise<SignedVaultPayment> {
+  const { transfer, vaultId, agent, networkPassphrase } = params;
+  const server = withRpcRetry(new rpc.Server(params.rpcUrl));
+  const args = [
+    nativeToScVal(vaultId, { type: "address" }),
+    nativeToScVal(transfer.payTo, { type: "address" }),
+    nativeToScVal(BigInt(transfer.amount), { type: "i128" }),
+  ];
+  const { sequence } = await server.getLatestLedger();
+  const validUntil = sequence + Math.ceil(transfer.maxTimeoutSeconds / 5);
+  const entry = await signedEntry({ vaultId, token: transfer.asset, args, agent, validUntil, networkPassphrase });
+  const tx = new TransactionBuilder(new Account(NO_ACCOUNT, "0"), { fee: PLACEHOLDER_FEE, networkPassphrase })
+    .addOperation(Operation.invokeContractFunction({ contract: transfer.asset, function: "transfer", args, auth: [entry] }))
+    .setTimeout(transfer.maxTimeoutSeconds)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationError(sim)) return { transaction: rpc.assembleTransaction(tx, sim).build().toXDR(), preflight: { ok: true } };
+  const firstLine = String(sim.error).split("\n")[0] ?? "";
+  const { vaultErrorCode, tokenError } = readRefusal(sim.events, vaultId);
+  const decoded = vaultErrorCode === null ? null : decodeContractError(vaultErrorCode, "TreasuryError");
+  return {
+    transaction: tx.toXDR(),
+    preflight: {
+      ok: false,
+      error: tokenError ?? firstLine,
+      contractError: decoded && { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine },
+    },
+  };
+}
+
+interface X402Accept extends VaultTransfer {
+  scheme: string;
+  network: string;
+}
+
+export interface X402Purchase {
+  status: number;
+  body: string;
+  /** Null when the server answered without asking for money. */
+  payment: { amount: string; asset: string; payTo: string; txHash: string | null } | null;
+}
+
+const toBase64 = (value: unknown) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
+const fromBase64 = <T>(text: string) => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)))) as T;
+
+/**
+ * Buys an x402 v2 resource with a vault: request, 402 challenge, signed payment, paid answer. Throws
+ * when the price is above `maxAmount` or when the vault contract refuses, with its error name.
+ */
+export async function buyWithVault(params: {
+  url: string;
+  init?: { method?: string; headers?: Record<string, string>; body?: string };
+  vaultId: string;
+  agentSecret: string;
+  rpcUrl: string;
+  networkPassphrase: string;
+  network?: string;
+  maxAmount?: bigint;
+  fetchImpl?: typeof fetch;
+}): Promise<X402Purchase> {
+  const send = params.fetchImpl ?? fetch;
+  const request = (extra: Record<string, string> = {}) =>
+    send(params.url, { ...params.init, headers: { ...params.init?.headers, ...extra }, signal: AbortSignal.timeout(60_000) });
+  const first = await request();
+  if (first.status !== 402) return { status: first.status, body: await first.text(), payment: null };
+
+  const header = first.headers.get("PAYMENT-REQUIRED");
+  const challenge = header
+    ? fromBase64<{ accepts?: X402Accept[]; resource?: unknown }>(header)
+    : ((await first.json()) as { accepts?: X402Accept[]; resource?: unknown });
+  const network = params.network ?? "stellar:testnet";
+  const accepted = challenge.accepts?.find((a) => a.scheme === "exact" && a.network === network);
+  if (!accepted) throw new Error(`the server does not accept an exact payment on ${network}`);
+  if (params.maxAmount !== undefined && BigInt(accepted.amount) > params.maxAmount) {
+    throw new Error(`the price is ${accepted.amount} units, above the ${params.maxAmount} this call allows`);
+  }
+  const { transaction, preflight } = await signVaultTransfer({
+    transfer: accepted,
+    vaultId: params.vaultId,
+    agent: Keypair.fromSecret(params.agentSecret),
+    rpcUrl: params.rpcUrl,
+    networkPassphrase: params.networkPassphrase,
+  });
+  if (!preflight.ok) {
+    const e = preflight.contractError;
+    throw new Error(e ? `the vault refused the payment: #${e.code} ${e.qualifiedName}` : preflight.error);
+  }
+  const paid = await request({ "PAYMENT-SIGNATURE": toBase64({ x402Version: 2, resource: challenge.resource, accepted, payload: { transaction } }) });
+  const receipt = paid.headers.get("PAYMENT-RESPONSE");
+  return {
+    status: paid.status,
+    body: await paid.text(),
+    payment: {
+      amount: accepted.amount,
+      asset: accepted.asset,
+      payTo: accepted.payTo,
+      txHash: receipt ? (fromBase64<{ transaction?: string }>(receipt).transaction ?? null) : null,
+    },
+  };
+}

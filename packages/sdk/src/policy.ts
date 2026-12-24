@@ -156,6 +156,7 @@ export function agentPolicyToCliJson(policy: AgentPolicyInput) {
     allowlist: policy.allowlist,
     daily_usd_cap_e7: policy.dailyUsdCapE7.toString(),
     expires_at: Number(policy.expiresAt),
+    key_signs: policy.keySigns ?? false,
     min_interval_secs: Number(policy.minIntervalSecs),
     per_tx_usd_cap_e7: policy.perTxUsdCapE7.toString(),
     revoked: policy.revoked,

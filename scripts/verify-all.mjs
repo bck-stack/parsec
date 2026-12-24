@@ -218,8 +218,27 @@ async function main() {
       const tx = await fetch(`${HORIZON_URL}/transactions/${txHash}`, { signal: AbortSignal.timeout(15_000) });
       assert(tx.ok && (await tx.json()).successful === false, `refused payment ${txHash} is not a failed transaction (HTTP ${tx.status})`);
     }
+    const elsewhere = proof.publicFacilitator;
+    const settled = await txStatus(server, elsewhere.txHash);
+    assert(settled.status === "SUCCESS", `the payment settled by ${elsewhere.url} is ${settled.status}`);
     assert(String(deploy.lockdownVerification.x402PaymentDuringLockdown).includes("#24"), "the fleet freeze is not recorded as #24 on the x402 vault");
-    return `${row}, ${Number(proof.amountStroops) / 1e7} XLM vault to merchant; 20 XLM refused #13 and other payee refused #10, both as failed transactions; frozen fleet refuses #24`;
+    return `${row}, ${Number(proof.amountStroops) / 1e7} XLM vault to merchant; 20 XLM refused #13 and other payee refused #10, both as failed transactions; frozen fleet refuses #24; ${short(elsewhere.txHash)} settled by ${new URL(elsewhere.url).host}`;
+  });
+
+  await check("4e. Proof #15: eight paying agents stopped by one order", async () => {
+    const [row] = await proofsSucceeded("fleetAgentsFreeze");
+    const { agents, ledger } = deploy.proofs.fleetAgentsFreeze;
+    // Read back from the ledger: every last payment succeeded no later than the order, and each payment that was on its way failed no earlier.
+    // An agent between two payments has no such transaction: its next one was refused in the simulation.
+    await Promise.all(
+      agents.map(async (a) => {
+        const [paid, refused] = await Promise.all([a.lastPaymentTx, a.failedTx].map(async (hash) => hash && (await fetch(`${HORIZON_URL}/transactions/${hash}`, { signal: AbortSignal.timeout(15_000) })).json()));
+        assert(paid.successful === true && paid.source_account === a.agent && paid.ledger <= ledger, `last payment of ${short(a.agent)} is not before the order`);
+        assert(a.refusal === "ContractError #100", `${short(a.agent)} was refused with ${a.refusal}`);
+        assert(!refused || (refused.successful === false && refused.source_account === a.agent && refused.ledger >= ledger), `refusal of ${short(a.agent)} is not after the order`);
+      })
+    );
+    return `${row}, ${agents.length} agents with accounts of their own, no payment after ledger ${ledger}, each refused with #100, ${agents.filter((a) => a.failedTx).length} of them by a failed transaction on the ledger`;
   });
 
   await check("4c. P30 recording-mode bug controls (live re-run of Control A)", async () => {

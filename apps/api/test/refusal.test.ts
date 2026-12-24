@@ -8,13 +8,12 @@ import {
   type Transaction,
   TransactionBuilder,
   authorizeEntry,
-  buildWithDelegatesEntry,
   nativeToScVal,
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
 import { createRefusalRecorder } from "../src/refusal.js";
-import { readRefusal } from "../src/x402.js";
+import { readRefusal } from "@parsec/sdk";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const VAULT = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
@@ -52,7 +51,7 @@ describe("readRefusal", () => {
   });
 });
 
-/** A vault payment signed by its delegate, with the footprint a passing simulation returns. */
+/** A vault payment signed with its agent's key, with the footprint a passing simulation returns. */
 async function payment(amount: bigint, nonce: string, footprint: xdr.LedgerKey[]) {
   const args = [nativeToScVal(VAULT, { type: "address" }), nativeToScVal(payer.publicKey(), { type: "address" }), nativeToScVal(amount, { type: "i128" })];
   const unsigned = new xdr.SorobanAuthorizationEntry({
@@ -66,8 +65,7 @@ async function payment(amount: bigint, nonce: string, footprint: xdr.LedgerKey[]
       subInvocations: [],
     }),
   });
-  const entry = buildWithDelegatesEntry({ entry: unsigned, validUntilLedgerSeq: 100, delegates: [{ address: agent.publicKey() }] });
-  const auth = [await authorizeEntry(entry, agent, 100, NETWORK, agent.publicKey())];
+  const auth = [await authorizeEntry(unsigned, agent, 100, NETWORK)];
   return new TransactionBuilder(new Account(payer.publicKey(), "0"), { fee: "100", networkPassphrase: NETWORK })
     .addOperation(Operation.invokeContractFunction({ contract: TOKEN, function: "transfer", args, auth }))
     .setSorobanData(new SorobanDataBuilder().setReadWrite(footprint).setResources(1000, 100, 100).build())

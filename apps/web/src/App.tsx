@@ -21,6 +21,7 @@ import { CpuCostComparison } from "./components/CpuCostComparison.js";
 import { FleetCalculator } from "./components/FleetCalculator.js";
 import { StatsView } from "./components/StatsView.js";
 import { COPY, MISSION_TABS, MODE_STORAGE_KEY, type MissionTab, type UiMode, initialMode } from "./copy.js";
+import { FleetRun } from "./components/FleetRun.js";
 import { FleetTopology } from "./components/FleetTopology.js";
 import { LiveSelfTest } from "./components/LiveSelfTest.js";
 import { LockdownBanner } from "./components/LockdownBanner.js";
@@ -964,8 +965,16 @@ export default function App() {
               ))}
             </dl>
           </div>
-          <LiveAgent mode={mode} />
+          <FleetRun
+            mode={mode}
+            frozen={lockdownActive}
+            freezing={qdayBusy}
+            freezeError={qdayError}
+            onFreeze={() => void executeQdayAction(false)}
+            onUnfreeze={() => void executeQdayAction(true)}
+          />
         </section>
+        <LiveAgent mode={mode} />
         <ErrorNote message={stateError} />
 
         <LockdownBanner
@@ -1370,7 +1379,7 @@ export default function App() {
                 )}
               </Panel>
               <Panel title={copy.panels.connect}>
-                <AgentQuickConnect state={state} />
+                <AgentQuickConnect />
               </Panel>
               <Panel
                 title={copy.panels.webhooks}
@@ -1441,7 +1450,7 @@ export default function App() {
                 The shared demo fleet&apos;s guardian key is held by the API server, not shipped to browsers, so
                 visitors cannot rotate the guardian, withdraw, or propose upgrades. The API signs only{" "}
                 <code className="mono-tabular text-slate-200">fleet_lock</code> and{" "}
-                <code className="mono-tabular text-slate-200">fleet_rest</code> and restores a lockdown after 120 seconds.
+                <code className="mono-tabular text-slate-200">fleet_rest</code> and restores a lockdown after 60 seconds.
               </p>
               <div className="flex flex-wrap gap-3">
                 <button
@@ -1467,7 +1476,7 @@ export default function App() {
                   <p className="mt-1 text-slate-300">
                     {autoRestoreAt
                       ? `This lockdown used the server-held demo guardian key, so the server signs restore_fleet_normal automatically at ${new Date(autoRestoreAt).toLocaleTimeString()}. Restore now with the button above to cancel the timer.`
-                      : "The fleet is frozen. Use Restore Normal Fleet above. A lockdown signed with the server-held demo guardian key is also restored by the server 120 seconds later, so the next visitor never finds a frozen demo."}
+                      : "The fleet is frozen. Use Restore Normal Fleet above. A lockdown signed with the server-held demo guardian key is also restored by the server 60 seconds later, so the next visitor never finds a frozen demo."}
                   </p>
                 </div>
               )}

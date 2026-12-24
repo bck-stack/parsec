@@ -31,7 +31,7 @@ export async function deployLocalVault(params: { config: ApiConfig; relay: Parse
   const messages = buildCustomVaultGovernanceMessages({
     networkPassphrase,
     contractId,
-    policy: { ...limits, minIntervalSecs: 0n, revoked: false },
+    policy: { ...limits, minIntervalSecs: 0n, revoked: false, keySigns: true },
     xlmSacId: config.deployment.contracts.xlmSacId,
   });
   const sign = (message: Uint8Array) => bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", message).signature);

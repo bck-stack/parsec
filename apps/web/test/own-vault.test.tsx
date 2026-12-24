@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Keypair } from "@stellar/stellar-sdk";
 import { type VaultAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
 import { LiveAgent } from "../src/components/LiveAgent.js";
 import { forgetVault, limitsProblem } from "../src/ownVault.js";
@@ -118,6 +119,26 @@ describe("the visitor's own vault", () => {
     await waitFor(() => expect(sent.actions).toHaveLength(2));
     expect(sent.actions![1]!.action).toEqual({ type: "withdraw", to: SPONSOR, bucket: "ColdPq", amountStroops: "140000000" });
     expect(await verifies(sent.deploy![0]!, sent.actions![1]!, { type: "withdraw", to: SPONSOR, tokenId: XLM_SAC, bucket: "ColdPq", amountStroops: 140_000_000n })).toBe(true);
+  });
+
+  it("connects an agent of the visitor with its own key, and new limits then hold for both agents", async () => {
+    const { sent } = api();
+    await create();
+    fireEvent.click(screen.getByTestId("connect-agent"));
+    const card = await screen.findByTestId("connected-agent");
+    const saved = JSON.parse(sessionStorage.getItem("parsec-own-vault")!) as { contractId: string; ownAgentSecret: string };
+    const own = Keypair.fromSecret(saved.ownAgentSecret).publicKey();
+    expect(sent.actions![0]!.action).toMatchObject({ type: "set_limits", perTxUsd: 0.05, dailyUsd: 0.1, agent: own, allowlist: [SUPPLIER] });
+    expect(JSON.stringify(sent.actions)).not.toContain(saved.ownAgentSecret);
+    expect(card.textContent).toContain(`"PARSEC_VAULT_ID": "${saved.contractId}"`);
+    expect(card.textContent).toContain("/parsec-mcp.tgz");
+    fireEvent.click(screen.getByText("Your own code"));
+    expect(card.textContent).toContain(`address: "${saved.contractId}"`);
+    expect(card.textContent).toMatch(/allowedAssets: \[\{ network: "stellar:testnet", asset: "C[A-Z2-7]{55}" \}\]/);
+    fireEvent.change(screen.getByTestId("own-limit-day"), { target: { value: "1" } });
+    fireEvent.click(screen.getByText("Sign new limits"));
+    await waitFor(() => expect(sent.actions).toHaveLength(3));
+    expect(sent.actions!.slice(1).map((a) => a.action.agent)).toEqual([SPONSOR, own]);
   });
 
   it("refuses limits outside the API's range before anything is signed", () => {

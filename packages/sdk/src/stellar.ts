@@ -351,6 +351,8 @@ export interface AgentPolicyInput {
   allowlist: string[];
   expiresAt: bigint;
   revoked: boolean;
+  /** Lets the agent's own Ed25519 key sign for the vault like an ordinary Stellar account signs. */
+  keySigns?: boolean;
 }
 
 /**
@@ -367,6 +369,7 @@ export function buildAgentPolicyScVal(policy: AgentPolicyInput): xdr.ScVal {
     ],
     ["daily_usd_cap_e7", nativeToScVal(policy.dailyUsdCapE7, { type: "i128" })],
     ["expires_at", nativeToScVal(policy.expiresAt, { type: "u64" })],
+    ["key_signs", xdr.ScVal.scvBool(policy.keySigns ?? false)],
     ["min_interval_secs", nativeToScVal(policy.minIntervalSecs, { type: "u64" })],
     ["per_tx_usd_cap_e7", nativeToScVal(policy.perTxUsdCapE7, { type: "i128" })],
     ["revoked", xdr.ScVal.scvBool(policy.revoked)],

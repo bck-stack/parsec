@@ -16,8 +16,8 @@ const reporter = reporterFromEnv(process.env, config);
 if (reporter) reportProcessErrors(reporter);
 const relay = new LiveStellarRelay(config);
 // Warm the GET /api/state cache in the background so the first page load is served from memory.
-// A lockdown signed with the server-held fleet guardian key is restored automatically after 120 s, and
-// a demo re-lock waits PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS (default 180 s) after every restore.
+// A lockdown signed with the server-held fleet guardian key is restored automatically after 60 s, and
+// a demo re-lock waits PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS (default 30 s) after every restore.
 const app = createApp({ config, relay, warmStateCache: true, autoRestoreLockdownMs: DEMO_AUTO_RESTORE_MS, reporter });
 
 app.listen(config.port, () => {

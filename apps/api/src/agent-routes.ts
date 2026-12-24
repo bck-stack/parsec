@@ -95,26 +95,16 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     return localVault;
   };
 
-  /** The network accepts a signature only from a key whose account exists, so a local agent key gets one. */
-  let agentAccount: Promise<void> | null = null;
-  const openAgentAccount = (): Promise<void> => {
-    agentAccount ??= (relay.fundWithFriendbot?.(agentPublicKey!) ?? Promise.resolve()).catch((e: unknown) => {
-      agentAccount = null;
-      throw e;
-    });
-    return agentAccount;
-  };
-
   let sharedWallet: AgentWallet | null = null;
   /** The vault a message pays from. `null` when `vaultId` names no vault that works for this agent. */
   async function openVault(vaultId: string | undefined): Promise<{ vaultId: string | null; model: AgentModel; wallet: AgentWallet } | null> {
     if (deps.agentRuntime) return { vaultId: x402VaultId ?? null, ...deps.agentRuntime };
     const model = deps.getModel()!;
     if (vaultId) {
-      const [vault] = await Promise.all([relay.readAgentVault?.(vaultId, agentPublicKey!), usesLocalVault ? openAgentAccount() : undefined]);
+      const vault = await relay.readAgentVault?.(vaultId, agentPublicKey!);
       return vault ? { vaultId, model, wallet: walletFor(vaultId) } : null;
     }
-    const id = usesLocalVault ? (await Promise.all([openLocalVault(), openAgentAccount()]))[0] : x402VaultId!;
+    const id = usesLocalVault ? await openLocalVault() : x402VaultId!;
     sharedWallet ??= walletFor(id, usesLocalVault ? undefined : AGENT_MAX_SUBMIT_STROOPS);
     return { vaultId: id, model, wallet: sharedWallet };
   }

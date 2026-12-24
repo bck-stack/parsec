@@ -187,11 +187,11 @@ describe("shared demo lockdown anti-griefing", () => {
     await request(noCooldown).post("/api/qday/lockdown").send(DEMO).expect(200);
   });
 
-  it("defaults to a 3 minute cooldown and reads PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS", async () => {
-    expect(DEMO_LOCKDOWN_COOLDOWN_MS).toBe(180_000);
+  it("defaults to a 30 second cooldown and reads PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS", async () => {
+    expect(DEMO_LOCKDOWN_COOLDOWN_MS).toBe(30_000);
     const { relay } = fleetRelay();
     const guardian = await request(createApp({ config: CONFIG, relay })).get("/api/qday/guardian");
-    expect(guardian.body.demoLockdownCooldownMs).toBe(180_000);
+    expect(guardian.body.demoLockdownCooldownMs).toBe(30_000);
 
     process.env.PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS = "0";
     expect(loadApiConfig().demoLockdownCooldownMs).toBe(0);

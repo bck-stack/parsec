@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { Keypair } from "@stellar/stellar-sdk";
 import {
   type VaultAction,
   buildCustomVaultGovernanceMessages,
@@ -22,6 +23,8 @@ export interface OwnVault {
   guardianSeedHex: string;
   guardianPkHashHex: string;
   agent: string;
+  /** Key of an agent the visitor runs elsewhere, made here and registered next to the page's own agent. */
+  ownAgentSecret?: string;
   payees: string[];
   perTxUsd: number;
   dailyUsd: number;
@@ -40,7 +43,7 @@ export interface DeployParams {
   enabled: boolean;
 }
 
-export type Busy = "create" | VaultAction["type"] | null;
+export type Busy = "create" | "connect_agent" | VaultAction["type"] | null;
 
 interface Store {
   vault: OwnVault | null;
@@ -92,6 +95,7 @@ const policyOf = (v: { agent: string; payees: string[]; perTxUsd: number; dailyU
   allowlist: v.payees,
   expiresAt,
   revoked: false,
+  keySigns: true,
 });
 const policyEnd = () => BigInt(Math.floor(Date.now() / 1000) + POLICY_DAYS * 86_400);
 
@@ -196,53 +200,72 @@ const ORDER_LABEL: Record<VaultOrder["type"], string> = {
   withdraw: "Savings sent",
 };
 
-/** Signs one order with the guardian key in this browser and hands it to the API to submit. */
+/** Orders the guardian key signs in this browser. New limits hold for every agent of the vault. */
 export function orderVault(order: VaultOrder) {
   return run(order.type, async () => {
-    const { vault, params } = store;
-    if (!vault || !params) throw new Error("Create a wallet first");
-    if (order.type === "set_limits") {
-      const problem = limitsProblem(order, params.limits);
-      if (problem) throw new Error(problem);
-    }
-    if (order.type === "withdraw" && !/^[GC][A-Z2-7]{55}$/.test(order.to)) throw new Error("Enter the G... or C... address that should receive the money");
-    const { generatePqKeypair, signPqAction } = await loadPqSigning();
-    const guardian = generatePqKeypair(ALG, hexToBytes(vault.guardianSeedHex));
-    const expiresAt = policyEnd();
-    let action: VaultAction;
-    let sent: unknown = { type: order.type };
-    if (order.type === "set_limits") {
-      const { perTxUsd, dailyUsd } = order;
-      action = { type: "set_limits", policy: policyOf({ ...vault, perTxUsd, dailyUsd }, expiresAt) };
-      sent = { type: "set_limits", perTxUsd, dailyUsd, agent: vault.agent, allowlist: vault.payees, expiresAt: expiresAt.toString() };
-    } else if (order.type === "withdraw") {
-      action = { type: "withdraw", to: order.to, tokenId: params.xlmSacId, bucket: "ColdPq", amountStroops: BigInt(order.amountStroops) };
-      sent = { type: "withdraw", to: order.to, bucket: "ColdPq", amountStroops: order.amountStroops };
-    } else {
-      action = order;
-    }
-    const send = (nonce: string) => {
-      const { message } = buildVaultAction({ networkPassphrase: params.networkPassphrase, contractId: vault.contractId, nonce: BigInt(nonce), action });
-      return postJson<{ txHash: string; explorerUrl: string; nextNonce: string; nonce?: string }>(`/api/vaults/custom/${vault.contractId}/actions`, {
-        nonce,
-        guardianPublicKeyHex: bytesToHex(guardian.publicKey),
-        signatureHex: bytesToHex(signPqAction(guardian.secretKey, ALG, message).signature),
-        action: sent,
-      });
-    };
-    let { res, body } = await send(vault.nonce);
-    // Another tab, or an answer that got lost, moved the vault on: sign again for the nonce it is at.
-    if (res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
-    if (!res.ok) throw new Error(body.error ?? `The vault refused (HTTP ${res.status})`);
-    patchVault({
-      nonce: body.nextNonce,
-      log: [{ label: ORDER_LABEL[order.type], txHash: body.txHash, explorerUrl: body.explorerUrl }, ...vault.log].slice(0, 12),
-      ...(order.type === "freeze" ? { frozen: true } : {}),
-      ...(order.type === "unfreeze" ? { frozen: false } : {}),
-      ...(order.type === "set_limits" ? { perTxUsd: order.perTxUsd, dailyUsd: order.dailyUsd } : {}),
-    });
-    if (order.type === "withdraw") await refreshVault();
+    await submitOrder(order);
+    const own = store.vault?.ownAgentSecret;
+    if (order.type === "set_limits" && own) await submitOrder(order, Keypair.fromSecret(own).publicKey());
   });
+}
+
+/** Makes a key for an agent the visitor runs somewhere else and registers it with the vault's limits. */
+export function connectOwnAgent() {
+  return run("connect_agent", async () => {
+    if (!store.vault) throw new Error("Create a wallet first");
+    const { perTxUsd, dailyUsd } = store.vault;
+    const agent = Keypair.random();
+    await submitOrder({ type: "set_limits", perTxUsd, dailyUsd }, agent.publicKey(), "Your agent connected");
+    patchVault({ ownAgentSecret: agent.secret() });
+  });
+}
+
+/** Signs one order and hands it to the API to submit. */
+async function submitOrder(order: VaultOrder, forAgent?: string, label = ORDER_LABEL[order.type]) {
+  const { vault, params } = store;
+  if (!vault || !params) throw new Error("Create a wallet first");
+  const agent = forAgent ?? vault.agent;
+  if (order.type === "set_limits") {
+    const problem = limitsProblem(order, params.limits);
+    if (problem) throw new Error(problem);
+  }
+  if (order.type === "withdraw" && !/^[GC][A-Z2-7]{55}$/.test(order.to)) throw new Error("Enter the G... or C... address that should receive the money");
+  const { generatePqKeypair, signPqAction } = await loadPqSigning();
+  const guardian = generatePqKeypair(ALG, hexToBytes(vault.guardianSeedHex));
+  const expiresAt = policyEnd();
+  let action: VaultAction;
+  let sent: unknown = { type: order.type };
+  if (order.type === "set_limits") {
+    const { perTxUsd, dailyUsd } = order;
+    action = { type: "set_limits", policy: policyOf({ ...vault, agent, perTxUsd, dailyUsd }, expiresAt) };
+    sent = { type: "set_limits", perTxUsd, dailyUsd, agent, allowlist: vault.payees, expiresAt: expiresAt.toString() };
+  } else if (order.type === "withdraw") {
+    action = { type: "withdraw", to: order.to, tokenId: params.xlmSacId, bucket: "ColdPq", amountStroops: BigInt(order.amountStroops) };
+    sent = { type: "withdraw", to: order.to, bucket: "ColdPq", amountStroops: order.amountStroops };
+  } else {
+    action = order;
+  }
+  const send = (nonce: string) => {
+    const { message } = buildVaultAction({ networkPassphrase: params.networkPassphrase, contractId: vault.contractId, nonce: BigInt(nonce), action });
+    return postJson<{ txHash: string; explorerUrl: string; nextNonce: string; nonce?: string }>(`/api/vaults/custom/${vault.contractId}/actions`, {
+      nonce,
+      guardianPublicKeyHex: bytesToHex(guardian.publicKey),
+      signatureHex: bytesToHex(signPqAction(guardian.secretKey, ALG, message).signature),
+      action: sent,
+    });
+  };
+  let { res, body } = await send(vault.nonce);
+  // Another tab, or an answer that got lost, moved the vault on: sign again for the nonce it is at.
+  if (res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
+  if (!res.ok) throw new Error(body.error ?? `The vault refused (HTTP ${res.status})`);
+  patchVault({
+    nonce: body.nextNonce,
+    log: [{ label, txHash: body.txHash, explorerUrl: body.explorerUrl }, ...vault.log].slice(0, 12),
+    ...(order.type === "freeze" ? { frozen: true } : {}),
+    ...(order.type === "unfreeze" ? { frozen: false } : {}),
+    ...(order.type === "set_limits" ? { perTxUsd: order.perTxUsd, dailyUsd: order.dailyUsd } : {}),
+  });
+  if (order.type === "withdraw") await refreshVault();
 }
 
 export const setVaultBuckets = (buckets: BucketSnapshot | null | undefined) => buckets && patchVault({ buckets });

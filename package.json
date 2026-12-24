@@ -10,7 +10,7 @@
     "test": "pnpm -r --if-present test",
     "start": "node apps/api/dist/index.js",
     "test:e2e": "node scripts/e2e-test.mjs",
-    "build": "pnpm --filter @parsec/sdk build && pnpm --filter @parsec/cli build && pnpm --filter @parsec/mcp build && pnpm --filter @parsec/api build && pnpm --filter @parsec/web build && node scripts/build-recovery.mjs",
+    "build": "pnpm --filter @parsec/sdk build && pnpm --filter @parsec/cli build && pnpm --filter @parsec/mcp build && pnpm --filter @parsec/api build && pnpm --filter @parsec/web build && node scripts/build-recovery.mjs && node scripts/build-mcp-package.mjs",
     "deploy:testnet": "node scripts/deploy-testnet.mjs",
     "register:hosted-keys": "node scripts/register-hosted-keys.mjs",
     "demo": "node scripts/run-demo.mjs",

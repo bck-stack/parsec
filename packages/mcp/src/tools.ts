@@ -150,6 +150,7 @@ export interface McpRuntimeConfig {
     fleetManagerId?: string;
     channelId?: string;
     treasuryVaults?: string[];
+    xlmSacId?: string;
   };
 }
 
@@ -164,6 +165,8 @@ export function loadMcpConfig(): McpRuntimeConfig {
     path.resolve(process.cwd(), "../../deployments/testnet.json"),
     // `packages/mcp/dist/tools.js` -> repository root, so MCP clients may launch from any cwd.
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../deployments/testnet.json"),
+    // The same file next to the single-file package the web app serves (`/parsec-mcp.tgz`).
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../deployments/testnet.json"),
   ];
   for (const file of candidates) {
     if (fs.existsSync(file)) {
@@ -182,6 +185,7 @@ export function loadMcpConfig(): McpRuntimeConfig {
             process.env.PARSEC_FLEET_MANAGER_ID || raw.contracts?.fleetManagerId,
           channelId: process.env.PARSEC_CHANNEL_ID || raw.contracts?.channelId,
           treasuryVaults: raw.contracts?.treasuryVaults ?? [],
+          xlmSacId: raw.contracts?.xlmSacId,
         },
       };
     }

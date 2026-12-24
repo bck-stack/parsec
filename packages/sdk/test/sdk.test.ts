@@ -402,6 +402,7 @@ describe("@parsec/sdk helpers and Soroban ScVal builders", () => {
       "allowlist",
       "daily_usd_cap_e7",
       "expires_at",
+      "key_signs",
       "min_interval_secs",
       "per_tx_usd_cap_e7",
       "revoked",

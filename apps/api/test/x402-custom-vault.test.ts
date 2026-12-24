@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { Address, Keypair, buildWithDelegatesEntry, authorizeEntry, xdr } from "@stellar/stellar-sdk";
+import { Keypair } from "@stellar/stellar-sdk";
 import {
   buildCustomVaultGovernanceMessages,
   bytesToHex,
@@ -17,7 +17,6 @@ import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
   encodePaymentSignatureHeader,
-  validateCap71AuthEntries,
 } from "../src/x402.js";
 
 const PASSPHRASE = "Test SDF Network ; September 2015";
@@ -165,59 +164,6 @@ describe("x402 v2 agent-service (POST /api/x402/agent-service)", () => {
   });
 });
 
-describe("CAP-71 auth-entry check of the x402 facilitator", () => {
-  const vault = X402_VAULT;
-  const agent = Keypair.random();
-  function baseEntry(): xdr.SorobanAuthorizationEntry {
-    return new xdr.SorobanAuthorizationEntry({
-      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-        new xdr.SorobanAddressCredentials({
-          address: Address.fromString(vault).toScAddress(),
-          nonce: xdr.Int64.fromString("7"),
-          signatureExpirationLedger: 100,
-          signature: xdr.ScVal.scvVoid(),
-        })
-      ),
-      rootInvocation: new xdr.SorobanAuthorizedInvocation({
-        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-          new xdr.InvokeContractArgs({ contractAddress: Address.fromString(XLM_SAC).toScAddress(), functionName: "transfer", args: [] })
-        ),
-        subInvocations: [],
-      }),
-    });
-  }
-  const facilitatorSet = new Set([FEE_PAYER.publicKey()]);
-
-  it("accepts a vault entry whose CAP-71 delegate signed", async () => {
-    const wd = buildWithDelegatesEntry({ entry: baseEntry(), validUntilLedgerSeq: 100, delegates: [{ address: agent.publicKey() }] });
-    const signed = await authorizeEntry(wd, agent, 100, PASSPHRASE, agent.publicKey());
-    expect(validateCap71AuthEntries({ auth: [signed], facilitatorAddresses: facilitatorSet, fromAddress: vault, maxLedger: 100 })).toBeUndefined();
-  });
-
-  it("rejects unsigned delegates, an unsigned vault, far expirations and facilitator delegates", async () => {
-    const unsignedDelegate = buildWithDelegatesEntry({ entry: baseEntry(), validUntilLedgerSeq: 100, delegates: [{ address: agent.publicKey() }] });
-    expect(
-      validateCap71AuthEntries({ auth: [unsignedDelegate], facilitatorAddresses: facilitatorSet, fromAddress: vault, maxLedger: 100 })?.invalidReason
-    ).toBe("invalid_exact_stellar_payload_unexpected_pending_signatures");
-    expect(
-      validateCap71AuthEntries({ auth: [baseEntry()], facilitatorAddresses: facilitatorSet, fromAddress: vault, maxLedger: 100 })?.invalidReason
-    ).toBe("invalid_exact_stellar_payload_unexpected_pending_signatures");
-    const wd = buildWithDelegatesEntry({ entry: baseEntry(), validUntilLedgerSeq: 100, delegates: [{ address: agent.publicKey() }] });
-    const signed = await authorizeEntry(wd, agent, 100, PASSPHRASE, agent.publicKey());
-    expect(
-      validateCap71AuthEntries({ auth: [signed], facilitatorAddresses: facilitatorSet, fromAddress: vault, maxLedger: 50 })?.invalidReason
-    ).toBe("invalid_exact_stellar_signature_expiration_too_far");
-    const viaFacilitator = buildWithDelegatesEntry({ entry: baseEntry(), validUntilLedgerSeq: 100, delegates: [{ address: FEE_PAYER.publicKey() }] });
-    const facSigned = await authorizeEntry(viaFacilitator, FEE_PAYER, 100, PASSPHRASE, FEE_PAYER.publicKey());
-    expect(
-      validateCap71AuthEntries({ auth: [facSigned], facilitatorAddresses: facilitatorSet, fromAddress: vault, maxLedger: 100 })?.invalidReason
-    ).toBe("invalid_exact_stellar_payload_facilitator_in_auth");
-    expect(
-      validateCap71AuthEntries({ auth: [signed], facilitatorAddresses: facilitatorSet, fromAddress: Keypair.random().publicKey(), maxLedger: 100 })?.invalidReason
-    ).toBe("invalid_exact_stellar_payload_missing_payer_signature");
-  });
-});
-
 describe("Deploy Your Own Vault (POST /api/vaults/deploy-custom)", () => {
   const guardian = generatePqKeypair("ml-dsa-65");
   const agent = Keypair.random().publicKey();
@@ -235,6 +181,7 @@ describe("Deploy Your Own Vault (POST /api/vaults/deploy-custom)", () => {
       allowlist: [recipient],
       expiresAt,
       revoked: false,
+      keySigns: true,
     };
     const msgs = buildCustomVaultGovernanceMessages({ networkPassphrase: PASSPHRASE, contractId, policy, xlmSacId: XLM_SAC });
     return {

@@ -4,36 +4,21 @@
  * - Payment requirements come from `@x402/stellar`'s server `ExactStellarScheme` and travel in the
  *   standard `PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE` headers
  *   (`@x402/core/http`).
- * - Verification and settlement run `@x402/stellar`'s facilitator `ExactStellarScheme` unchanged
- *   (asset, `transfer` with 3 args, `payTo`, exact amount, fee ceiling, one transfer event, no
- *   sub-invocations, expiration bound, simulation, fee-sponsored resubmission, polling).
- * - One documented extension: `@x402/stellar` 2.35.0 only counts V1 / V2 address credentials as
- *   signed (`getAddressCredentials` returns undefined for the CAP-71 `AddressWithDelegates` arm),
- *   so a vault whose agent signs as its delegate would be reported as
- *   `invalid_exact_stellar_payload_unsupported_credential_type`. {@link createParsecX402Facilitator}
- *   replaces only the facilitator's auth-entry check with {@link validateCap71AuthEntries}, which
- *   applies the same rules and additionally accepts `AddressWithDelegates` entries whose every
- *   delegate signed. The vault's own `__check_auth` (allowlist, per-tx / daily USD caps, `AgentHot`
- *   debit) already ran inside the facilitator's enforcing simulation.
+ * - Verification and settlement run `@x402/stellar`'s facilitator `ExactStellarScheme` as published.
+ *   The vault's own `__check_auth` (allowlist, per-tx / daily USD caps, `AgentHot` debit) runs inside
+ *   the facilitator's enforcing simulation and again when the payment settles.
+ *
+ * The agent signs for the vault with its own Ed25519 key, in the signature format of an ordinary
+ * Stellar account, which its guardian-signed policy allows (`AgentPolicy.key_signs`). To a facilitator
+ * the payment is an address credential like any other, so public ones such as x402.org settle it too.
  *
  * The agent side ({@link createParsecX402Payment}) builds `SAC.transfer(vault, payTo, amount)` and the
- * vault's auth entry itself, signs it as a CAP-71 delegate and simulates once in enforcing mode, so
- * the first answer to every payment, however large, comes from the vault's `__check_auth`.
+ * vault's auth entry itself and simulates once in enforcing mode, so the first answer to every
+ * payment, however large, comes from the vault with its contract error. The stock client
+ * `ExactStellarScheme` with `{ ...createEd25519Signer(agentSecret, network), address: vaultId }` pays
+ * the same way and only reports refusals less precisely.
  */
-import { randomBytes } from "node:crypto";
-import {
-  Account,
-  Address,
-  Keypair,
-  Operation,
-  StrKey,
-  TransactionBuilder,
-  authorizeEntry,
-  buildWithDelegatesEntry,
-  nativeToScVal,
-  rpc,
-  xdr,
-} from "@stellar/stellar-sdk";
+import { Address, type Keypair, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
@@ -50,9 +35,18 @@ import type {
   VerifyResponse,
 } from "@x402/core/types";
 import { STELLAR_TESTNET_CAIP2, createEd25519Signer } from "@x402/stellar";
+import { ExactStellarScheme as ExactStellarClient } from "@x402/stellar/exact/client";
 import { ExactStellarScheme as ExactStellarFacilitator } from "@x402/stellar/exact/facilitator";
 import { ExactStellarScheme as ExactStellarServer } from "@x402/stellar/exact/server";
-import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, withRpcRetry } from "@parsec/sdk";
+import {
+  type ContractErrorSummary,
+  type SignedVaultPayment,
+  contractErrorCodeFromEvents,
+  decodeContractError,
+  parseContractErrorCode,
+  signVaultTransfer,
+  withRpcRetry,
+} from "@parsec/sdk";
 
 export {
   decodePaymentRequiredHeader,
@@ -76,114 +70,13 @@ export const PAYMENT_RESPONSE_HEADER = "PAYMENT-RESPONSE";
 export const X402_UNIT_PRICE_STROOPS = 500_000n;
 export const X402_MAX_UNITS = 1_000;
 export const X402_MAX_TIMEOUT_SECONDS = 60;
-/** Fee ceiling for the fee-sponsored settlement: the vault's `__check_auth` reads two oracles. */
-export const X402_MAX_FEE_STROOPS = 2_000_000;
-const SIGNATURE_EXPIRATION_LEDGER_TOLERANCE = 2;
-
-type AuthEntry = xdr.SorobanAuthorizationEntry;
-
-interface DelegateNode {
-  address: xdr.ScAddress;
-  signature: xdr.ScVal;
-  nestedDelegates: DelegateNode[];
-}
-
-/** `true` for `ScVal::Void` (an unsigned address credential or delegate). */
-function isVoid(val: xdr.ScVal): boolean {
-  return (val as unknown as { type?: string }).type === "scvVoid";
-}
-
-function invalid(reason: string, payer?: string, message?: string): VerifyResponse {
-  return { isValid: false, invalidReason: reason, payer, invalidMessage: message };
-}
-
-/** `true` when `node` and every nested delegate carry a non-void signature. */
-function delegateTreeSigned(node: DelegateNode, facilitator: ReadonlySet<string>): boolean | "facilitator" {
-  const addr = Address.fromScAddress(node.address).toString();
-  if (facilitator.has(addr)) return "facilitator";
-  if (isVoid(node.signature)) return false;
-  for (const nested of node.nestedDelegates ?? []) {
-    const r = delegateTreeSigned(nested, facilitator);
-    if (r !== true) return r;
-  }
-  return true;
-}
-
 /**
- * Auth-entry rules of `@x402/stellar`'s facilitator (`validateAuthEntries`), extended to the
- * CAP-71 `AddressWithDelegates` credential arm:
- * - at least one entry; only address credentials (V1, V2 or with-delegates);
- * - no facilitator address as an authorizer or delegate;
- * - signature expiration within the payment window;
- * - no sub-invocations;
- * - the payer is authorized: its own signature is present, or it is a with-delegates entry with at
- *   least one delegate and every delegate (and nested delegate) signed;
- * - no other entry still needs a signature.
+ * Fee ceiling of this API's facilitator (`maxTransactionFeeStroops`). A vault payment costs about
+ * 25,000 stroops, within the package default of 50,000; the higher ceiling keeps a payment that also
+ * renews the vault's storage from being refused.
  */
-export function validateCap71AuthEntries(params: {
-  auth: AuthEntry[];
-  facilitatorAddresses: ReadonlySet<string>;
-  fromAddress: string;
-  maxLedger: number;
-}): VerifyResponse | undefined {
-  const { auth, facilitatorAddresses, fromAddress, maxLedger } = params;
-  if (!auth || auth.length === 0) {
-    return invalid("invalid_exact_stellar_payload_no_auth_entries", fromAddress);
-  }
-  let payerAuthorized = false;
-  for (const entry of auth) {
-    const creds = entry.credentials as unknown as {
-      type: string;
-      address?: xdr.SorobanAddressCredentials;
-      addressV2?: xdr.SorobanAddressCredentials;
-      addressWithDelegates?: { addressCredentials: xdr.SorobanAddressCredentials; delegates: DelegateNode[] };
-    };
-    let addressCreds: xdr.SorobanAddressCredentials | undefined;
-    let delegates: DelegateNode[] | null = null;
-    if (creds.type === "sorobanCredentialsAddress") addressCreds = creds.address;
-    else if (creds.type === "sorobanCredentialsAddressV2") addressCreds = creds.addressV2;
-    else if (creds.type === "sorobanCredentialsAddressWithDelegates" && creds.addressWithDelegates) {
-      addressCreds = creds.addressWithDelegates.addressCredentials;
-      delegates = creds.addressWithDelegates.delegates ?? [];
-    }
-    if (!addressCreds) {
-      return invalid("invalid_exact_stellar_payload_unsupported_credential_type", fromAddress);
-    }
-    const c = addressCreds as unknown as {
-      address: xdr.ScAddress;
-      signatureExpirationLedger: number;
-      signature: xdr.ScVal;
-    };
-    const authAddress = Address.fromScAddress(c.address).toString();
-    if (facilitatorAddresses.has(authAddress)) {
-      return invalid("invalid_exact_stellar_payload_facilitator_in_auth", fromAddress);
-    }
-    if (c.signatureExpirationLedger > maxLedger + SIGNATURE_EXPIRATION_LEDGER_TOLERANCE) {
-      return invalid("invalid_exact_stellar_signature_expiration_too_far", fromAddress);
-    }
-    const root = entry.rootInvocation as unknown as { subInvocations: unknown[] };
-    if (root.subInvocations.length > 0) {
-      return invalid("invalid_exact_stellar_payload_has_subinvocations", fromAddress);
-    }
-    let signed = !isVoid(c.signature);
-    if (!signed && delegates && delegates.length > 0) {
-      signed = true;
-      for (const d of delegates) {
-        const r = delegateTreeSigned(d, facilitatorAddresses);
-        if (r === "facilitator") return invalid("invalid_exact_stellar_payload_facilitator_in_auth", fromAddress);
-        if (r === false) signed = false;
-      }
-    }
-    if (!signed) {
-      return invalid("invalid_exact_stellar_payload_unexpected_pending_signatures", fromAddress);
-    }
-    if (authAddress === fromAddress) payerAuthorized = true;
-  }
-  if (!payerAuthorized) {
-    return invalid("invalid_exact_stellar_payload_missing_payer_signature", fromAddress);
-  }
-  return undefined;
-}
+export const X402_MAX_FEE_STROOPS = 2_000_000;
+
 
 export interface ParsecX402Facilitator {
   verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
@@ -193,15 +86,8 @@ export interface ParsecX402Facilitator {
   explainSimulationFailure(payload: PaymentPayload): Promise<ContractErrorSummary | null>;
 }
 
-export interface ContractErrorSummary {
-  code: number;
-  name: string;
-  qualifiedName: string;
-  firstLine: string;
-}
-
 /**
- * `@x402/stellar` facilitator with the CAP-71 auth-entry check described at the top of this file.
+ * `@x402/stellar` facilitator that shares the fee payer's queue and can decode a vault's refusal.
  * `feePayerSecret` is the facilitator's settlement key (it pays the fee and never authorizes the
  * payment itself; the facilitator rejects payloads that involve it).
  */
@@ -219,20 +105,6 @@ export function createParsecX402Facilitator(opts: {
     rpcConfig: { url: opts.rpcUrl },
     maxTransactionFeeStroops: X402_MAX_FEE_STROOPS,
   });
-  const patchable = scheme as unknown as {
-    validateAuthEntries?: (...args: unknown[]) => VerifyResponse | undefined;
-  };
-  if (typeof patchable.validateAuthEntries !== "function") {
-    throw new Error("@x402/stellar facilitator no longer exposes validateAuthEntries; re-check the CAP-71 extension");
-  }
-  const facilitatorAddresses = new Set(scheme.getSigners(X402_NETWORK));
-  patchable.validateAuthEntries = (invokeOp: unknown, _addrs: unknown, fromAddress: unknown, maxLedger: unknown) =>
-    validateCap71AuthEntries({
-      auth: (invokeOp as { auth?: AuthEntry[] }).auth ?? [],
-      facilitatorAddresses,
-      fromAddress: String(fromAddress),
-      maxLedger: Number(maxLedger),
-    });
   const server = new rpc.Server(opts.rpcUrl);
 
   return {
@@ -307,72 +179,12 @@ export interface ParsecX402PaymentResult {
   /** Header value for `PAYMENT-SIGNATURE`. */
   header: string;
   /** Enforcing-mode simulation of the signed payment (the vault's real `__check_auth`). */
-  preflight: { ok: true } | { ok: false; error: string; contractError: ContractErrorSummary | null };
-}
-
-/** Fee of the unsent transaction the simulation needs; the facilitator sets the real one. */
-const PLACEHOLDER_FEE = "100";
-/** All-zero account: the payload's transaction names no payer, because the facilitator resubmits its operation. */
-const NO_ACCOUNT = StrKey.encodeEd25519PublicKey(Buffer.alloc(32));
-
-/** `ContractError` of the Stellar Asset Contract. */
-const TOKEN_ERRORS: Record<number, string> = {
-  6: "the destination account does not exist on Testnet",
-  10: "the vault does not hold that much",
-  13: "the destination account does not accept this asset",
-};
-
-/**
- * Who refused a payment, read from its diagnostic events. The vault and the token contract number
- * their errors independently (#10 is a refusal in one and a missing balance in the other), so the
- * contract that raised the error decides what the number means.
- */
-export function readRefusal(events: unknown, vaultId: string): { vaultErrorCode: number | null; tokenError: string | null } {
-  const raised = (Array.isArray(events) ? events : []).flatMap((e) => {
-    const { contractId, body } = ((e as { event?: unknown }).event ?? e) as { contractId?: { value: Uint8Array } | null; body?: unknown };
-    const code = contractErrorCodeFromEvents(body);
-    return code !== undefined && contractId ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
-  });
-  const byVault = raised.find((r) => r.by === vaultId);
-  const byToken = byVault ? undefined : raised[0];
-  return { vaultErrorCode: byVault?.code ?? null, tokenError: byToken ? (TOKEN_ERRORS[byToken.code] ?? `the token contract answered error #${byToken.code}`) : null };
-}
-
-/** The vault's auth entry for one transfer, signed by `agent` as its CAP-71 delegate. */
-async function delegatedEntry(params: {
-  vaultId: string;
-  token: string;
-  args: xdr.ScVal[];
-  agent: Keypair;
-  validUntil: number;
-  networkPassphrase: string;
-}): Promise<AuthEntry> {
-  const { vaultId, token, args, agent, validUntil, networkPassphrase } = params;
-  const unsigned = new xdr.SorobanAuthorizationEntry({
-    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-      new xdr.SorobanAddressCredentials({
-        address: Address.fromString(vaultId).toScAddress(),
-        nonce: xdr.Int64.fromString(randomBytes(8).readBigInt64BE().toString()),
-        signatureExpirationLedger: validUntil,
-        signature: xdr.ScVal.scvVoid(),
-      })
-    ),
-    rootInvocation: new xdr.SorobanAuthorizedInvocation({
-      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-        new xdr.InvokeContractArgs({ contractAddress: Address.fromString(token).toScAddress(), functionName: "transfer", args })
-      ),
-      subInvocations: [],
-    }),
-  });
-  const entry = buildWithDelegatesEntry({ entry: unsigned, validUntilLedgerSeq: validUntil, delegates: [{ address: agent.publicKey() }] });
-  return authorizeEntry(entry, agent, validUntil, networkPassphrase, agent.publicKey());
+  preflight: SignedVaultPayment["preflight"];
 }
 
 /**
- * Agent side of an x402 payment from a Parsec vault: `SAC.transfer(vault, payTo, amount)` with the
- * vault's auth entry signed by `agent` as its CAP-71 delegate, simulated in enforcing mode. A
- * refusal (for example `TreasuryError::PerTxCapExceeded`) is returned, not thrown, together with the
- * signed transaction, so a caller can show the verdict or put it on the ledger.
+ * Agent side of an x402 payment from a Parsec vault (see `signVaultTransfer` in `@parsec/sdk`). A
+ * refusal is returned, not thrown, together with the signed transaction.
  */
 export async function createParsecX402Payment(params: {
   paymentRequired: PaymentRequired;
@@ -382,35 +194,8 @@ export async function createParsecX402Payment(params: {
   rpcUrl: string;
   networkPassphrase: string;
 }): Promise<ParsecX402PaymentResult> {
-  const { requirements, vaultId, agent, networkPassphrase } = params;
-  const server = withRpcRetry(new rpc.Server(params.rpcUrl));
-  const args = [
-    nativeToScVal(vaultId, { type: "address" }),
-    nativeToScVal(requirements.payTo, { type: "address" }),
-    nativeToScVal(BigInt(requirements.amount), { type: "i128" }),
-  ];
-  const { sequence } = await server.getLatestLedger();
-  const validUntil = sequence + Math.ceil(requirements.maxTimeoutSeconds / 5);
-  const entry = await delegatedEntry({ vaultId, token: requirements.asset, args, agent, validUntil, networkPassphrase });
-  const tx = new TransactionBuilder(new Account(NO_ACCOUNT, "0"), { fee: PLACEHOLDER_FEE, networkPassphrase })
-    .addOperation(Operation.invokeContractFunction({ contract: requirements.asset, function: "transfer", args, auth: [entry] }))
-    .setTimeout(requirements.maxTimeoutSeconds)
-    .build();
-  const sim = await server.simulateTransaction(tx);
-  let preflight: ParsecX402PaymentResult["preflight"] = { ok: true };
-  let transaction = tx.toXDR();
-  if (rpc.Api.isSimulationError(sim)) {
-    const firstLine = String(sim.error).split("\n")[0] ?? "";
-    const { vaultErrorCode, tokenError } = readRefusal(sim.events, vaultId);
-    const decoded = vaultErrorCode === null ? null : decodeContractError(vaultErrorCode, "TreasuryError");
-    preflight = {
-      ok: false,
-      error: tokenError ?? firstLine,
-      contractError: decoded && { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine },
-    };
-  } else {
-    transaction = rpc.assembleTransaction(tx, sim).build().toXDR();
-  }
+  const { requirements, vaultId, agent, rpcUrl, networkPassphrase } = params;
+  const { transaction, preflight } = await signVaultTransfer({ transfer: requirements, vaultId, agent, rpcUrl, networkPassphrase });
   const payload: PaymentPayload = {
     x402Version: X402_VERSION,
     resource: params.paymentRequired.resource,
@@ -418,6 +203,40 @@ export async function createParsecX402Payment(params: {
     payload: { transaction },
   };
   return { payload, header: encodePaymentSignatureHeader(payload), preflight };
+}
+
+/** Facilitator of the x402 Foundation. It knows nothing about Parsec. */
+export const PUBLIC_FACILITATOR_URL = "https://x402.org/facilitator";
+
+/**
+ * The same payment with nothing of Parsec in the loop: the stock client of `@x402/stellar` signs with
+ * the agent's key, its address is the vault, and a public facilitator verifies and settles.
+ */
+export async function payThroughPublicFacilitator(params: {
+  requirements: PaymentRequirements;
+  resourceUrl: string;
+  vaultId: string;
+  agentSecret: string;
+  rpcUrl: string;
+  facilitatorUrl?: string;
+}): Promise<SettleResponse> {
+  const { requirements, vaultId } = params;
+  const signer = { ...createEd25519Signer(params.agentSecret, X402_NETWORK), address: vaultId };
+  const signed = await new ExactStellarClient(signer, { url: params.rpcUrl }).createPaymentPayload(X402_VERSION, requirements);
+  const paymentPayload = { ...signed, accepted: requirements, resource: { url: params.resourceUrl } };
+  const ask = async <T>(step: "verify" | "settle"): Promise<T> => {
+    const res = await fetch(`${params.facilitatorUrl ?? PUBLIC_FACILITATOR_URL}/${step}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ x402Version: X402_VERSION, paymentPayload, paymentRequirements: requirements }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!res.ok) throw new Error(`${step}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    return (await res.json()) as T;
+  };
+  const verdict = await ask<VerifyResponse>("verify");
+  if (!verdict.isValid) throw new Error(`refused: ${verdict.invalidReason}`);
+  return ask<SettleResponse>("settle");
 }
 
 /** Builds the 402 body + header for a request. */

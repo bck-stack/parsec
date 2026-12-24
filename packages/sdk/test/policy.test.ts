@@ -108,6 +108,7 @@ describe("Agent policy builder", () => {
       expect(out.config.agentPolicy).toMatchObject({
         per_tx_usd_cap_e7: "10000000",
         daily_usd_cap_e7: "250000000",
+        key_signs: false,
         min_interval_secs: 30,
         allowlist: [SPONSOR],
       });

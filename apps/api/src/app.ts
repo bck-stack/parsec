@@ -108,6 +108,7 @@ import {
   firstAvailableModel,
 } from "./agent.js";
 import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
+import { type FleetOrder, type FleetPayment, registerFleetRunRoutes } from "./fleet-run.js";
 import { registerVaultRoutes } from "./vault-routes.js";
 import { createMeteredWriter } from "./metered-text.js";
 import { buildPayeeReport } from "./payee-report.js";
@@ -155,7 +156,7 @@ export interface CreateAppOptions {
   /**
    * When a Q-Day lockdown is signed with the server-held fleet guardian key, schedule an automatic
    * guardian-signed `restore_fleet_normal` after this many milliseconds so the shared live demo
-   * never stays frozen. `0` (the default) disables it; the live server passes 120 seconds.
+   * never stays frozen. `0` (the default) disables it; the live server passes 60 seconds.
    * A manual restore cancels the pending timer.
    */
   autoRestoreLockdownMs?: number;
@@ -168,10 +169,12 @@ export interface CreateAppOptions {
   demoLockdownCooldownMs?: number;
   /**
    * x402 facilitator for `POST /api/x402/agent-service`. Defaults to the `@x402/stellar`
-   * facilitator (with the CAP-71 extension) settling with `PARSEC_FEE_PAYER_SECRET`; `null`
+   * facilitator settling with `PARSEC_FEE_PAYER_SECRET`; `null`
    * disables settlement (402 challenges still work).
    */
   x402Facilitator?: ParsecX402Facilitator | null;
+  /** Payer of `POST /api/fleet/agents/run` for tests. */
+  fleetPay?: (index: number) => Promise<FleetPayment>;
   /** Model and wallet of `POST /api/agent/run`; null disables it, undefined builds them from the config. */
   agentRuntime?: AgentRuntime | null;
   /** Language model behind the agent and the paid text. Defaults to the configured providers; pass null to disable. */
@@ -181,9 +184,9 @@ export interface CreateAppOptions {
 }
 
 /** Live-server default for {@link CreateAppOptions.autoRestoreLockdownMs}. */
-export const DEMO_AUTO_RESTORE_MS = 120_000;
-/** Default for {@link CreateAppOptions.demoLockdownCooldownMs}: 3 minutes. */
-export const DEMO_LOCKDOWN_COOLDOWN_MS = 180_000;
+export const DEMO_AUTO_RESTORE_MS = 60_000;
+/** Default for {@link CreateAppOptions.demoLockdownCooldownMs}: 30 seconds. */
+export const DEMO_LOCKDOWN_COOLDOWN_MS = 30_000;
 /** Upper bound on client-signed vouchers (one per token) accepted by `POST /api/mpp/stream`. */
 const MAX_STREAM_TOKENS = 120;
 export const INFERENCE_MODE = "Metered Token Stream (HTTP 402 Pay-Per-Token)";
@@ -1242,7 +1245,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
   // ------------------------------------------------------------------------------------------
   // x402 v2 paid resource: an autonomous agent pays the independent merchant from the
-  // normal-Wasm Parsec x402 vault with a CAP-71 delegated SAC.transfer. The vault's own
+  // normal-Wasm Parsec x402 vault with a SAC.transfer its own key signed. The vault's own
   // __check_auth enforces the merchant-only allowlist, the $1/tx and $5/day USD caps (dual-oracle
   // price guard) and debits AgentHot; @x402/stellar verifies and settles on Testnet.
   // ------------------------------------------------------------------------------------------
@@ -1427,6 +1430,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
     onPaid: () => invalidateState(),
   });
 
+  registerFleetRunRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, recordSession, lastOrder: () => lastFleetOrder, pay: opts.fleetPay });
+
   registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession });
 
   const DepositSchema = z.object({
@@ -1551,19 +1556,21 @@ export function createApp(opts: CreateAppOptions): express.Express {
   });
   const QdayDemoSchema = z.object({ useDemoGuardian: z.literal(true) });
 
+  let lastFleetOrder: FleetOrder | null = null;
   function recordQday(
-    result: { txHash: string; cpuInstructions: number; fleetVaultsLocked: number },
+    result: { txHash: string; ledger?: number; cpuInstructions: number; fleetVaultsLocked: number },
     restore: boolean,
     auto = false
   ) {
     const fn = restore ? "restore_fleet_normal" : "activate_fleet_lockdown";
+    lastFleetOrder = { type: restore ? "unfreeze" : "freeze", txHash: result.txHash, ledger: result.ledger ?? null, at: new Date().toISOString() };
     recordSession({
       kind: fn,
       label: `${fn} (ML-DSA-65${auto ? ", demo auto-restore" : ""})`,
       function: fn,
       contract: opts.config.deployment.contracts.fleetManagerId,
       txHash: result.txHash,
-      ledger: null,
+      ledger: result.ledger ?? null,
       cpuInstructions: result.cpuInstructions || null,
       detail: `vaults_locked=${result.fleetVaultsLocked}`,
     });

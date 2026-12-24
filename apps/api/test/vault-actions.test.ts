@@ -50,7 +50,7 @@ describe("POST /api/vaults/custom/:contractId/actions", () => {
 
   it("submits new limits and a withdrawal with the arguments that were signed", async () => {
     const { order, submitVaultAction } = setup();
-    const policy = { agent: PAYEE, dailyUsdCapE7: 10_000_000n, perTxUsdCapE7: 5_000_000n, minIntervalSecs: 0n, allowlist: [PAYEE], expiresAt: BigInt(EXPIRES), revoked: false };
+    const policy = { agent: PAYEE, dailyUsdCapE7: 10_000_000n, perTxUsdCapE7: 5_000_000n, minIntervalSecs: 0n, allowlist: [PAYEE], expiresAt: BigInt(EXPIRES), revoked: false, keySigns: true };
     const limits = { type: "set_limits", perTxUsd: 0.5, dailyUsd: 1, agent: PAYEE, allowlist: [PAYEE], expiresAt: EXPIRES };
     expect((await order(limits, { type: "set_limits", policy })).status).toBe(200);
     const out = { to: PAYEE, bucket: "ColdPq", amountStroops: "140000000" } as const;

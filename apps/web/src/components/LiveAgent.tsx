@@ -65,7 +65,7 @@ function plainReason(code: number, { perTxUsd, dailyUsd }: Limits): string | nul
       return "the agent's own balance is too small";
     case 24:
     case 100:
-      return "every demo wallet is frozen right now. They open again within two minutes";
+      return "every demo wallet is frozen right now. They open again within a minute";
     default:
       return null;
   }

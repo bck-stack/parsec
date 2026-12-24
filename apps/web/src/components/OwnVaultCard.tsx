@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { UiMode } from "../copy.js";
 import { contractUrl, formatXlm, shortHash } from "../format.js";
+import { ConnectAgent } from "./ConnectAgent.js";
 import { type OwnVault, downloadVaultKey, forgetVault, orderVault, refreshVault, useOwnVault } from "../ownVault.js";
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
@@ -79,6 +80,7 @@ export function OwnVaultCard({ vault, mode }: { vault: OwnVault; mode: UiMode })
           Download my key
         </button>
       </div>
+      <ConnectAgent vault={vault} mode={mode} />
       <details className="text-sm text-slate-300">
         <summary className="cursor-pointer text-sm">{plain ? "Take the savings out" : "pq_withdraw from ColdPq"}</summary>
         <div className="mt-3 space-y-2">

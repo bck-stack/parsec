@@ -1,11 +1,6 @@
 import { useState } from "react";
 import { PARSEC_MCP_TOOLS } from "@parsec/sdk/browser";
 import { copyText } from "../format.js";
-import type { ParsecState } from "../types.js";
-
-interface AgentQuickConnectProps {
-  state: ParsecState | null;
-}
 
 export function CopyBlock({ label, text, maxHeightClass = "max-h-64" }: { label: string; text: string; maxHeightClass?: string }) {
   const [copied, setCopied] = useState<"ok" | "fail" | null>(null);
@@ -91,7 +86,7 @@ export function AgentDiscoveryLinks({ origin }: { origin: string }) {
 }
 
 /** Copy-paste snippets for plugging Parsec into any MCP client (remote HTTP or local stdio) or the CLI. */
-export function AgentQuickConnect({ state }: AgentQuickConnectProps) {
+export function AgentQuickConnect() {
   // Always the origin this page was served from, so copied configs point at the live API (HTTPS on Render).
   const origin = window.location.origin;
   const remoteJson = JSON.stringify({ mcpServers: { parsec: { type: "http", url: `${origin}/mcp` } } }, null, 2);
@@ -100,14 +95,9 @@ export function AgentQuickConnect({ state }: AgentQuickConnectProps) {
     {
       mcpServers: {
         parsec: {
-          command: "node",
-          args: ["<parsec-checkout>/packages/mcp/dist/index.js"],
-          env: {
-            PARSEC_API_URL: origin,
-            PARSEC_PRICE_GUARD_ID: state?.contracts.priceGuardId ?? "",
-            PARSEC_FLEET_MANAGER_ID: state?.contracts.fleetManagerId ?? "",
-            PARSEC_CHANNEL_ID: state?.contracts.channelId ?? "",
-          },
+          command: "npx",
+          args: ["-y", `${origin}/parsec-mcp.tgz`],
+          env: { PARSEC_API_URL: origin },
         },
       },
     },
@@ -123,8 +113,7 @@ export function AgentQuickConnect({ state }: AgentQuickConnectProps) {
         <code className="mono-tabular text-[#F59E0B]">parsec_simulate_spend</code>,{" "}
         <code className="mono-tabular text-[#F59E0B]">parsec_check_price_guard</code>,{" "}
         <code className="mono-tabular text-[#F59E0B]">parsec_stream_mpp_call</code> and more) are available two ways:
-        remotely over Streamable HTTP with zero setup, or locally over stdio from{" "}
-        <code className="mono-tabular text-slate-200">@parsec/mcp</code>.
+        remotely over Streamable HTTP with zero setup, or locally over stdio with one command.
       </p>
       <AgentDiscoveryLinks origin={origin} />
       <div className="space-y-3 rounded-lg border border-[#10B981]/30 bg-[#10B981]/5 p-3" data-testid="remote-mcp">
@@ -138,7 +127,7 @@ export function AgentQuickConnect({ state }: AgentQuickConnectProps) {
       <details className="rounded-lg border border-slate-800 p-3">
         <summary className="cursor-pointer text-xs font-semibold text-slate-200">Run it locally: stdio MCP and CLI</summary>
         <div className="mt-3 space-y-3">
-          <CopyBlock label="mcp.json (@parsec/mcp, after pnpm build)" text={mcpJson} />
+          <CopyBlock label="mcp.json (nothing to clone or build)" text={mcpJson} />
           <CopyBlock label="CLI: HTTP 402 -> voucher stream -> on-chain settle" text={cliCommand} />
         </div>
       </details>

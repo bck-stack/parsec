@@ -21,8 +21,10 @@ export const PROOF_FUNCTIONS: Record<string, string> = {
   delegatedAgentSpend: "agent_spend",
   // Proof #13: the SAC call itself; the vault authorizes it through CAP-71 __check_auth.
   delegatedSacTransfer: "transfer",
-  // Proof #14: real x402 exact payment, XLM SAC.transfer(x402 vault -> merchant) via CAP-71.
+  // Proof #14: real x402 exact payment, XLM SAC.transfer(x402 vault -> merchant) signed by the agent key.
   x402AgentPayment: "transfer",
+  // Proof #15: the order that stopped eight paying agents.
+  fleetAgentsFreeze: "activate_fleet_lockdown",
   openChannel: "open_channel",
   settleVoucher: "settle_voucher",
   reconcile: "reconcile_direct_muxed_deposit",
@@ -70,7 +72,7 @@ function explorerTx(hash: string): string {
 function proofContract(key: string, deployment: DeploymentInfo): string {
   const { contracts } = deployment;
   if (key === "openChannel" || key === "settleVoucher") return contracts.channelId;
-  if (key === "activateFleetLockdown" || key === "restoreFleetNormal") return contracts.fleetManagerId;
+  if (key === "activateFleetLockdown" || key === "restoreFleetNormal" || key === "fleetAgentsFreeze") return contracts.fleetManagerId;
   if (key === "customAccountCheckAuth" || key === "delegatedSacTransfer" || key === "x402AgentPayment") return contracts.xlmSacId;
   return contracts.treasuryVaults[0] ?? "";
 }

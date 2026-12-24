@@ -1,0 +1,108 @@
+import { z } from "zod";
+import { ParsecRpcClient, StellarSdk, buyWithVault } from "@parsec/sdk";
+import type { McpRuntimeConfig } from "./tools.js";
+
+/**
+ * Tools that spend from the user's own vault. They exist only when both `PARSEC_VAULT_ID` and
+ * `PARSEC_AGENT_SECRET` are set, and only on this local server: the hosted `/mcp` never sees the key.
+ * No limit is checked here. The vault contract decides, so a fooled model cannot talk its way past it.
+ */
+export interface AgentWalletConfig {
+  vaultId: string;
+  agentSecret: string;
+}
+
+export interface WalletTool {
+  name: string;
+  description: string;
+  inputs: Record<string, z.ZodTypeAny>;
+  run(args: Record<string, unknown>): Promise<unknown>;
+}
+
+const { Address, Keypair, StrKey } = StellarSdk;
+const STROOPS = 10_000_000;
+
+/** The wallet named in the environment, or null when none is. A half-filled or wrong one is an error. */
+export function walletFromEnv(env: Record<string, string | undefined>): AgentWalletConfig | null {
+  const vaultId = env.PARSEC_VAULT_ID?.trim();
+  const agentSecret = env.PARSEC_AGENT_SECRET?.trim();
+  if (!vaultId && !agentSecret) return null;
+  if (!vaultId || !StrKey.isValidContract(vaultId)) throw new Error("PARSEC_VAULT_ID must be the C... contract ID of your vault");
+  if (!agentSecret || !StrKey.isValidEd25519SecretSeed(agentSecret)) throw new Error("PARSEC_AGENT_SECRET must be the S... secret of an agent registered on that vault");
+  return { vaultId, agentSecret };
+}
+
+const xlm = (stroops: unknown) => Number(BigInt(String(stroops ?? 0))) / STROOPS;
+const usd = (e7: unknown) => Number(BigInt(String(e7 ?? 0))) / 1e7;
+
+export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeConfig, fetchImpl: typeof fetch = fetch): WalletTool[] {
+  const { rpcUrl, networkPassphrase } = config;
+  const xlmSacId = config.contracts.xlmSacId ?? StellarSdk.Asset.native().contractId(networkPassphrase);
+  const client = new ParsecRpcClient({ rpcUrl, networkPassphrase });
+  const agent = Keypair.fromSecret(wallet.agentSecret).publicKey();
+  const agentArg = Address.fromString(agent).toScVal();
+  return [
+    {
+      name: "parsec_wallet",
+      description: "Your own spending wallet on Stellar Testnet: what you may spend per payment and per day, who you may pay, what is left, and whether the owner froze it.",
+      inputs: {},
+      async run() {
+        const [policy, spent, state, buckets] = await Promise.all([
+          client.readContractView<Record<string, unknown> | null>(wallet.vaultId, "get_agent_policy", [agentArg]),
+          client.readContractView<bigint>(wallet.vaultId, "get_agent_daily_spend", [agentArg]),
+          client.readContractView<{ locked_down: boolean }>(wallet.vaultId, "get_state"),
+          client.getBucketBalances(wallet.vaultId, xlmSacId),
+        ]);
+        if (!policy) throw new Error(`${agent} is not registered on vault ${wallet.vaultId}`);
+        return {
+          vaultId: wallet.vaultId,
+          agent,
+          frozen: state.locked_down,
+          revoked: policy.revoked,
+          spendableXlm: xlm(buckets.agent_hot),
+          perPaymentUsd: usd(policy.per_tx_usd_cap_e7),
+          perDayUsd: usd(policy.daily_usd_cap_e7),
+          spentLast24hUsd: usd(spent),
+          mayPay: (policy.allowlist as unknown[]).map(String),
+          validUntil: new Date(Number(policy.expires_at) * 1000).toISOString(),
+        };
+      },
+    },
+    {
+      name: "parsec_buy",
+      description: "Buys an HTTP resource that asks for an x402 payment (exact, stellar:testnet) and returns its answer. Pays from your own wallet; the wallet contract refuses what breaks the owner's limits.",
+      inputs: {
+        url: z.string().url().describe("Address of the paid resource"),
+        method: z.enum(["GET", "POST"]).default("GET").describe("HTTP method; default GET"),
+        json: z.string().optional().describe("JSON request body as text, for POST"),
+        maxXlm: z.number().positive().optional().describe("Do not pay more than this many XLM"),
+      },
+      async run(args) {
+        const { url, method, json, maxXlm } = z
+          .object({ url: z.string().url(), method: z.enum(["GET", "POST"]).default("GET"), json: z.string().optional(), maxXlm: z.number().positive().optional() })
+          .parse(args);
+        const bought = await buyWithVault({
+          url,
+          init: { method, ...(json !== undefined ? { body: json, headers: { "content-type": "application/json" } } : {}) },
+          vaultId: wallet.vaultId,
+          agentSecret: wallet.agentSecret,
+          rpcUrl,
+          networkPassphrase,
+          fetchImpl,
+          ...(maxXlm !== undefined ? { maxAmount: BigInt(Math.round(maxXlm * STROOPS)) } : {}),
+        });
+        const { payment } = bought;
+        return {
+          httpStatus: bought.status,
+          paid: payment && {
+            ...(payment.asset === xlmSacId ? { xlm: xlm(payment.amount) } : { amount: payment.amount, asset: payment.asset }),
+            to: payment.payTo,
+            txHash: payment.txHash,
+            explorerUrl: payment.txHash && `https://stellar.expert/explorer/testnet/tx/${payment.txHash}`,
+          },
+          answer: bought.body.slice(0, 20_000),
+        };
+      },
+    },
+  ];
+}

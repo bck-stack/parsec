@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
+import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import * as browser from "../src/browser.js";
 import * as full from "../src/index.js";
@@ -62,4 +64,20 @@ describe("@parsec/sdk/browser entry", () => {
     const { buildPolicyExport } = await browser.loadPolicyExport();
     expect(buildPolicyExport).toBe(full.buildPolicyExport);
   });
+
+  it("loads where Node globals such as Buffer and process do not exist", async () => {
+    const out = await build({
+      entryPoints: [path.resolve(import.meta.dirname, "../src/browser.ts")],
+      bundle: true,
+      write: false,
+      platform: "browser",
+      format: "iife",
+      globalName: "sdk",
+      define: { global: "globalThis", "process.env": "{}" },
+    }, 30_000);
+    const page = vm.createContext({ TextEncoder, TextDecoder, URL, URLSearchParams, crypto, atob, btoa, setTimeout, clearTimeout, fetch, Headers, Request, Response, AbortController, navigator: {}, location: { href: "https://x.example/" } });
+    vm.runInContext("globalThis.window = globalThis.self = globalThis", page);
+    vm.runInContext(out.outputFiles[0]!.text, page);
+    expect(vm.runInContext("typeof Buffer + typeof sdk.canonicalJson", page)).toBe("undefinedfunction");
+  }, 30_000);
 });

@@ -17,6 +17,7 @@ export * from "./qr.js";
 export * from "./discovery.js";
 export * from "./stats.js";
 export * from "./fleet.js";
+export * from "./ledger-check.js";
 export type { PqKeypair, PqSignResult } from "./pq-payloads.js";
 export type { PolicyExport } from "./policy-export.js";
 

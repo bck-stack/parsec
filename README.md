@@ -66,7 +66,9 @@ More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#qui
 | CAP-87 with OpenZeppelin accounts | One ML-DSA signature turns the kill switch of every account that follows it | [stopped](https://stellar.expert/explorer/testnet/tx/0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b), [resumed](https://stellar.expert/explorer/testnet/tx/3b0d5ba5182d11ab912169ee5cebb8d6515fdbd25797ae3f8061a9b547e41d39) |
 | x402 v2 | The vault pays standard paid APIs. The published `@x402/stellar` client signs, and any facilitator can settle: the public one of x402.org did, without knowing Parsec | [payment](https://stellar.expert/explorer/testnet/tx/3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610), refused by the vault: [20 XLM](https://stellar.expert/explorer/testnet/tx/a3404134c4c6a479af3cb272c9df93c5d5dac4a98d4cfbe26255e60ac464d8b9), [a stranger](https://stellar.expert/explorer/testnet/tx/bc08d7e22c3469dc12e5e5e81d5795a540976d8062cf88f7487e7ccdb26765bd) |
 
-Main contracts on Stellar Testnet: Vault Alpha [`CDFKIJ...6UVN`](https://stellar.expert/explorer/testnet/contract/CDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6UVN), price guard [`CANRWF...3AZA`](https://stellar.expert/explorer/testnet/contract/CANRWFD5IN5KNCKMJZ73AJMJYXAFPNYYIGVJFYDDRA5XRWLQN67U3AZA), fleet manager [`CAC4CE...KRDQ`](https://stellar.expert/explorer/testnet/contract/CAC4CEELKB4FTJ7FLEONPNHONE5MRI2ZYFD63U2MAGHSAWINX7WVKRDQ), payment channel [`CDDOQZ...S2HC`](https://stellar.expert/explorer/testnet/contract/CDDOQZ4LKU7PJWG3N7ZZ24LVM463WOWL4EHKU3UA62CGVI7UC2ZHS2HC). All contracts, code hashes and the 17 proof transactions: [evidence](docs/TECHNICAL.md#verified-live-stellar-testnet-evidence).
+Main contracts on Stellar Testnet: Vault Alpha [`CDFKIJ...6UVN`](https://stellar.expert/explorer/testnet/contract/CDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6UVN), price guard [`CANRWF...3AZA`](https://stellar.expert/explorer/testnet/contract/CANRWFD5IN5KNCKMJZ73AJMJYXAFPNYYIGVJFYDDRA5XRWLQN67U3AZA), fleet manager [`CAC4CE...KRDQ`](https://stellar.expert/explorer/testnet/contract/CAC4CEELKB4FTJ7FLEONPNHONE5MRI2ZYFD63U2MAGHSAWINX7WVKRDQ), payment channel [`CDDOQZ...S2HC`](https://stellar.expert/explorer/testnet/contract/CDDOQZ4LKU7PJWG3N7ZZ24LVM463WOWL4EHKU3UA62CGVI7UC2ZHS2HC). **Check it yourself:** open [parsec-treasury.onrender.com/?view=check](https://parsec-treasury.onrender.com/?view=check). Your own browser asks Stellar's public servers about 39 recorded transactions, six of them payments that had to fail, and hashes the contract code; Parsec's server supplies the list, not the answers.
+
+All contracts, code hashes and the 17 proof transactions: [evidence](docs/TECHNICAL.md#verified-live-stellar-testnet-evidence).
 
 ## How to Run
 
@@ -76,7 +78,7 @@ pnpm install && pnpm build && pnpm start
 
 Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (540 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (563 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 
 ## What Parsec Enforces, and What It Doesn't

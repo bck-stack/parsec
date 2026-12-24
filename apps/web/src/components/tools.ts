@@ -4,6 +4,7 @@ export { CpuCostComparison } from "./CpuCostComparison.js";
 export { DeployOwnVault } from "./DeployOwnVault.js";
 export { FleetCalculator } from "./FleetCalculator.js";
 export { FleetTopology } from "./FleetTopology.js";
+export { LedgerCheck } from "./LedgerCheck.js";
 export { LiveSelfTest } from "./LiveSelfTest.js";
 export { MuxedAddressStudio } from "./MuxedAddressStudio.js";
 export { PolicyBuilder } from "./PolicyBuilder.js";

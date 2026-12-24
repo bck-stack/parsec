@@ -84,7 +84,7 @@ async function startTemporaryApi() {
 
 async function main() {
   assert(fs.existsSync(SDK_DIST), "packages/sdk/dist not found. Run pnpm build first.");
-  const { StellarSdk, ParsecRpcClient, buildPqWithdrawPayloadHash, bytesToHex, statsPayloadHash, verifyLiveGuardRun } = await import(
+  const { StellarSdk, ParsecRpcClient, buildPqWithdrawPayloadHash, bytesToHex, statsPayloadHash, verifyLiveGuardRun, checkClaims, checkCode, horizonReader, ledgerClaims } = await import(
     pathToFileURL(SDK_DIST).href
   );
   const { Contract, rpc, xdr } = StellarSdk;
@@ -225,20 +225,13 @@ async function main() {
     return `${row}, ${Number(proof.amountStroops) / 1e7} XLM vault to merchant; 20 XLM refused #13 and other payee refused #10, both as failed transactions; frozen fleet refuses #24; ${short(elsewhere.txHash)} settled by ${new URL(elsewhere.url).host}`;
   });
 
-  await check("4e. Proof #15: eight paying agents stopped by one order", async () => {
-    const [row] = await proofsSucceeded("fleetAgentsFreeze");
-    const { agents, ledger } = deploy.proofs.fleetAgentsFreeze;
-    // Read back from the ledger: every last payment succeeded no later than the order, and each payment that was on its way failed no earlier.
-    // An agent between two payments has no such transaction: its next one was refused in the simulation.
-    await Promise.all(
-      agents.map(async (a) => {
-        const [paid, refused] = await Promise.all([a.lastPaymentTx, a.failedTx].map(async (hash) => hash && (await fetch(`${HORIZON_URL}/transactions/${hash}`, { signal: AbortSignal.timeout(15_000) })).json()));
-        assert(paid.successful === true && paid.source_account === a.agent && paid.ledger <= ledger, `last payment of ${short(a.agent)} is not before the order`);
-        assert(a.refusal === "ContractError #100", `${short(a.agent)} was refused with ${a.refusal}`);
-        assert(!refused || (refused.successful === false && refused.source_account === a.agent && refused.ledger >= ledger), `refusal of ${short(a.agent)} is not after the order`);
-      })
-    );
-    return `${row}, ${agents.length} agents with accounts of their own, no payment after ledger ${ledger}, each refused with #100, ${agents.filter((a) => a.failedTx).length} of them by a failed transaction on the ledger`;
+  await check("4e. Every recorded transaction and the contract code, as /?view=check shows them", async () => {
+    const [claims, code] = await Promise.all([checkClaims(horizonReader(HORIZON_URL), ledgerClaims(deploy)), checkCode(server, deploy)]);
+    const wrong = [...claims.filter((r) => r.status !== "confirmed").map((r) => `${r.claim.text}: ${r.problems.join("; ")}`), ...code.filter((r) => !r.ok).map((r) => `${r.name}: ${r.detail}`)];
+    assert(wrong.length === 0, wrong.join(", "));
+    const { agents } = deploy.proofs.fleetAgentsFreeze;
+    assert(agents.every((a) => a.refusal === "ContractError #100"), "an agent was refused with another error than #100");
+    return `${claims.length} transactions, ${claims.filter((r) => !r.claim.expected.succeeded).length} of them refusals; ${code.length} code checks; Proof #15: ${agents.length} agents, no payment after ledger ${deploy.proofs.fleetAgentsFreeze.ledger}`;
   });
 
   await check("4f. Proof #16: one signature stops Parsec wallets and an OpenZeppelin account", async () => {

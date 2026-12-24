@@ -28,6 +28,7 @@ interface ModeCopy {
   /** Three limits of the wallet on the first screen: [value, what it limits]. */
   heroPoints: Array<[title: string, text: string]>;
   checkTitle: string;
+  openCheck: string;
   openTools: string;
   toolsTitle: string;
   lifecycle: string;
@@ -66,6 +67,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       ["Your own accounts too.", "The same switch fits accounts built on OpenZeppelin's contracts."],
     ],
     checkTitle: "Look it up yourself",
+    openCheck: "Let my browser check everything",
     openTools: "Open all tools and proofs",
     toolsTitle: "All tools and proofs",
     lifecycle: "How Parsec protects your agents' money",
@@ -108,6 +110,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       ["OpenZeppelin policy.", "parsec-kill-switch implements the stellar-accounts Policy trait."],
     ],
     checkTitle: "On-chain evidence",
+    openCheck: "Verify all claims in this browser",
     openTools: "Open tools and proof ledger",
     toolsTitle: "Tools and proof ledger",
     lifecycle: "AI Agent Treasury Guard lifecycle",

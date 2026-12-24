@@ -30,6 +30,7 @@ const CpuCostComparison = lazy(async () => ({ default: (await tools()).CpuCostCo
 const FleetCalculator = lazy(async () => ({ default: (await tools()).FleetCalculator }));
 const StatsView = lazy(async () => ({ default: (await tools()).StatsView }));
 const FleetTopology = lazy(async () => ({ default: (await tools()).FleetTopology }));
+const LedgerCheck = lazy(async () => ({ default: (await tools()).LedgerCheck }));
 const LiveSelfTest = lazy(async () => ({ default: (await tools()).LiveSelfTest }));
 const MuxedAddressStudio = lazy(async () => ({ default: (await tools()).MuxedAddressStudio }));
 const PolicyBuilder = lazy(async () => ({ default: (await tools()).PolicyBuilder }));
@@ -138,7 +139,7 @@ function checkLinks(state: ParsecState | null) {
   ].flatMap(({ key, text }) => (proofs[key] ? [{ key, text, url: proofs[key].explorerUrl }] : []));
 }
 
-type AppView = { view: "main" | "stats" | "tools"; snapshot: string | null };
+type AppView = { view: "main" | "stats" | "tools" | "check"; snapshot: string | null };
 
 /** Public `?tab=` deep-link names (used by the Telegram bot's Mini App buttons) and the tab each opens. */
 const DEEP_LINK_TABS: Record<string, MissionTab | "proofs"> = {
@@ -168,7 +169,8 @@ function readView(): AppView {
   const stats = params.get("view") === "stats" || window.location.pathname.replace(/\/+$/, "") === "/stats";
   const snap = params.get("snapshot");
   const tools = params.get("view") === "tools" || readDeepLinkTab() !== null;
-  return { view: stats ? "stats" : tools ? "tools" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
+  const check = params.get("view") === "check";
+  return { view: stats ? "stats" : check ? "check" : tools ? "tools" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
 }
 
 function writeUrl(params: Record<string, string | null>, push: boolean) {
@@ -973,6 +975,10 @@ export default function App() {
             onLivePayload={onLiveStats}
           />
         </main>
+      ) : appView.view === "check" ? (
+        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+          <LedgerCheck state={state} stateError={stateError} onBack={() => openView("main")} />
+        </main>
       ) : appView.view === "main" ? (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
         <section className="grid items-start gap-x-10 gap-y-6 pb-6 pt-2 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
@@ -1025,14 +1031,24 @@ export default function App() {
               </li>
             ))}
           </ul>
+          <div className="mt-5 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => openView("check")}
+            data-testid="open-check"
+            className="rounded-xl bg-[#F59E0B] px-4 py-2.5 text-sm font-semibold text-[#090C12] hover:bg-[#F59E0B]/90"
+          >
+            {copy.openCheck}
+          </button>
           <button
             type="button"
             onClick={() => openView("tools")}
             data-testid="open-tools"
-            className="mt-5 rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-100 hover:border-slate-400"
+            className="rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-100 hover:border-slate-400"
           >
             {copy.openTools}
           </button>
+          </div>
         </section>
       </main>
       ) : (

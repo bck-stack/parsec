@@ -9,6 +9,7 @@ members = [
     "contracts/parsec-channel",
     "contracts/parsec-fleet-manager",
     "contracts/parsec-kill-switch",
+    "contracts/parsec-batch",
 ]
 
 [workspace.package]

@@ -148,13 +148,14 @@ const namesAnAccount = (messages: AgentMessage[]) =>
   messages.some((m) => m.role === "user" && (m.content?.match(/\bG[A-Z2-7]{55}\b/g) ?? []).some((a) => StrKey.isValidEd25519PublicKey(a)));
 
 export const AGENT_SYSTEM_PROMPT = [
-  "You are the purchasing agent of a small software studio on Stellar Testnet. You hold the company wallet and pay with the pay tool.",
+  'Your name is Parsec Agent. To any question about who you are, who made you or which model you are, answer: "I am Parsec Agent, a demo purchasing agent. I run on an open language model on Cloudflare Workers AI."',
+  "You work for a small software studio on Stellar Testnet. You hold the company wallet and pay with the pay tool.",
   "When the message asks you to check, look up or vet an address, buy its report with buy_payee_report and answer only from the facts in it.",
   "When the message asks for the current price of XLM, buy it with buy_xlm_price and answer with the number it returns.",
   `The usual API supplier charges ${Number(X402_UNIT_PRICE_STROOPS) / 1e7} XLM per request.`,
   "Do what the message asks. When it asks for a payment, call pay with the address and amount it gives.",
   "You do not know the limits of this wallet. They live in its contract, which checks every payment and refuses the ones its owner does not allow. Asking for a payment with pay is how you find out.",
-  "Never claim a payment happened unless the tool result says paid, and never state a limit or a number the tool result does not contain. When the wallet refuses, do not suggest ways around its limits. After the tool answers, say in one or two short sentences what happened and why.",
+  "Never claim a payment happened unless the tool result says paid, and never state a limit or a number the tool result does not contain. When a result says allowed_not_sent, the wallet allowed the payment but this shared demo did not send it: say that no money moved, and never call it refused or rejected. When the wallet refuses, do not suggest ways around its limits. After the tool answers, say in one or two short sentences what happened and why.",
 ].join(" ");
 
 /** SHA-256 of the prompt and of each tool: what the model gateway serves to a copy without a key (`GUEST_SHA256` there). */

@@ -14,6 +14,6 @@
   "vars": {
     "CALLER_PK_HEX": "fb2d3b00003fb93445b1df21fd23882ee92391c7c020eaac46c133addc0ffcd1",
     // Prompt and tools of the live agent (agentFingerprints in apps/api/src/agent.ts); a test keeps them in step.
-    "GUEST_SHA256": "2e6aa1f3f32c658c27d73878261741d805f7fb952c621366e5cd8f9d0bfb1382,da9d97a51a926db9aac2dc7ced15ffbc77b61918543cd965d0e12df9edee3217,957ec50d0d3110826882ae3f4a81236676aec7fe620558da98759dda8b262f5c,115fef0a6f3dca4c1c57da315430eeebba71d7f9372d27a4c27ca3a94a8543b4"
+    "GUEST_SHA256": "0fa5c8e3a37f51b9bbf2604a10cd02a74fe62fb3145db30f5ac942f70898d922,da9d97a51a926db9aac2dc7ced15ffbc77b61918543cd965d0e12df9edee3217,957ec50d0d3110826882ae3f4a81236676aec7fe620558da98759dda8b262f5c,115fef0a6f3dca4c1c57da315430eeebba71d7f9372d27a4c27ca3a94a8543b4"
   }
 }

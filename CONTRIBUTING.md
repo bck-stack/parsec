@@ -3,7 +3,7 @@
 How to build, run and test Parsec, and where each part lives.
 
 ## Prerequisites
-- `rustc 1.100.1` with target `wasm32v1-none`
+- `rustc 1.100.1` with target `wasm32v1-none` (`rust-toolchain.toml` selects it)
 - `stellar 30.1.0`
 - `node v22.14.0` and `pnpm 10.28.0`
 

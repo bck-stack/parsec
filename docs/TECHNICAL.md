@@ -194,7 +194,7 @@ At 0.12 USD per XLM (the oracle price on 24 December 2026) a guarded agent payme
 ## How to Run
 
 ### Prerequisites
-- `rustc 1.100.1` (`wasm32v1-none` target)
+- `rustc 1.100.1` (`wasm32v1-none` target); `rust-toolchain.toml` selects it. The contracts on Testnet were built on Linux x86-64 and CI rebuilds them there on every push, byte for byte. The same compiler on Windows gives the same behaviour and other bytes for some of them, so compare hashes (`node scripts/verify-deployment.mjs`) on Linux.
 - `stellar 30.1.0`
 - `node v22.14.0` and `pnpm 10.28.0`
 
@@ -235,7 +235,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 196 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch); `pnpm test` 568 TypeScript tests (169 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 294 `@parsec/api`, 51 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 196 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch); `pnpm test` 570 TypeScript tests (171 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 294 `@parsec/api`, 51 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

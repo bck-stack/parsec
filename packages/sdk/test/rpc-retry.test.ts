@@ -2,7 +2,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { RPC_BUSY_CODE, sendSigned, withRpcRetry } from "../src/rpc-retry.js";
+import { RPC_BUSY_CODE, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
   .addOperation(Operation.bumpSequence({ bumpTo: "1" }))
@@ -127,5 +127,37 @@ describe("sendSigned", () => {
     const { url, calls } = await nodeAnswering({ result: { status: "ERROR", hash, latestLedger: 7 } });
     await expect(send(url)).rejects.toThrow("transaction rejected");
     expect(calls()).toBe(1);
+  });
+});
+
+describe("withFreshSequence", () => {
+  /** `TransactionResult` with fee 43348 and the given code, as a node sends it. */
+  const refusedWith = (code: number) => {
+    const b = Buffer.alloc(16);
+    b.writeBigInt64BE(43_348n, 0);
+    b.writeInt32BE(code, 8);
+    return { result: { status: "ERROR", hash: "ab".repeat(32), latestLedger: 7, errorResultXdr: b.toString("base64") } };
+  };
+  const accepted = { result: { status: "PENDING", hash: "ab".repeat(32), latestLedger: 7 } };
+
+  it("builds a new envelope when a node was a ledger behind", async () => {
+    const { url } = await nodeAnswering(refusedWith(-5), accepted);
+    let built = 0;
+    const sent = withFreshSequence(() => (built++, sendSigned(new rpc.Server(url, { allowHttp: true }), tx, [1])), [1, 1]);
+    await expect(sent).resolves.toHaveProperty("hash");
+    expect(built).toBe(2);
+  });
+
+  it("reports it when the number stays wrong, and repeats no other refusal", async () => {
+    let { url } = await nodeAnswering(refusedWith(-5));
+    let built = 0;
+    const job = () => (built++, sendSigned(new rpc.Server(url, { allowHttp: true }), tx, [1]));
+    await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -5, message: "transaction rejected: AAAAAAAAqVT////7AAAAAA==" });
+    expect(built).toBe(3);
+    await new Promise((r) => node.close(r));
+    ({ url } = await nodeAnswering(refusedWith(-9)));
+    built = 0;
+    await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -9 });
+    expect(built).toBe(1);
   });
 });

@@ -20,7 +20,14 @@ const relay = new LiveStellarRelay(config);
 // a demo re-lock waits PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS (default 30 s) after every restore.
 const app = createApp({ config, relay, warmStateCache: true, autoRestoreLockdownMs: DEMO_AUTO_RESTORE_MS, reporter, logRequests: true });
 
-app.listen(config.port, () => {
+app.listen(config.port, (error) => {
+  // Express 5 calls this function also when the port could not be opened.
+  if (error) {
+    const taken = (error as NodeJS.ErrnoException).code === "EADDRINUSE";
+    console.error(taken ? `Parsec API did not start: port ${config.port} is in use by another program. Set PORT to a free one.` : `Parsec API did not start: ${error.message}`);
+    void (reporter?.flush() ?? Promise.resolve()).finally(() => process.exit(1));
+    return;
+  }
   console.log(`Parsec API listening on port ${config.port}`);
   console.log(
     config.webDistDir

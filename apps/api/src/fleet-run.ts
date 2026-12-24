@@ -1,6 +1,6 @@
 import { type Express, type RequestHandler } from "express";
 import { Address, Contract, type Keypair, SorobanDataBuilder, TransactionBuilder, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
-import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, sendSigned, withRpcRetry } from "@parsec/sdk";
+import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, sendSigned, withFreshSequence, withRpcRetry } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
 import type { ParsecRelay } from "./relay.js";
@@ -145,7 +145,8 @@ export function createFleetPayer(opts: {
     const { name } = decodeContractError(code, "TreasuryError");
     return { status: "refused", code, name, ledger, ...(txHash ? { txHash } : {}) };
   };
-  return async (index) => {
+  /** Builds, simulates and sends one payment. Returns its hash, or the vault's answer when it refuses. */
+  const send = async (index: number): Promise<string | FleetPayment> => {
     const { vaultId, key } = opts.agents[index]!;
     const tx = new TransactionBuilder(await server.getAccount(key.publicKey()), { fee: "100000", networkPassphrase: opts.networkPassphrase })
       .addOperation(
@@ -167,7 +168,11 @@ export function createFleetPayer(opts: {
     if (opts.lockdownWasmHash) sim.transactionData = alsoReadCode(sim.transactionData, opts.lockdownWasmHash);
     const assembled = rpc.assembleTransaction(tx, sim).build();
     assembled.sign(key);
-    const { hash } = await sendSigned(server, assembled);
+    return (await sendSigned(server, assembled)).hash;
+  };
+  return async (index) => {
+    const hash = await withFreshSequence(() => send(index));
+    if (typeof hash !== "string") return hash;
     await sleep(3_000);
     let final = await server.getTransaction(hash);
     for (let i = 0; i < 25 && final.status === "NOT_FOUND"; i++) {

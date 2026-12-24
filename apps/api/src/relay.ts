@@ -29,6 +29,7 @@ import {
   hexToBytes,
   parseContractErrorCode,
   sendSigned,
+  withFreshSequence,
   signPqAction,
   type GuardPolicySnapshot,
   type GuardQuote,
@@ -697,24 +698,26 @@ export class LiveStellarRelay implements ParsecRelay {
     label: string
   ): Promise<SubmittedTx> {
     const sponsor = await this.getSponsorKeypair();
-    const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
-    const tx = new TransactionBuilder(account, {
-      fee: "100000",
-      networkPassphrase: this.cfg.networkPassphrase,
-    })
-      .addOperation(op)
-      .setTimeout(60)
-      .build();
+    const { cpuInstructions, ...sent } = await withFreshSequence(async () => {
+      const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
+      const tx = new TransactionBuilder(account, {
+        fee: "100000",
+        networkPassphrase: this.cfg.networkPassphrase,
+      })
+        .addOperation(op)
+        .setTimeout(60)
+        .build();
 
-    const sim = await this.rpcClient.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) {
-      throw new Error(`Simulation failed for ${method}: ${this.describeSimError(String(sim.error))}`);
-    }
-    const cpuInstructions = extractCpuInstructions(sim);
-    const assembled = rpc.assembleTransaction(tx, sim).build();
-    assembled.sign(sponsor);
+      const sim = await this.rpcClient.server.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim)) {
+        throw new Error(`Simulation failed for ${method}: ${this.describeSimError(String(sim.error))}`);
+      }
+      const cpuInstructions = extractCpuInstructions(sim);
+      const assembled = rpc.assembleTransaction(tx, sim).build();
+      assembled.sign(sponsor);
 
-    const sent = await sendSigned(this.rpcClient.server, assembled);
+      return { ...(await sendSigned(this.rpcClient.server, assembled)), cpuInstructions };
+    });
     const final = await this.confirm(sent.hash);
 
     this.recentTxs.unshift({
@@ -1870,20 +1873,23 @@ export class LiveStellarRelay implements ParsecRelay {
           .readContractView<bigint>(this.cfg.deployment.contracts.usdcSacId, "balance", [Address.fromString(sponsor.publicKey()).toScVal()])
           .catch(() => null);
         if (held !== null && held >= CUSTOM_VAULT_USDC_STROOPS) return true;
-        const tx = new TransactionBuilder(await server.getAccount(sponsor.publicKey()), { fee: "100000", networkPassphrase: this.cfg.networkPassphrase });
-        if (held === null) tx.addOperation(Operation.changeTrust({ asset: TESTNET_USDC }));
-        tx.addOperation(
-          Operation.pathPaymentStrictReceive({
-            sendAsset: Asset.native(),
-            sendMax: USDC_PURCHASE_MAX_XLM,
-            destination: sponsor.publicKey(),
-            destAsset: TESTNET_USDC,
-            destAmount: USDC_PURCHASE,
-          })
-        );
-        const built = tx.setTimeout(60).build();
-        built.sign(sponsor);
-        await this.confirm((await sendSigned(server, built)).hash);
+        const { hash } = await withFreshSequence(async () => {
+          const tx = new TransactionBuilder(await server.getAccount(sponsor.publicKey()), { fee: "100000", networkPassphrase: this.cfg.networkPassphrase });
+          if (held === null) tx.addOperation(Operation.changeTrust({ asset: TESTNET_USDC }));
+          tx.addOperation(
+            Operation.pathPaymentStrictReceive({
+              sendAsset: Asset.native(),
+              sendMax: USDC_PURCHASE_MAX_XLM,
+              destination: sponsor.publicKey(),
+              destAsset: TESTNET_USDC,
+              destAmount: USDC_PURCHASE,
+            })
+          );
+          const built = tx.setTimeout(60).build();
+          built.sign(sponsor);
+          return sendSigned(server, built);
+        });
+        await this.confirm(hash);
         return true;
       });
     } catch (e) {

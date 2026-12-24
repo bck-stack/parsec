@@ -1,0 +1,5 @@
+# The compiler that built the contracts on Testnet. Another version gives other bytes.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32v1-none"]

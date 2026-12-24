@@ -1,5 +1,5 @@
 import { type Keypair, type Transaction, TransactionBuilder, type rpc, type xdr } from "@stellar/stellar-sdk";
-import { sendSigned } from "@parsec/sdk";
+import { sendSigned, withFreshSequence } from "@parsec/sdk";
 
 const INCLUSION_FEE_STROOPS = 100_000n;
 const POLL_ATTEMPTS = 30;
@@ -24,13 +24,15 @@ export async function submitOperation(params: {
   data: xdr.SorobanTransactionData;
 }): Promise<{ hash: string; final: rpc.Api.GetTransactionResponse }> {
   const { server, payer, networkPassphrase, operation, data } = params;
-  const tx = new TransactionBuilder(await server.getAccount(payer.publicKey()), { fee: INCLUSION_FEE_STROOPS.toString(), networkPassphrase })
-    .addOperation(operation)
-    .setSorobanData(data)
-    .setTimeout(60)
-    .build();
-  tx.sign(payer);
-  const { hash } = await sendSigned(server, tx);
+  const { hash } = await withFreshSequence(async () => {
+    const tx = new TransactionBuilder(await server.getAccount(payer.publicKey()), { fee: INCLUSION_FEE_STROOPS.toString(), networkPassphrase })
+      .addOperation(operation)
+      .setSorobanData(data)
+      .setTimeout(60)
+      .build();
+    tx.sign(payer);
+    return sendSigned(server, tx);
+  });
   let final = await server.getTransaction(hash);
   for (let i = 0; i < POLL_ATTEMPTS && final.status === "NOT_FOUND"; i++) {
     await new Promise((r) => setTimeout(r, 1000));

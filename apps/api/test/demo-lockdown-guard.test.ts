@@ -72,6 +72,7 @@ const callerBody = (nonce: string) => ({
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 afterEach(() => {
+  vi.useRealTimers();
   delete process.env.PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS;
 });
 
@@ -173,11 +174,15 @@ describe("shared demo lockdown anti-griefing", () => {
 
   it("allows the next demo lockdown once the cooldown has elapsed, and right away when it is 0", async () => {
     const { relay } = fleetRelay();
-    const app = createApp({ config: CONFIG, relay, demoLockdownCooldownMs: 60 });
+    // Only the clock is simulated, so the result does not depend on how busy the machine is.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = createApp({ config: CONFIG, relay, demoLockdownCooldownMs: 60_000 });
     await request(app).post("/api/qday/lockdown").send(DEMO).expect(200);
     await request(app).post("/api/qday/restore").send(DEMO).expect(200);
     expect((await request(app).post("/api/qday/lockdown").send(DEMO)).status).toBe(429);
-    await sleep(120);
+    vi.setSystemTime(Date.now() + 59_000);
+    expect((await request(app).post("/api/qday/lockdown").send(DEMO)).status).toBe(429);
+    vi.setSystemTime(Date.now() + 1_000);
     expect((await request(app).post("/api/qday/lockdown").send(DEMO)).status).toBe(200);
 
     const zero = fleetRelay();

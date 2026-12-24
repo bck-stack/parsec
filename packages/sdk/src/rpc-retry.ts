@@ -22,6 +22,40 @@ export function isTransientRpcError(e: unknown): boolean {
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms * (0.75 + Math.random() / 2)));
 
+/** `txBAD_SEQ`: the sequence number of the envelope is not the next one of its source account. */
+const TX_BAD_SEQ = -5;
+
+/** The network refused the envelope before it reached a ledger: nothing was paid and no sequence number was used. */
+export class TransactionRejectedError extends Error {
+  /** `TransactionResultCode`, such as -5 for `txBAD_SEQ`. */
+  readonly code: number | null;
+  constructor(sent: { errorResult?: { toXDR(format: "base64"): string } }) {
+    const result = sent.errorResult?.toXDR("base64");
+    super(`transaction rejected: ${result ?? JSON.stringify(sent)}`);
+    this.name = "TransactionRejectedError";
+    // `TransactionResult`: an int64 fee, then the int32 code.
+    const bytes = result ? Uint8Array.from(atob(result), (c) => c.charCodeAt(0)) : null;
+    this.code = bytes && bytes.length >= 12 ? new DataView(bytes.buffer).getInt32(8) : null;
+  }
+}
+
+/**
+ * Runs `job`, which reads the sequence number, builds one transaction and sends it, and runs it again
+ * after `txBAD_SEQ`. The nodes behind one RPC address close a ledger at slightly different moments, so
+ * right after a transaction one of them can still be a ledger behind. The refused envelope can never be
+ * applied, so a new one with the current number cannot pay twice.
+ */
+export async function withFreshSequence<T>(job: () => Promise<T>, delaysMs: readonly number[] = [1_500, 3_000]): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await job();
+    } catch (e) {
+      if (!(e instanceof TransactionRejectedError) || e.code !== TX_BAD_SEQ || attempt >= delaysMs.length) throw e;
+      await pause(delaysMs[attempt]!);
+    }
+  }
+}
+
 /**
  * Submits a signed envelope. When no answer comes back, the node may still have it, so the ledger is
  * asked first and the same envelope is sent again only while it is not there. One envelope has one
@@ -44,7 +78,7 @@ export async function sendSigned(
         continue;
       }
       if (sent.status !== "ERROR" || (attempt > 0 && (await onLedger()))) return { hash };
-      throw new Error(`transaction rejected: ${sent.errorResult ? sent.errorResult.toXDR("base64") : JSON.stringify(sent)}`);
+      throw new TransactionRejectedError(sent);
     } catch (e) {
       if (!isTransientRpcError(e) || attempt >= delaysMs.length) throw e;
       await pause(delaysMs[attempt]!);

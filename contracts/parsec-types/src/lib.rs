@@ -129,6 +129,18 @@ pub struct AgentPolicy {
     pub allowlist: Vec<Address>,
     pub expires_at: u64,
     pub revoked: bool,
+    /// The agent's own Ed25519 key may sign for the vault directly, in the signature format of
+    /// every Stellar account. The guardian opts in per agent: the key keeps this right until the
+    /// policy changes, also when the `G...` account behind it drops its master key.
+    pub key_signs: bool,
+}
+
+/// One signature in the format Stellar accounts use, so any Stellar signer can produce it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeySignature {
+    pub public_key: BytesN<32>,
+    pub signature: BytesN<64>,
 }
 
 #[contracterror]

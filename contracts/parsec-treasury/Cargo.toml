@@ -8,10 +8,11 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-soroban-sdk = { workspace = true }
+soroban-sdk = { workspace = true, features = ["hazmat-address"] }
 parsec-types = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 ml-dsa = { workspace = true }
 parsec-price-guard = { path = "../parsec-price-guard" }
+ed25519-dalek = "2.1.1"

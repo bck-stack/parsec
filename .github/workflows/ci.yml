@@ -2,7 +2,7 @@ name: Parsec CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, wasm-build]
   pull_request:
     branches: [main]
 
@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32v1-none
           components: rustfmt, clippy
@@ -30,9 +30,27 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Rust Tests
         run: cargo test --workspace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: target/wasm32v1-none/release/*.wasm
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+      - name: The code on the ledger is the code in this repository
+        if: github.ref_name != 'wasm-build'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @parsec/sdk build
+          node scripts/verify-deployment.mjs
 
   typescript:
     name: TypeScript SDK, CLI, MCP, API & Web
+    if: github.ref_name != 'wasm-build'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

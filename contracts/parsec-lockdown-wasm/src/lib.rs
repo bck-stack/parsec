@@ -523,16 +523,21 @@ impl ParsecLockdownVault {
 
 #[contractimpl]
 impl CustomAccountInterface for ParsecLockdownVault {
-    type Signature = Option<PqSignaturePayload>;
+    /// Same shapes as in the vault; while the fleet is frozen only the ML-DSA guardian map counts.
+    type Signature = Val;
     type Error = LockdownError;
 
     fn __check_auth(
         env: Env,
         signature_payload: Hash<32>,
-        signatures: Option<PqSignaturePayload>,
+        signatures: Val,
         auth_contexts: Vec<Context>,
     ) -> Result<(), LockdownError> {
-        let pq_sig = signatures.ok_or(LockdownError::FleetEmergencyLockdown)?;
+        if Map::<Val, Val>::try_from_val(&env, &signatures).is_err() {
+            return Err(LockdownError::FleetEmergencyLockdown);
+        }
+        let pq_sig = PqSignaturePayload::try_from_val(&env, &signatures)
+            .map_err(|_| LockdownError::PqAuthFailed)?;
         let guardian: PqKeyCommitment = env.storage().instance().get(&DataKey::Guardian).unwrap();
         let msg = Bytes::from_array(&env, &signature_payload.to_array());
         verify_pq_commitment_and_sig(&env, &guardian, &msg, &pq_sig)
@@ -654,6 +659,19 @@ mod tests {
         );
         assert_eq!(auth_res, Err(Ok(LockdownError::FleetEmergencyLockdown)));
 
+        // An agent's own key signature (a list) meets the same answer.
+        let key_sig = parsec_types::KeySignature {
+            public_key: BytesN::from_array(&env, &[0x22; 32]),
+            signature: BytesN::from_array(&env, &[0x33; 64]),
+        };
+        let auth_res = env.try_invoke_contract_check_auth::<LockdownError>(
+            &id,
+            &BytesN::from_array(&env, &[0x11; 32]),
+            Vec::from_array(&env, [key_sig]).into_val(&env),
+            &Vec::new(&env),
+        );
+        assert_eq!(auth_res, Err(Ok(LockdownError::FleetEmergencyLockdown)));
+
         // __check_auth accepts ML-DSA-65
         let (_, pq_sig_auth) = sign_65(&env, seed, &Bytes::from_array(&env, &[0x11; 32]));
         let some_sig: Option<PqSignaturePayload> = Some(pq_sig_auth);
@@ -700,6 +718,7 @@ mod tests {
             allowlist: Vec::new(&env),
             expires_at: 9_999_999,
             revoked: false,
+            key_signs: false,
         };
         env.as_contract(&id, || {
             env.storage()
@@ -739,6 +758,7 @@ mod tests {
             allowlist: Vec::new(&env),
             expires_at: 100,
             revoked: false,
+            key_signs: false,
         };
         assert_eq!(
             client.try_pq_set_agent_policy(&policy, &0, &sig),
@@ -922,6 +942,7 @@ mod tests {
             allowlist: Vec::new(&env),
             expires_at: 9_999_999,
             revoked: false,
+            key_signs: false,
         };
         env.as_contract(&id, || {
             env.storage().instance().set(&DataKey::Guardian, &guardian);

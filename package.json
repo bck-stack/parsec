@@ -17,7 +17,8 @@
     "demo:mcp": "node scripts/mcp-agent-demo.mjs",
     "extend:ttl": "node scripts/extend-ttl.mjs",
     "heartbeat": "node scripts/run-live-heartbeat.mjs --runs 15",
-    "verify:live": "node scripts/verify-all.mjs"
+    "verify:live": "node scripts/verify-all.mjs",
+    "verify:deployment": "node scripts/verify-deployment.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

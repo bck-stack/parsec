@@ -390,6 +390,7 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             allowlist: vec![&env, rcpt.clone()],
             expires_at: 2_000_000,
             revoked: false,
+            key_signs: false,
         };
         tc.pq_set_agent_policy(
             &policy,
@@ -629,6 +630,7 @@ fn test_revoke_compromised_agent_and_rotate_guardian_during_lockdown_then_restor
         allowlist: vec![&env, rcpt.clone()],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     tc.pq_set_agent_policy(
         &policy,
@@ -1591,6 +1593,7 @@ fn test_vault_with_its_own_code_follows_the_fleet_freeze() {
             allowlist: vec![&env, rcpt.clone()],
             expires_at: 2_000_000,
             revoked: false,
+            key_signs: false,
         };
         let policy_raw = policy.clone().to_xdr(&env);
         tc.pq_set_agent_policy(

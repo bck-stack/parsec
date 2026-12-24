@@ -3,9 +3,10 @@
 use parsec_types::{
     add_to_window, build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
     spent_in_window, verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket, FleetFreezeClient,
-    PqKeyCommitment, PqSignaturePayload, PriceGuardClient, SpendWindow, SplitRule,
+    KeySignature, PqKeyCommitment, PqSignaturePayload, PriceGuardClient, SpendWindow, SplitRule,
 };
 use soroban_sdk::{
+    address_payload::AddressPayload,
     auth::{Context, CustomAccountInterface},
     contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
@@ -542,6 +543,26 @@ pub fn authorize_delegated_contexts(
     enforce_delegate_limits(env, &spends, delegates)
 }
 
+/// Policy of `__check_auth` for an agent that signed with its own Ed25519 key. The signature itself
+/// is already verified. Public for the same reason as [`authorize_delegated_contexts`].
+pub fn authorize_agent_key(
+    env: &Env,
+    auth_contexts: &Vec<Context>,
+    public_key: BytesN<32>,
+) -> Result<(), TreasuryError> {
+    let agent = Address::from_payload(env, AddressPayload::AccountIdPublicKeyEd25519(public_key));
+    let spends = check_delegated_scope(env, auth_contexts)?;
+    let policy: AgentPolicy = env
+        .storage()
+        .persistent()
+        .get(&DataKey::AgentPolicyKey(agent.clone()))
+        .ok_or(TreasuryError::DelegateNotAuthorized)?;
+    if !policy.key_signs {
+        return Err(TreasuryError::DelegateNotAuthorized);
+    }
+    enforce_delegate_limits(env, &spends, &Vec::from_array(env, [agent]))
+}
+
 /// Phase 1 of the delegated path: scope rules and the lockdown flag. Runs before the delegated
 /// signers are read, so an out-of-scope request fails without touching any delegate state.
 fn check_delegated_scope(
@@ -1054,7 +1075,17 @@ impl ParsecTreasury {
         let agent = policy.agent.clone();
         let delegate_active = !policy.revoked;
         put_persistent(&env, &DataKey::AgentPolicyKey(agent.clone()), &policy);
-        put_persistent(&env, &DataKey::DelegateSigner(agent), &delegate_active);
+        put_persistent(
+            &env,
+            &DataKey::DelegateSigner(agent.clone()),
+            &delegate_active,
+        );
+        // Open the spend records here, so the first payment does not carry the rent of new entries.
+        let window_key = DataKey::AgentSpendWindow(agent.clone());
+        if !env.storage().persistent().has(&window_key) {
+            put_persistent(&env, &window_key, &SpendWindow::new(&env));
+            put_persistent(&env, &DataKey::AgentLastTx(agent), &0u64);
+        }
         Ok(())
     }
 
@@ -1390,26 +1421,46 @@ impl ParsecTreasury {
 
 #[contractimpl]
 impl CustomAccountInterface for ParsecTreasury {
-    type Signature = Option<PqSignaturePayload>;
+    /// Three kinds of signature reach this vault:
+    /// - a map (`PqSignaturePayload`): the ML-DSA guardian;
+    /// - a list with one `KeySignature`: an agent's own Ed25519 key, in the format of an ordinary
+    ///   Stellar account, so any Stellar client can pay from the vault;
+    /// - void: CAP-71 delegates.
+    type Signature = Val;
     type Error = TreasuryError;
 
     fn __check_auth(
         env: Env,
         signature_payload: Hash<32>,
-        signatures: Option<PqSignaturePayload>,
+        signatures: Val,
         auth_contexts: Vec<Context>,
     ) -> Result<(), TreasuryError> {
         // PQ guardian path: an ML-DSA signature over the auth payload is the vault's sovereign
         // key and keeps working while the vault is locked down. It is still bound by the bucket
         // firewall (`enforce_pq_bucket_firewall`): before `tax_unlock_timestamp` it cannot
         // transfer or approve more than the unlocked buckets, and direct transfers are debited.
-        if let Some(pq_sig) = signatures {
+        if Map::<Val, Val>::try_from_val(&env, &signatures).is_ok() {
+            let pq_sig = PqSignaturePayload::try_from_val(&env, &signatures)
+                .map_err(|_| TreasuryError::PqAuthFailed)?;
             let guardian: PqKeyCommitment =
                 env.storage().instance().get(&DataKey::Guardian).unwrap();
             let msg = Bytes::from_array(&env, &signature_payload.to_array());
             verify_pq_commitment_and_sig(&env, &guardian, &msg, &pq_sig)
                 .map_err(|_| TreasuryError::PqAuthFailed)?;
             return enforce_pq_bucket_firewall(&env, &auth_contexts);
+        }
+
+        // Agent key path: the same scope, freeze, allowlist and USD limits as a CAP-71 delegate,
+        // for an agent whose guardian-signed policy allows its key to sign directly.
+        if let Ok(keys) = Vec::<KeySignature>::try_from_val(&env, &signatures) {
+            if keys.len() != 1 {
+                return Err(TreasuryError::DelegateNotAuthorized);
+            }
+            let key = keys.get_unchecked(0);
+            let payload = Bytes::from_array(&env, &signature_payload.to_array());
+            env.crypto()
+                .ed25519_verify(&key.public_key, &payload, &key.signature);
+            return authorize_agent_key(&env, &auth_contexts, key.public_key);
         }
 
         // Delegated CAP-71 path (see `authorize_delegated_contexts`). The delegated signers are

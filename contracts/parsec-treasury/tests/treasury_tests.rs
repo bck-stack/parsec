@@ -4,10 +4,11 @@ use parsec_treasury::{
     authorize_delegated_contexts, DataKey, ParsecTreasury, ParsecTreasuryClient, TreasuryError,
 };
 use parsec_types::{
-    build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket,
+    build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket, KeySignature,
     PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
 };
 use soroban_sdk::{
+    address_payload::AddressPayload,
     auth::{
         Context, ContractContext, ContractExecutable, CreateContractHostFnContext,
         CustomAccountInterface,
@@ -492,6 +493,7 @@ fn test_agent_spend_happy_path_and_rolling_24_hour_cap() {
         allowlist: vec![&f.env, recipient.clone()],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -568,6 +570,7 @@ fn test_agent_adversarial_blocks() {
         allowlist: vec![&f.env, good_rcpt.clone()],
         expires_at: 1_001_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -658,6 +661,7 @@ fn test_agent_cannot_drain_cold_or_tax_reserve() {
         allowlist: vec![&f.env, rcpt.clone()],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -689,6 +693,7 @@ fn test_revoke_agent_and_lockdown_blocks_agent() {
         allowlist: vec![&f.env, rcpt.clone()],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig0);
@@ -993,6 +998,7 @@ fn agent_policy(env: &Env, agent: &Address, rcpt: &Address, expires_at: u64) -> 
         allowlist: vec![env, rcpt.clone()],
         expires_at,
         revoked: false,
+        key_signs: false,
     }
 }
 
@@ -2176,6 +2182,7 @@ fn test_agent_spend_unknown_agent_zero_amount_and_empty_allowlist() {
         allowlist: Vec::new(&f.env),
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -2342,6 +2349,7 @@ fn test_pq_set_agent_policy_negative_caps_rejected() {
         allowlist: Vec::new(&f.env),
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let s0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     assert_eq!(
@@ -2361,6 +2369,7 @@ fn test_pq_set_agent_policy_negative_per_tx_cap_rejected() {
         allowlist: Vec::new(&f.env),
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let s0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     assert_eq!(
@@ -2507,6 +2516,7 @@ fn test_agent_policy_view_returns_stored_policy() {
         allowlist: vec![&f.env, rcpt],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -2527,6 +2537,7 @@ fn test_agent_daily_spend_view_tracks_spending() {
         allowlist: vec![&f.env, rcpt.clone()],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -2872,6 +2883,7 @@ fn test_compromised_agent_cannot_swap_price_guard_oracle_to_bypass_usd_cap() {
         allowlist: vec![&f.env, rcpt.clone()],
         expires_at: 2_000_000,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -3076,6 +3088,7 @@ fn test_no_24_hours_ever_exceed_the_cap_whatever_the_agent_tries() {
         allowlist: vec![&f.env, recipient.clone()],
         expires_at: 9_999_999,
         revoked: false,
+        key_signs: false,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -3129,4 +3142,179 @@ fn test_no_24_hours_ever_exceed_the_cap_whatever_the_agent_tries() {
             .unwrap();
         assert!(window.len() <= 25);
     });
+}
+
+// ---------------------------------------------------------------------------
+// An agent's own Ed25519 key, in the signature format of an ordinary Stellar account
+// ---------------------------------------------------------------------------
+
+struct AgentKey {
+    key: ed25519_dalek::SigningKey,
+    address: Address,
+}
+
+fn agent_key(env: &Env, seed: u8) -> AgentKey {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let public = BytesN::from_array(env, &key.verifying_key().to_bytes());
+    AgentKey {
+        address: Address::from_payload(env, AddressPayload::AccountIdPublicKeyEd25519(public)),
+        key,
+    }
+}
+
+const KEY_PAYLOAD: [u8; 32] = [0x77; 32];
+
+fn key_signature(env: &Env, k: &AgentKey, payload: &[u8; 32]) -> KeySignature {
+    use ed25519_dalek::Signer as _;
+    KeySignature {
+        public_key: BytesN::from_array(env, &k.key.verifying_key().to_bytes()),
+        signature: BytesN::from_array(env, &k.key.sign(payload).to_bytes()),
+    }
+}
+
+/// Runs the deployed `__check_auth` for `KEY_PAYLOAD` with a list of key signatures.
+fn check_keys(
+    f: &Fixture,
+    signatures: &[KeySignature],
+    contexts: Vec<Context>,
+) -> Result<(), Result<TreasuryError, soroban_sdk::InvokeError>> {
+    let mut list: Vec<KeySignature> = Vec::new(&f.env);
+    for s in signatures {
+        list.push_back(s.clone());
+    }
+    f.env.try_invoke_contract_check_auth::<TreasuryError>(
+        &f.treasury_id,
+        &BytesN::from_array(&f.env, &KEY_PAYLOAD),
+        list.into_val(&f.env),
+        &contexts,
+    )
+}
+
+/// 10 XLM in AgentHot and one agent whose policy (nonce 0) lets its key sign or not.
+fn setup_agent_key(f: &Fixture, key_signs: bool) -> (AgentKey, MuxedAddress) {
+    deposit_for_agent(f, 1_000_000_000, 4021);
+    let k = agent_key(&f.env, 9);
+    let rcpt = Address::generate(&f.env);
+    let mut p = agent_policy(&f.env, &k.address, &rcpt, 2_000_000);
+    p.key_signs = key_signs;
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, 0);
+    f.treasury.pq_set_agent_policy(&p, &0, &sig);
+    (k, MuxedAddress::from(rcpt))
+}
+
+#[test]
+fn test_agent_key_signature_pays_within_the_same_limits() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, true);
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    let pay = |to: &MuxedAddress, amount: i128| {
+        check_keys(
+            &f,
+            std::slice::from_ref(&sig),
+            vec![&f.env, transfer_ctx(&f, &f.token_id, to, amount)],
+        )
+    };
+
+    // 0.5 XLM at $0.25 = $0.125: debited from AgentHot only and charged to this agent.
+    assert_eq!(pay(&to, 5_000_000), Ok(()));
+    assert_tracked(&f, 700_000_000, 200_000_000, 95_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&k.address), 1_250_000);
+
+    // $10 per payment, one approved payee, and never more than AgentHot holds.
+    assert_eq!(
+        pay(&to, 400_000_100),
+        Err(Ok(TreasuryError::PerTxCapExceeded))
+    );
+    let stranger = MuxedAddress::from(Address::generate(&f.env));
+    assert_eq!(
+        pay(&stranger, 5_000_000),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+    assert_eq!(
+        pay(&to, 95_000_001),
+        Err(Ok(TreasuryError::InsufficientBucketBalance))
+    );
+    assert_tracked(&f, 700_000_000, 200_000_000, 95_000_000);
+}
+
+#[test]
+fn test_agent_key_signature_cannot_leave_the_delegated_scope() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, true);
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    let approve = vec![&f.env, approve_ctx(&f, &to.address(), 1)];
+    assert_eq!(
+        check_keys(&f, std::slice::from_ref(&sig), approve),
+        Err(Ok(TreasuryError::DelegateNotAuthorized))
+    );
+    assert!(check_keys(&f, &[sig], Vec::new(&f.env)).is_err());
+}
+
+#[test]
+fn test_agent_key_signature_needs_the_guardians_opt_in() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, false);
+    let ctx = vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 5_000_000)];
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    assert_eq!(
+        check_keys(&f, &[sig], ctx.clone()),
+        Err(Ok(TreasuryError::DelegateNotAuthorized))
+    );
+    // A key no policy names gets nothing either.
+    let unknown = key_signature(&f.env, &agent_key(&f.env, 10), &KEY_PAYLOAD);
+    assert_eq!(
+        check_keys(&f, &[unknown], ctx),
+        Err(Ok(TreasuryError::DelegateNotAuthorized))
+    );
+    assert_tracked(&f, 700_000_000, 200_000_000, 100_000_000);
+}
+
+#[test]
+fn test_agent_key_signature_must_match_payload_and_stand_alone() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, true);
+    let ctx = vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 5_000_000)];
+    let good = key_signature(&f.env, &k, &KEY_PAYLOAD);
+
+    // Signed over another payload, or another key's signature under this agent's name.
+    let other_payload = key_signature(&f.env, &k, &[0x78; 32]);
+    assert!(check_keys(&f, &[other_payload], ctx.clone()).is_err());
+    let mut forged = key_signature(&f.env, &agent_key(&f.env, 10), &KEY_PAYLOAD);
+    forged.public_key = good.public_key.clone();
+    assert!(check_keys(&f, &[forged], ctx.clone()).is_err());
+
+    for bad in [&[][..], &[good.clone(), good.clone()][..]] {
+        assert_eq!(
+            check_keys(&f, bad, ctx.clone()),
+            Err(Ok(TreasuryError::DelegateNotAuthorized))
+        );
+    }
+    assert_tracked(&f, 700_000_000, 200_000_000, 100_000_000);
+}
+
+#[test]
+fn test_agent_key_signature_stops_with_revocation_and_expiry() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, true);
+    let ctx = vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 5_000_000)];
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    assert_eq!(
+        check_keys(&f, std::slice::from_ref(&sig), ctx.clone()),
+        Ok(())
+    );
+
+    f.env.ledger().with_mut(|l| l.timestamp = 2_000_001);
+    assert_eq!(
+        check_keys(&f, std::slice::from_ref(&sig), ctx.clone()),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
+    let mut p = f.treasury.get_agent_policy(&k.address).unwrap();
+    p.revoked = true;
+    p.expires_at = 9_000_000;
+    let s = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, 1);
+    f.treasury.pq_set_agent_policy(&p, &1, &s);
+    assert_eq!(
+        check_keys(&f, &[sig], ctx),
+        Err(Ok(TreasuryError::DelegateNotAuthorized))
+    );
 }

@@ -22,7 +22,7 @@ describe("fleet run", () => {
     let n = 0;
     const pay = async (i: number): Promise<FleetPayment> => {
       await tick(2);
-      return frozen ? { status: "refused", code: 100, name: "FleetEmergencyLockdown", ...(n++ === 0 ? { txHash: "failed" } : {}) } : paid(i, n);
+      return frozen ? { status: "refused", code: 100, name: "FleetEmergencyLockdown", ledger: 200, ...(n++ === 0 ? { txHash: "failed" } : {}) } : paid(i, n);
     };
     const runner = new FleetRunner(AGENTS, pay, { runMs: 160, retryMs: 5 });
     const run = runner.start();
@@ -38,6 +38,12 @@ describe("fleet run", () => {
     expect(run.agents.map((a) => a.refusal?.code)).toEqual([100, 100, 100]);
     // The one payment that was already on its way keeps its transaction.
     expect(run.agents.filter((a) => a.refusal?.txHash === "failed")).toHaveLength(1);
+
+    // The web app draws the run from these: payments first, then refusals.
+    const marks = run.agents[0]!.marks;
+    expect(marks.filter((m) => m.paid)).toHaveLength(run.agents[0]!.paid);
+    expect(marks.at(-1)).toMatchObject({ ledger: 200, paid: false });
+    expect(run.agents.flatMap((a) => a.marks).filter((m) => !m.paid && m.txHash)).toHaveLength(1);
 
     frozen = false;
     await tick(30);

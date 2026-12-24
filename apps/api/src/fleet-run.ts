@@ -16,8 +16,15 @@ import { deriveServerKeypair } from "./server-keys.js";
 export type FleetPayment =
   | { status: "paid"; txHash: string; ledger: number }
   /** `txHash` is set when the payment was already on its way and failed on the ledger. */
-  | { status: "refused"; code: number; name: string; txHash?: string }
+  | { status: "refused"; code: number; name: string; txHash?: string; ledger?: number }
   | { status: "failed"; reason: string };
+
+/** One answer of a vault: a payment, or a refusal. A refusal has a transaction only when it reached the ledger. */
+export interface FleetMark {
+  ledger: number;
+  paid: boolean;
+  txHash: string | null;
+}
 
 export interface FleetAgentState {
   vaultId: string;
@@ -26,6 +33,8 @@ export interface FleetAgentState {
   lastTxHash: string | null;
   lastLedger: number | null;
   refusal: { code: number; name: string; txHash: string | null } | null;
+  /** Every answer of this run, oldest first. */
+  marks: FleetMark[];
 }
 
 export interface FleetRunState {
@@ -69,7 +78,7 @@ export class FleetRunner {
       startedAt: new Date().toISOString(),
       lastPaidAt: null,
       payments: 0,
-      agents: this.agents.map((a) => ({ ...a, paid: 0, lastTxHash: null, lastLedger: null, refusal: null })),
+      agents: this.agents.map((a) => ({ ...a, paid: 0, lastTxHash: null, lastLedger: null, refusal: null, marks: [] })),
     };
     this.state = state;
     const until = Date.now() + (this.opts.runMs ?? RUN_MS);
@@ -87,6 +96,7 @@ export class FleetRunner {
         agent.paid += 1;
         agent.lastTxHash = result.txHash;
         agent.lastLedger = result.ledger;
+        agent.marks.push({ ledger: result.ledger, paid: true, txHash: result.txHash });
         agent.refusal = null;
         state.payments += 1;
         state.lastPaidAt = new Date().toISOString();
@@ -96,6 +106,7 @@ export class FleetRunner {
         // Keep the transaction that failed on the ledger; later refusals stop in the simulation.
         const txHash = result.txHash ?? (agent.refusal?.code === result.code ? agent.refusal.txHash : null);
         agent.refusal = { code: result.code, name: result.name, txHash };
+        if (result.ledger !== undefined) agent.marks.push({ ledger: result.ledger, paid: false, txHash: result.txHash ?? null });
       } else {
         console.warn(`[parsec-api] fleet agent ${index + 1} could not pay: ${result.reason}`);
       }
@@ -129,10 +140,10 @@ export function createFleetPayer(opts: {
   lockdownWasmHash?: string;
 }): (index: number) => Promise<FleetPayment> {
   const server = withRpcRetry(new rpc.Server(opts.rpcUrl));
-  const refusal = (code: number | undefined, txHash?: string): FleetPayment | null => {
+  const refusal = (code: number | undefined, ledger: number, txHash?: string): FleetPayment | null => {
     if (code === undefined) return null;
     const { name } = decodeContractError(code, "TreasuryError");
-    return { status: "refused", code, name, ...(txHash ? { txHash } : {}) };
+    return { status: "refused", code, name, ledger, ...(txHash ? { txHash } : {}) };
   };
   return async (index) => {
     const { vaultId, key } = opts.agents[index]!;
@@ -151,7 +162,7 @@ export function createFleetPayer(opts: {
       .build();
     const sim = await server.simulateTransaction(tx);
     if (rpc.Api.isSimulationError(sim)) {
-      return refusal(parseContractErrorCode(String(sim.error))) ?? { status: "failed", reason: String(sim.error).split("\n")[0] ?? "simulation failed" };
+      return refusal(parseContractErrorCode(String(sim.error)), sim.latestLedger) ?? { status: "failed", reason: String(sim.error).split("\n")[0] ?? "simulation failed" };
     }
     if (opts.lockdownWasmHash) sim.transactionData = alsoReadCode(sim.transactionData, opts.lockdownWasmHash);
     const assembled = rpc.assembleTransaction(tx, sim).build();
@@ -166,7 +177,7 @@ export function createFleetPayer(opts: {
     if (final.status === "SUCCESS") return { status: "paid", txHash: hash, ledger: final.ledger };
     if (final.status === "NOT_FOUND") return { status: "failed", reason: `${hash} did not reach the ledger` };
     const events = (final as { diagnosticEventsXdr?: unknown[] }).diagnosticEventsXdr;
-    return refusal(contractErrorCodeFromEvents(events), hash) ?? { status: "failed", reason: `${hash} failed` };
+    return refusal(contractErrorCodeFromEvents(events), final.ledger, hash) ?? { status: "failed", reason: `${hash} failed` };
   };
 }
 

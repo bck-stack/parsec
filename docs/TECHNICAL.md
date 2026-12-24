@@ -86,7 +86,7 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 | Agent signatures in the ordinary Stellar account format (`AgentPolicy.key_signs`), accepted by stock x402 clients and facilitators | Live on Testnet (Proof #14) |
 | One signature that stops Parsec wallets and an OpenZeppelin account (`parsec-kill-switch`) | Live on Testnet (Proof #16) |
 | Purchases from x402 sellers run by other companies, in test USDC, through their own facilitators | Live on Testnet (Proof #17); the agent on the page does it with `buy_xlm_price` |
-| Eight agent keys that pay from eight fleet wallets at the same moment and are stopped by one order (`POST /api/fleet/agents/run`) | Live on Testnet (Proof #15). A run lasts 60 s or until every agent is refused |
+| Eight agent keys that pay from eight fleet wallets at the same moment and are stopped by one order (`POST /api/fleet/agents/run`) | Live on Testnet (Proof #15). A run lasts 60 s. The answer lists every payment and refusal with its ledger (`marks`), and the first screen draws the run from it. The run it replays before that is `apps/web/src/recorded-run.json`, recorded with `scripts/prove-fleet-freeze.mjs --replay` |
 | Your own agent on your own vault (`/parsec-mcp.tgz` or stock x402 code) | Live on Testnet. The key is made in your browser and registered with your guardian signature |
 | CAP-84 `W...` muxed deposits and the 70/20/10 waterfall | Live on Testnet (x402 vault 100 XLM and 10 USDC, Alpha 30 XLM, Beta 5 XLM, Gamma 5 XLM, fleet vaults #4 to #11 40 XLM each); the other 14 fleet vaults hold no funds |
 | ML-DSA-65 token registry on `parsec-channel` (`pq_register_token`) | Live on Testnet |
@@ -235,7 +235,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 196 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch); `pnpm test` 563 TypeScript tests (169 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 294 `@parsec/api`, 46 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 196 Rust tests (35 channel, 22 fleet manager, 10 lockdown, 20 price guard, 3 RedStone adapter, 85 treasury, 10 types, 8 kill switch, 3 batch); `pnpm test` 567 TypeScript tests (169 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 294 `@parsec/api`, 50 `@parsec/web` component tests in jsdom); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

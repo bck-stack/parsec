@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UiMode } from "../copy.js";
-import { shortHash } from "../format.js";
-import type { ProofTx } from "../types.js";
+import { txUrl } from "../format.js";
+import recordedRun from "../recorded-run.json";
+import { LedgerGrid, type FleetMark, type FleetOrderMark } from "./LedgerGrid.js";
 
 interface FleetAgent {
   vaultId: string;
@@ -10,6 +11,7 @@ interface FleetAgent {
   lastTxHash: string | null;
   lastLedger: number | null;
   refusal: { code: number; name: string; txHash: string | null } | null;
+  marks: FleetMark[];
 }
 
 export interface FleetView {
@@ -22,77 +24,86 @@ export interface FleetView {
 }
 
 const POLL_MS = 1_500;
-const txUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
+/** A replayed ledger takes a tenth of a real one. */
+const REPLAY_MS = 480;
+const LIVE_SITE = "https://parsec-treasury.onrender.com";
 
-function Tile({ index, agent, frozen, live }: { index: number; agent: FleetAgent | null; frozen: boolean; live: boolean }) {
-  const stopped = agent?.refusal ?? null;
-  const tone = stopped ? "#EF4444" : live && agent?.paid ? "#10B981" : "#64748B";
-  const link = stopped?.txHash ?? agent?.lastTxHash ?? null;
-  return (
-    <li className="min-w-0 rounded-xl border bg-[#090C12] p-3" style={{ borderColor: `${tone}66` }} data-testid="fleet-agent">
-      <div className="flex items-center gap-2 text-xs text-slate-300">
-        <span className={`h-2 w-2 shrink-0 rounded-full ${live && !stopped ? "animate-pulse" : ""}`} style={{ backgroundColor: tone }} />
-        Wallet {index + 1}
-      </div>
-      <div className="mono-tabular mt-1 text-2xl font-semibold text-slate-100">{agent?.paid ?? 0}</div>
-      <div className="text-xs" style={{ color: stopped ? tone : undefined }}>
-        {stopped ? `Refused #${stopped.code}` : frozen ? "Frozen" : agent?.paid ? (agent.paid === 1 ? "payment" : "payments") : live ? "Paying..." : "ready"}
-      </div>
-      {link && (
-        <a className="mono-tabular text-xs text-slate-400 underline" href={txUrl(link)} target="_blank" rel="noreferrer">
-          {stopped?.txHash ? "failed " : ""}
-          {shortHash(link, 4, 4)}
-        </a>
-      )}
-    </li>
-  );
-}
+const RECORDED = recordedRun as { at: string; order: { txHash: string; ledger: number }; wallets: Array<{ vaultId: string; marks: FleetMark[] }> };
+const RECORDED_MARKS = RECORDED.wallets.flatMap((w) => w.marks);
+const RECORDED_ORDER: FleetOrderMark = { type: "freeze", ...RECORDED.order };
+const RECORDED_ORDERS = [RECORDED_ORDER];
+const RECORDED_FIRST = Math.min(...RECORDED_MARKS.map((m) => m.ledger));
+const RECORDED_LAST = Math.max(RECORDED_ORDER.ledger, ...RECORDED_MARKS.map((m) => m.ledger));
+export const RECORDED_PAYMENTS = RECORDED_MARKS.filter((m) => m.paid).length;
 
-/** The run on record, for a copy of the project that has no agent keys. */
-function RecordedRun({ proof }: { proof: ProofTx }) {
+/** Words with a hyphen stay on one line. */
+const keepTogether = (text: string) => text.split(/(\w+(?:-\w+)+)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part));
+
+const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A real run from the ledger, so that the first screen shows a stop before anyone presses a button. */
+function RecordedRun() {
+  const [upTo, setUpTo] = useState(() => (calm() ? RECORDED_LAST : RECORDED_FIRST));
+  const done = upTo >= RECORDED_LAST;
+  useEffect(() => {
+    if (done) return;
+    const t = setTimeout(() => setUpTo((l) => l + 1), REPLAY_MS);
+    return () => clearTimeout(t);
+  }, [upTo, done]);
+  const stopped = upTo >= RECORDED_ORDER.ledger;
+  const rows = RECORDED.wallets.map((w, i) => {
+    const seen = w.marks.filter((m) => m.ledger <= upTo);
+    return { name: String(i + 1), marks: w.marks, result: stopped ? "stopped" : `${seen.filter((m) => m.paid).length} paid`, refused: stopped };
+  });
   return (
-    <section className="min-w-0 space-y-3 rounded-2xl border border-slate-700 bg-[#111622] p-4 sm:p-6" data-testid="fleet-recorded">
-      <h2 className="text-lg font-semibold text-[#F4F1EA] sm:text-xl">One signature stopped {proof.agents?.length ?? 8} paying wallets</h2>
-      <p className="text-sm text-slate-300">
-        {proof.paymentsBefore ?? 0} payments reached Stellar Testnet. Then one order froze the fleet, and every wallet refused its next payment. This is the recorded run, because this copy has no agent keys.
+    <div data-testid="fleet-recorded">
+      <LedgerGrid rows={rows} orders={RECORDED_ORDERS} upTo={upTo} label={`Recorded run: ${RECORDED_PAYMENTS} payments by ${rows.length} wallets, then one signature, then no payment`} />
+      <p className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-slate-400">
+        <span>
+          Recorded on Stellar Testnet, {new Date(RECORDED.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}. Every green cell is a payment you can open.
+        </span>
+        {done && !calm() && (
+          <button type="button" className="font-semibold text-slate-200 underline underline-offset-4 hover:text-white" onClick={() => setUpTo(RECORDED_FIRST)} data-testid="fleet-replay">
+            Play it again
+          </button>
+        )}
       </p>
-      <p className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-        <a className="text-[#F59E0B] underline" href={proof.explorerUrl} target="_blank" rel="noreferrer">
-          See the order
-        </a>
-        <a className="text-[#F59E0B] underline" href="https://parsec-treasury.onrender.com" target="_blank" rel="noreferrer">
-          Run it live
-        </a>
-      </p>
-    </section>
+    </div>
   );
 }
 
 /**
- * First scene of the page: several agent keys pay at the same moment from their own fleet vaults, and one
- * signed order stops them all. An API that does not hold the agents' keys shows the recorded run instead.
+ * First scene of the page. Before a run it replays one from the ledger. Then several agent keys pay at the
+ * same moment from their own fleet vaults, and one signed order stops them all. An API that does not hold
+ * the agents' keys keeps the replay and links to the site that does.
  */
 export function FleetRun({
   mode,
+  title,
+  subtitle,
   frozen,
   freezing,
   freezeError,
   onFreeze,
   onUnfreeze,
-  recorded,
 }: {
   mode: UiMode;
+  title: string;
+  subtitle: string;
   frozen: boolean;
   freezing: boolean;
   freezeError: string | null;
   onFreeze: () => void;
   onUnfreeze: () => void;
-  recorded?: ProofTx;
 }) {
   const plain = mode === "plain";
   const [view, setView] = useState<FleetView | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The visitor saw this run live. A finished run of somebody else does not replace the recorded one. */
+  const [watched, setWatched] = useState(false);
+  /** Orders of the shown run. The API keeps the latest only. */
+  const [earlier, setEarlier] = useState<{ startedAt?: string; orders: FleetOrderMark[] }>({ orders: [] });
   const alive = useRef(true);
 
   const load = useCallback(async () => {
@@ -111,12 +122,21 @@ export function FleetRun({
   const live = Boolean(run?.running);
   useEffect(() => {
     if (!live) return;
+    setWatched(true);
     const t = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(t);
   }, [live, load]);
 
-  if (!view) return null;
-  if (!view.enabled) return recorded ? <RecordedRun proof={recorded} /> : null;
+  const startedAt = run?.startedAt;
+  const latest = view?.lastOrder;
+  const orders = useMemo(() => {
+    const seen = earlier.startedAt === startedAt ? earlier.orders : [];
+    if (!latest || latest.ledger === null || !startedAt || latest.at < startedAt || seen.some((o) => o.txHash === latest.txHash)) return seen;
+    return [...seen, { type: latest.type, txHash: latest.txHash, ledger: latest.ledger }];
+  }, [earlier, latest?.txHash, startedAt]);
+  useEffect(() => {
+    if (orders.length > 0) setEarlier((e) => (e.orders === orders ? e : { startedAt, orders }));
+  }, [orders, startedAt]);
 
   const start = async () => {
     setStarting(true);
@@ -133,64 +153,93 @@ export function FleetRun({
     }
   };
 
-  const count = view.agents.length;
-  const stopped = run?.agents.filter((a) => a.refusal).length ?? 0;
-  const order = run && view.lastOrder && view.lastOrder.at >= run.startedAt ? view.lastOrder : null;
+  const count = view?.agents.length || RECORDED.wallets.length;
+  const fleet = view?.fleetSize ?? count;
+  const shown = run && (live || watched || frozen) ? run : null;
+  const stopped = shown?.agents.filter((a) => a.refusal).length ?? 0;
+  const order = shown && view?.lastOrder && view.lastOrder.at >= shown.startedAt ? view.lastOrder : null;
   const freeze = order?.type === "freeze" ? order : null;
-  const lastPaid = Math.max(0, ...(run?.agents.map((a) => a.lastLedger ?? 0) ?? []));
-  const heading = frozen ? `One signature stopped all ${view.fleetSize ?? count} wallets.` : live ? `${count} wallets are paying. Stop them.` : `Start ${count} wallets, then stop them all.`;
-  const button = "w-full rounded-xl px-5 py-3.5 text-base font-semibold disabled:opacity-60";
+  const lastPaid = Math.max(0, ...(shown?.agents.map((a) => a.lastLedger ?? 0) ?? []));
+  const button = "inline-flex min-h-12 w-full items-center justify-center rounded-lg px-7 py-3 text-base font-semibold disabled:opacity-60 sm:w-auto";
 
   return (
-    <section className="min-w-0 space-y-4 rounded-2xl border border-slate-700 bg-[#111622] p-4 shadow-2xl shadow-black/40 sm:p-6" data-testid="fleet-run">
-      <div>
-        <h2 className="text-lg font-semibold text-[#F4F1EA] sm:text-xl">{heading}</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          {plain
-            ? `Each wallet has an agent key of its own that pays ${view.paymentXlm} XLM again and again. Test money, real transactions. Then stop all ${view.fleetSize ?? count} wallets of this fleet with one signature.`
-            : `Every agent key signs its own agent_spend from its own Stellar account and its own CAP-85 vault. activate_fleet_lockdown (ML-DSA-65) moves one ExternalRef, and all ${view.fleetSize ?? count} vaults answer #100 from that ledger on.`}
-        </p>
-      </div>
-      {frozen ? (
-        <button type="button" onClick={onUnfreeze} disabled={freezing} className={`${button} border border-[#10B981]/60 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20`} data-testid="fleet-unfreeze">
-          {freezing ? "Signing..." : "Let them pay again"}
-        </button>
-      ) : live ? (
-        <button type="button" onClick={onFreeze} disabled={freezing} className={`${button} bg-[#EF4444] text-white hover:bg-[#F87171]`} data-testid="fleet-freeze">
-          {freezing ? "Signing and sending the order..." : `Stop all ${view.fleetSize ?? count} wallets`}
-        </button>
-      ) : (
-        <button type="button" onClick={() => void start()} disabled={starting} className={`${button} bg-[#F59E0B] text-[#090C12] hover:bg-[#FBBF24]`} data-testid="fleet-start">
-          {starting ? "Starting..." : run ? `Start the ${count} wallets again` : `Start ${count} wallets`}
-        </button>
-      )}
-      <div aria-live="polite" className="min-h-10 text-sm text-slate-300" data-testid="fleet-status">
-        {freeze && run ? (
-          <>
-            <strong className="text-[#F4F1EA]">
-              {stopped} of {count} payments refused by their own wallet contract.
-            </strong>{" "}
-            {freeze.ledger !== null && lastPaid > 0 && (
-              <>
-                The order is in ledger {freeze.ledger.toLocaleString("en-US")}, the last payment in {lastPaid.toLocaleString("en-US")}.{" "}
-              </>
+    <section className="pb-6 pt-3 sm:pt-10" data-testid="fleet-run">
+      <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+        <h1 className="hero-title text-balance" data-testid="hero-title">
+          {keepTogether(title)}
+        </h1>
+        <div className="min-w-0 lg:pb-1.5">
+          <p className="max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
+            {keepTogether(subtitle)}
+          </p>
+          <div className="mt-4">
+            {view && !view.enabled ? (
+              <a className={`${button} bg-[#F59E0B] text-[#090C12] hover:bg-[#FBBF24]`} href={LIVE_SITE} target="_blank" rel="noreferrer" data-testid="fleet-elsewhere">
+                Run it on the live site
+              </a>
+            ) : frozen ? (
+              <button type="button" onClick={onUnfreeze} disabled={freezing} className={`${button} border border-[#10B981]/60 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20`} data-testid="fleet-unfreeze">
+                {freezing ? "Signing..." : "Let them pay again"}
+              </button>
+            ) : live ? (
+              <button type="button" onClick={onFreeze} disabled={freezing} className={`${button} bg-[#EF4444] text-white hover:bg-[#F87171]`} data-testid="fleet-freeze">
+                {freezing ? "Signing and sending the order..." : `Stop all ${fleet} wallets`}
+              </button>
+            ) : (
+              <button type="button" onClick={() => void start()} disabled={starting || !view} className={`${button} bg-[#F59E0B] text-[#090C12] hover:bg-[#FBBF24]`} data-testid="fleet-start">
+                {starting ? "Starting..." : watched ? `Start the ${count} wallets again` : `Start ${count} wallets and stop them`}
+              </button>
             )}
-            <a className="text-[#F59E0B] underline" href={txUrl(freeze.txHash)} target="_blank" rel="noreferrer">
-              One transaction did it
-            </a>
-          </>
-        ) : run && run.payments > 0 ? (
-          `${run.payments} payments on Stellar Testnet in this run${live ? ", more every few seconds." : "."}`
-        ) : live ? (
-          "The first payments reach the ledger in about 5 seconds."
-        ) : null}
-        {(error ?? freezeError) && <p className="text-[#EF4444]">{error ?? freezeError}</p>}
+          </div>
+        </div>
       </div>
-      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {view.agents.map((a, i) => (
-          <Tile key={a.vaultId} index={i} agent={run?.agents[i] ?? null} frozen={frozen} live={live} />
-        ))}
-      </ul>
+
+      <div className="mt-6 border-t border-slate-800 pt-4 sm:mt-10">
+        <div aria-live="polite" className="mb-1 min-h-6 text-sm text-slate-300 sm:text-base" data-testid="fleet-status">
+          {freeze && shown ? (
+            <>
+              <strong className="text-[#F4F1EA]">
+                {stopped} of {count} payments refused by their own wallet contract.
+              </strong>{" "}
+              {freeze.ledger !== null && lastPaid > 0 && (
+                <>
+                  The order is in ledger {freeze.ledger.toLocaleString("en-US")}, the last payment in {lastPaid.toLocaleString("en-US")}.{" "}
+                </>
+              )}
+              <a className="whitespace-nowrap text-[#F59E0B] underline" href={txUrl(freeze.txHash)} target="_blank" rel="noreferrer">
+                One transaction did it
+              </a>
+            </>
+          ) : frozen ? (
+            `One signature has stopped all ${fleet} wallets.`
+          ) : shown && shown.payments > 0 ? (
+            `${shown.payments} payments on Stellar Testnet in this run${live ? ". Stop them whenever you like." : "."}`
+          ) : live ? (
+            "The first payments reach the ledger in about 5 seconds."
+          ) : (
+            <>
+              <strong className="text-[#F4F1EA]">{RECORDED.wallets.length} wallets pay at the same time. One signature later, none does.</strong>
+            </>
+          )}
+          {(error ?? freezeError) && <p className="text-[#EF4444]">{error ?? freezeError}</p>}
+        </div>
+        {shown ? (
+          <>
+            <LedgerGrid
+              rows={shown.agents.map((a, i) => ({ name: String(i + 1), marks: a.marks, result: a.refusal ? `Refused #${a.refusal.code}` : `${a.paid} paid`, refused: Boolean(a.refusal) }))}
+              orders={orders}
+              label={`${shown.payments} payments by ${count} wallets in this run`}
+            />
+            <p className="mt-3 text-sm text-slate-400">
+              {plain
+                ? `Each wallet has an agent key of its own that pays ${view!.paymentXlm} XLM again and again. Test money, real transactions: open any green cell.`
+                : `Every agent key signs its own agent_spend from its own Stellar account and its own CAP-85 vault. activate_fleet_lockdown (ML-DSA-65) moves one ExternalRef, and all ${fleet} vaults answer #100 from that ledger on.`}
+            </p>
+          </>
+        ) : (
+          <RecordedRun />
+        )}
+      </div>
     </section>
   );
 }

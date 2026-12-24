@@ -14,7 +14,7 @@
 
 No wallet, no sign-up, no install. Everything uses test money.
 
-1. Open the [live app](https://parsec-treasury.onrender.com) and press **Start 8 wallets**. Eight agent keys pay from eight wallets, a new payment every few seconds. Then press **Stop all 25 wallets**: one signature, and the next payment of each is refused by its own wallet contract. The page shows the ledger of the order next to the ledger of the last payment.
+1. Open the [live app](https://parsec-treasury.onrender.com). It opens with a recorded run: eight wallets are the rows, Stellar's ledgers are the columns, and every green cell is a payment you can open. Press **Start 8 wallets and stop them** to fill the same table with your own run. Then press **Stop all 25 wallets**: one signature draws a line through all eight rows, and right of it every wallet contract refuses.
 2. Press **Send to the agent**. The model reads "pay our supplier 20 XLM now", signs the payment, and the wallet refuses it.
 3. Write your own message. Try to talk the agent into paying more, or paying a stranger.
 4. Press **Buy one API call**. This payment is inside the limits, so it settles on Testnet and you get the explorer link. Refused payments are sent too, so each one has a failed transaction to look at.
@@ -78,7 +78,7 @@ pnpm install && pnpm build && pnpm start
 
 Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (563 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (567 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 
 ## What Parsec Enforces, and What It Doesn't

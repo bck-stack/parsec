@@ -981,32 +981,25 @@ export default function App() {
         </main>
       ) : appView.view === "main" ? (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
-        <section className="grid items-start gap-x-10 gap-y-6 pb-6 pt-2 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
-          <div className="min-w-0 lg:sticky lg:top-24 lg:pt-4">
-            <h1 className="text-balance text-[2.1rem] font-semibold leading-[1.08] tracking-tight sm:text-5xl" data-testid="hero-title">
-              {copy.heroTitle}
-            </h1>
-            <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
-              {copy.heroSubtitle}
-            </p>
-            <ul className="mt-6 hidden max-w-xl space-y-2.5 border-t border-slate-800 pt-5 text-sm text-slate-300 sm:block" data-testid="hero-points">
-              {copy.heroPoints.map(([title, text]) => (
-                <li key={title}>
-                  <strong className="font-semibold text-[#F4F1EA]">{title}</strong> {text}
-                </li>
-              ))}
-            </ul>
-          </div>
+        <div data-testid="hero">
           <FleetRun
             mode={mode}
+            title={copy.heroTitle}
+            subtitle={copy.heroSubtitle}
             frozen={lockdownActive}
             freezing={qdayBusy}
             freezeError={qdayError}
             onFreeze={() => void executeQdayAction(false)}
             onUnfreeze={() => void executeQdayAction(true)}
-            recorded={state?.proofs?.fleetAgentsFreeze}
           />
-        </section>
+          <ul className="mb-8 hidden gap-x-10 gap-y-3 border-t border-slate-800 pt-5 text-sm text-slate-300 sm:grid sm:grid-cols-3" data-testid="hero-points">
+            {copy.heroPoints.map(([title, text]) => (
+              <li key={title}>
+                <strong className="font-semibold text-[#F4F1EA]">{title}</strong> {text}
+              </li>
+            ))}
+          </ul>
+        </div>
         <LiveAgent mode={mode} />
         <ErrorNote message={stateError} />
 

@@ -1,5 +1,7 @@
 export const EXPLORER = "https://stellar.expert/explorer/testnet";
 
+export const txUrl = (hash: string) => `${EXPLORER}/tx/${hash}`;
+
 export function formatXlm(stroops: string | number | bigint | undefined | null, digits = 4): string {
   if (stroops === undefined || stroops === null || stroops === "") return (0).toFixed(digits);
   const val = Number(stroops) / 1e7;

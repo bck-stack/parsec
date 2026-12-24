@@ -60,7 +60,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
     heroTitle: "Stop every AI agent you run with one signature.",
     heroSubtitle:
-      "Your agents pay on their own, each from its own wallet on Stellar. When something goes wrong you sign once, and every one of those wallets refuses the next payment. The signature is quantum-safe.",
+      "Your agents pay on their own, each from its own wallet on Stellar. When something goes wrong, you sign once and every wallet refuses the next payment. The signature is quantum-safe.",
     heroPoints: [
       ["Limits in dollars.", "A wallet refuses what goes over them, whatever the agent was told."],
       ["Any shop that takes x402.", "Agents pay with the standard client. The seller changes nothing."],

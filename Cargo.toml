@@ -8,6 +8,7 @@ members = [
     "contracts/parsec-lockdown-wasm",
     "contracts/parsec-channel",
     "contracts/parsec-fleet-manager",
+    "contracts/parsec-kill-switch",
 ]
 
 [workspace.package]

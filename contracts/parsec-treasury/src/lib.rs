@@ -22,11 +22,23 @@ const AGENT_SPEND_FN: &str = "agent_spend";
 /// guardian-registered token with the vault as `from` (bounded direct `SAC.transfer`).
 const SAC_TRANSFER_FN: &str = "transfer";
 
+/// Decimals of every classic Stellar asset, and of the amounts the price guard takes.
+const STELLAR_DECIMALS: u32 = 7;
+/// Tokens with more decimals than this cannot be registered: `10^n` has to fit in an `i128`.
+const MAX_TOKEN_DECIMALS: u32 = 30;
+
+/// Longest time a guardian can keep a [`ParsecTreasury::pq_approve_payment`] open: 7 days.
+const MAX_APPROVAL_SECS: u64 = 604_800;
+/// Ledgers close every 5 seconds or so; counting 4 keeps an approval stored until it expires.
+const MIN_SECS_PER_LEDGER: u64 = 4;
+/// Sub-accounts one agent may pay at one recipient (bounds the entry read on every payment).
+const MAX_PAYEE_IDS: u32 = 32;
+
 /// One spend a delegated CAP-71 signer authorized: `(recipient, token, amount, asset_symbol,
 /// direct_transfer)`. `direct_transfer` is true for a direct `SAC.transfer(vault, to, amount)`
 /// context, whose `AgentHot` debit `__check_auth` performs itself; `agent_spend` contexts are
 /// debited inside `agent_spend`.
-type DelegatedSpend = (Address, Address, i128, Symbol, bool);
+type DelegatedSpend = (MuxedAddress, Address, i128, Symbol, bool);
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,6 +66,13 @@ pub enum DataKey {
     Reconciler,
     /// Spenders the guardian approved on a token, with each allowance's expiration ledger.
     PqSpenders(Address),
+    /// Decimals of a registered token, stored only when they are not 7.
+    TokenDecimals(Address),
+    /// Sub-account ids an agent may pay at one recipient: `(agent, recipient)`.
+    PayeeIds(Address, Address),
+    /// A payment the guardian approved beyond the agent's limits, by its hash. Holds the last
+    /// second it is good for and disappears when the payment is made.
+    ApprovedPayment(BytesN<32>),
 }
 
 #[contracttype]
@@ -83,6 +102,18 @@ pub struct BucketBalances {
     pub tax_reserve: i128,
     pub agent_hot: i128,
     pub total_tracked: i128,
+}
+
+/// One exact payment the guardian says yes to beyond an agent's limits.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaymentApproval {
+    pub agent: Address,
+    pub token: Address,
+    pub to: MuxedAddress,
+    pub amount: i128,
+    /// Ledger time in seconds, at most 7 days ahead.
+    pub valid_until: u64,
 }
 
 #[contractevent]
@@ -141,6 +172,38 @@ pub struct GuardianRotatedEvent {
     pub nonce: u64,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayeeIdsSetEvent {
+    #[topic]
+    pub agent: Address,
+    #[topic]
+    pub payee: Address,
+    pub ids: Vec<u64>,
+    pub nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaymentApprovedEvent {
+    #[topic]
+    pub agent: Address,
+    #[topic]
+    pub token: Address,
+    pub to_addr: Address,
+    pub to_muxed_id: Option<u64>,
+    pub amount: i128,
+    pub valid_until: u64,
+    pub nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FleetSetEvent {
+    pub fleet_manager: Option<Address>,
+    pub nonce: u64,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -170,6 +233,15 @@ pub enum TreasuryError {
     TooManyAllowances = 23,
     /// The fleet this vault follows is frozen by its guardian.
     FleetLockedDown = 24,
+    /// The token does not say how many decimals it has, or has more than 30.
+    TokenDecimalsUnsupported = 25,
+    /// The recipient is allowed, this sub-account of it is not (or a sub-account is required).
+    PayeeIdNotAllowed = 26,
+    /// An approval that is already over, or open for more than 7 days.
+    InvalidValidity = 27,
+    /// The address given as the freeze switch does not answer `is_lockdown_active`.
+    FleetNotReadable = 28,
+    TooManyPayeeIds = 29,
 }
 
 #[contract]
@@ -231,7 +303,7 @@ fn delegated_spends(
             let to: MuxedAddress = ctx_arg(env, &call.args, 2)?;
             let amount: i128 = ctx_arg(env, &call.args, 3)?;
             let asset_symbol: Symbol = ctx_arg(env, &call.args, 4)?;
-            spends.push_back((to.address(), token, amount, asset_symbol, false));
+            spends.push_back((to, token, amount, asset_symbol, false));
         } else if call.contract != self_addr && call.fn_name == transfer_fn {
             // Direct token.transfer(from, to, amount): only on a guardian-registered token.
             let registered_symbol: Symbol = env
@@ -252,7 +324,7 @@ fn delegated_spends(
             if amount <= 0 {
                 return Err(TreasuryError::InvalidAmount);
             }
-            spends.push_back((to.address(), call.contract, amount, registered_symbol, true));
+            spends.push_back((to, call.contract, amount, registered_symbol, true));
         } else {
             return Err(TreasuryError::DelegateNotAuthorized);
         }
@@ -291,6 +363,26 @@ fn debit_agent_hot(env: &Env, token: &Address, amount: i128) -> Result<(), Treas
     Ok(())
 }
 
+/// `amount` of a token with `decimals` decimals, counted in the 7 decimals the price guard takes.
+/// Rounds up, so a spend is never worth less in the budget than it is.
+fn to_stellar_decimals(amount: i128, decimals: u32) -> Result<i128, TreasuryError> {
+    let unit = |power: u32| {
+        10i128
+            .checked_pow(power)
+            .ok_or(TreasuryError::ArithmeticOverflow)
+    };
+    if decimals <= STELLAR_DECIMALS {
+        return amount
+            .checked_mul(unit(STELLAR_DECIMALS - decimals)?)
+            .ok_or(TreasuryError::ArithmeticOverflow);
+    }
+    let divisor = unit(decimals - STELLAR_DECIMALS)?;
+    amount
+        .checked_add(divisor - 1)
+        .map(|sum| sum / divisor)
+        .ok_or(TreasuryError::ArithmeticOverflow)
+}
+
 /// Prices `amount` of `token` in USD (e7) with the guardian-registered oracle symbol.
 ///
 /// The symbol is bound to the token contract by the guardian, never by the caller: an agent
@@ -312,9 +404,15 @@ fn price_spend_usd_e7(
     if &registered_symbol != asset_symbol {
         return Err(TreasuryError::InvalidAssetSymbol);
     }
+    let decimals: u32 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::TokenDecimals(token.clone()))
+        .unwrap_or(STELLAR_DECIMALS);
+    let amount_e7 = to_stellar_decimals(amount, decimals)?;
     let price_guard: Address = env.storage().instance().get(&DataKey::PriceGuard).unwrap();
     PriceGuardClient::new(env, &price_guard)
-        .try_convert_to_usd_e7(&Asset::Other(registered_symbol), &amount)
+        .try_convert_to_usd_e7(&Asset::Other(registered_symbol), &amount_e7)
         .map_err(|_| TreasuryError::OracleCheckFailed)?
         .map_err(|_| TreasuryError::OracleCheckFailed)
 }
@@ -340,6 +438,65 @@ fn ensure_not_frozen(env: &Env) -> Result<(), TreasuryError> {
         }
     }
     Ok(())
+}
+
+/// Hash of one exact payment: who pays, in which token, to which (sub-)account, how much.
+fn payment_hash(
+    env: &Env,
+    agent: &Address,
+    token: &Address,
+    to: &MuxedAddress,
+    amount: i128,
+) -> BytesN<32> {
+    let mut raw = agent.clone().to_xdr(env);
+    raw.append(&token.clone().to_xdr(env));
+    raw.append(&to.clone().to_xdr(env));
+    raw.append(&Bytes::from_array(env, &amount.to_be_bytes()));
+    hash_bytes(env, &raw)
+}
+
+/// Uses up the guardian's approval of exactly this payment, if there is one that is still good.
+fn take_approval(
+    env: &Env,
+    agent: &Address,
+    token: &Address,
+    to: &MuxedAddress,
+    amount: i128,
+    now: u64,
+) -> bool {
+    let key = DataKey::ApprovedPayment(payment_hash(env, agent, token, to, amount));
+    let valid_until: Option<u64> = env.storage().temporary().get(&key);
+    match valid_until {
+        Some(until) if now <= until => {
+            env.storage().temporary().remove(&key);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Is `to` on the agent's list? A sub-account (`M...` or `W...`) of an allowed recipient can belong
+/// to somebody else, for example to another customer of the same exchange. So it needs an entry of
+/// its own in `PayeeIds`, and once a recipient has such an entry only those sub-accounts are paid.
+fn check_recipient(
+    env: &Env,
+    agent: &Address,
+    policy: &AgentPolicy,
+    to: &MuxedAddress,
+) -> Result<(), TreasuryError> {
+    let payee = to.address();
+    if !policy.allowlist.contains(&payee) {
+        return Err(TreasuryError::RecipientNotAllowlisted);
+    }
+    let ids: Option<Vec<u64>> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::PayeeIds(agent.clone(), payee));
+    match (ids, to.id()) {
+        (None, None) => Ok(()),
+        (Some(ids), Some(id)) if ids.contains(id) => Ok(()),
+        _ => Err(TreasuryError::PayeeIdNotAllowed),
+    }
 }
 
 fn check_velocity(
@@ -610,10 +767,24 @@ fn enforce_delegate_limits(
         if policy.revoked || now > policy.expires_at {
             return Err(TreasuryError::AgentRevokedOrExpired);
         }
-        for (recipient, _, _, _, _) in spends.iter() {
-            if !policy.allowlist.contains(&recipient) {
-                return Err(TreasuryError::RecipientNotAllowlisted);
+    }
+
+    // Recipients come first, for every spend: a payment to a stranger is refused before anything
+    // is priced. A payment the guardian approved for this delegate skips the list and the budget,
+    // once; the pairs that still have to fit the budget are `(spend, delegate)` indexes.
+    let mut to_charge: Vec<(u32, u32)> = Vec::new(env);
+    for (s, (to, token, amount, _, _)) in (0u32..).zip(spends.iter()) {
+        for (d, delegate) in (0u32..).zip(delegates.iter()) {
+            if take_approval(env, &delegate, &token, &to, amount, now) {
+                continue;
             }
+            let policy: AgentPolicy = env
+                .storage()
+                .persistent()
+                .get(&DataKey::AgentPolicyKey(delegate.clone()))
+                .ok_or(TreasuryError::DelegateNotAuthorized)?;
+            check_recipient(env, &delegate, &policy, &to)?;
+            to_charge.push_back((s, d));
         }
     }
 
@@ -627,9 +798,12 @@ fn enforce_delegate_limits(
     // `TotalTracked`) right here, before the token contract moves the funds, and fails with
     // `InsufficientBucketBalance` when `AgentHot` is short. `agent_spend` contexts are not
     // debited here because `agent_spend` debits `AgentHot` itself (no double debit).
-    for (_, token, amount, asset_symbol, direct_transfer) in spends.iter() {
+    for (s, (_, token, amount, asset_symbol, direct_transfer)) in (0u32..).zip(spends.iter()) {
         let usd_e7 = price_spend_usd_e7(env, &token, &asset_symbol, amount)?;
-        for delegate in delegates.iter() {
+        for (d, delegate) in (0u32..).zip(delegates.iter()) {
+            if !to_charge.contains((s, d)) {
+                continue;
+            }
             let policy: AgentPolicy = env
                 .storage()
                 .persistent()
@@ -917,6 +1091,8 @@ impl ParsecTreasury {
 
     /// Guardian-signed binding of a token contract to the oracle symbol `agent_spend` prices it
     /// with. Re-registering a token overwrites its symbol (for example after a feed rename).
+    /// The token is asked for its decimals here, once, so a dollar limit means dollars for a token
+    /// with 6 or 18 decimals too.
     pub fn pq_register_token(
         env: Env,
         token: Address,
@@ -929,6 +1105,16 @@ impl ParsecTreasury {
         let payload_hash = hash_bytes(&env, &raw);
         verify_and_advance_pq_nonce(&env, b"reg_token", nonce, &payload_hash, &pq_sig)?;
 
+        let decimals = match token::Client::new(&env, &token).try_decimals() {
+            Ok(Ok(d)) if d <= MAX_TOKEN_DECIMALS => d,
+            _ => return Err(TreasuryError::TokenDecimalsUnsupported),
+        };
+        let decimals_key = DataKey::TokenDecimals(token.clone());
+        if decimals == STELLAR_DECIMALS {
+            env.storage().persistent().remove(&decimals_key);
+        } else {
+            put_persistent(&env, &decimals_key, &decimals);
+        }
         put_persistent(&env, &DataKey::TokenSymbol(token.clone()), &asset_symbol);
         TokenRegisteredEvent {
             token,
@@ -1110,6 +1296,116 @@ impl ParsecTreasury {
         Ok(())
     }
 
+    /// Guardian-signed list of the sub-accounts (`M...` or `W...` ids) this agent may pay at one
+    /// recipient of its allowlist. An empty list takes the entry away: only the plain address is
+    /// paid again.
+    pub fn pq_set_payee_ids(
+        env: Env,
+        agent: Address,
+        payee: Address,
+        ids: Vec<u64>,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        if ids.len() > MAX_PAYEE_IDS {
+            return Err(TreasuryError::TooManyPayeeIds);
+        }
+        let mut raw = agent.clone().to_xdr(&env);
+        raw.append(&payee.clone().to_xdr(&env));
+        raw.append(&ids.clone().to_xdr(&env));
+        let payload_hash = hash_bytes(&env, &raw);
+        verify_and_advance_pq_nonce(&env, b"payee_ids", nonce, &payload_hash, &pq_sig)?;
+
+        let key = DataKey::PayeeIds(agent.clone(), payee.clone());
+        if ids.is_empty() {
+            env.storage().persistent().remove(&key);
+        } else {
+            put_persistent(&env, &key, &ids);
+        }
+        PayeeIdsSetEvent {
+            agent,
+            payee,
+            ids,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Guardian-signed yes to one exact payment that the agent's own limits refuse: this agent,
+    /// token, recipient and amount, once, until `valid_until`. It may go to a recipient that is not
+    /// on the list and be above both dollar limits, and it does not use up the agent's budget. `AgentHot`, an expired or revoked agent and a freeze still stop it.
+    pub fn pq_approve_payment(
+        env: Env,
+        approval: PaymentApproval,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &approval.clone().to_xdr(&env));
+        let PaymentApproval {
+            agent,
+            token,
+            to,
+            amount,
+            valid_until,
+        } = approval;
+        if amount <= 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        let open_secs = valid_until
+            .checked_sub(env.ledger().timestamp())
+            .filter(|secs| *secs > 0 && *secs <= MAX_APPROVAL_SECS)
+            .ok_or(TreasuryError::InvalidValidity)?;
+        verify_and_advance_pq_nonce(&env, b"approve_pay", nonce, &payload_hash, &pq_sig)?;
+
+        let key = DataKey::ApprovedPayment(payment_hash(&env, &agent, &token, &to, amount));
+        env.storage().temporary().set(&key, &valid_until);
+        let ledgers = (open_secs / MIN_SECS_PER_LEDGER + 1) as u32;
+        env.storage().temporary().extend_ttl(&key, ledgers, ledgers);
+        PaymentApprovedEvent {
+            agent,
+            token,
+            to_addr: to.address(),
+            to_muxed_id: to.id(),
+            amount,
+            valid_until,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Guardian-signed choice of the switch this vault obeys: any contract that answers
+    /// `is_lockdown_active`, such as a `parsec-kill-switch` shared by all vaults of one owner, or
+    /// `None` for no switch. A contract that does not answer is refused, because it would freeze
+    /// the vault at once.
+    pub fn pq_set_fleet(
+        env: Env,
+        fleet_manager: Option<Address>,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &fleet_manager.clone().to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"set_fleet", nonce, &payload_hash, &pq_sig)?;
+        if let Some(fleet) = &fleet_manager {
+            if !matches!(
+                FleetFreezeClient::new(&env, fleet).try_is_lockdown_active(),
+                Ok(Ok(_))
+            ) {
+                return Err(TreasuryError::FleetNotReadable);
+            }
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::FleetManager, &fleet_manager);
+        FleetSetEvent {
+            fleet_manager,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     pub fn agent_spend(
         env: Env,
         agent: Address,
@@ -1146,13 +1442,16 @@ impl ParsecTreasury {
         }
 
         let to_addr = to.address();
-        if policy.allowlist.is_empty() || !policy.allowlist.contains(&to_addr) {
-            return Err(TreasuryError::RecipientNotAllowlisted);
+        let approved = take_approval(&env, &agent, &token, &to, amount, now);
+        if !approved {
+            check_recipient(&env, &agent, &policy, &to)?;
         }
 
         // `charge_agent_limits` enforces velocity, the per-tx cap and the daily cap.
         let usd_e7 = price_spend_usd_e7(&env, &token, &asset_symbol, amount)?;
-        charge_agent_limits(&env, &agent, &policy, usd_e7, now)?;
+        if !approved {
+            charge_agent_limits(&env, &agent, &policy, usd_e7, now)?;
+        }
         let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
         let hot_balance: i128 = env.storage().persistent().get(&hot_key).unwrap_or(0);
         if hot_balance < amount {
@@ -1401,6 +1700,42 @@ impl ParsecTreasury {
     /// Oracle symbol registered for `token` via `pq_register_token`, if any.
     pub fn get_token_symbol(env: Env, token: Address) -> Option<Symbol> {
         env.storage().persistent().get(&DataKey::TokenSymbol(token))
+    }
+
+    /// Decimals the vault counts `token` with, if it is registered.
+    pub fn get_token_decimals(env: Env, token: Address) -> Option<u32> {
+        let storage = env.storage().persistent();
+        if !storage.has(&DataKey::TokenSymbol(token.clone())) {
+            return None;
+        }
+        Some(
+            storage
+                .get(&DataKey::TokenDecimals(token))
+                .unwrap_or(STELLAR_DECIMALS),
+        )
+    }
+
+    /// Sub-accounts of `payee` this agent may pay; empty when only the plain address is allowed.
+    pub fn get_payee_ids(env: Env, agent: Address, payee: Address) -> Vec<u64> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PayeeIds(agent, payee))
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Until when the guardian's approval of exactly this payment is good, if there is one.
+    pub fn get_payment_approval(
+        env: Env,
+        agent: Address,
+        token: Address,
+        to: MuxedAddress,
+        amount: i128,
+    ) -> Option<u64> {
+        let key = DataKey::ApprovedPayment(payment_hash(&env, &agent, &token, &to, amount));
+        env.storage()
+            .temporary()
+            .get(&key)
+            .filter(|until| env.ledger().timestamp() <= *until)
     }
 
     /// USD (e7) that `agent` spent in the last 24 hours and that still counts against its cap.

@@ -1,7 +1,8 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
 use parsec_price_guard::{GuardError, OracleConfig, ParsecPriceGuard, ParsecPriceGuardClient};
 use parsec_treasury::{
-    authorize_delegated_contexts, DataKey, ParsecTreasury, ParsecTreasuryClient, TreasuryError,
+    authorize_delegated_contexts, DataKey, ParsecTreasury, ParsecTreasuryClient, PaymentApproval,
+    TreasuryError,
 };
 use parsec_types::{
     build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket, KeySignature,
@@ -499,7 +500,7 @@ fn test_agent_spend_happy_path_and_rolling_24_hour_cap() {
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
 
     // 4 XLM = 40_000_000 stroops * $0.25 = $1.00 (10_000_000 e7)
-    let to_w = MuxedAddress::new(recipient.clone(), 88);
+    let to_w = MuxedAddress::from(recipient.clone());
     let usd = f.treasury.agent_spend(
         &agent,
         &f.token_id,
@@ -1593,8 +1594,17 @@ fn test_cap71_delegated_direct_sac_transfer_debits_only_agent_hot() {
 fn test_cap71_delegated_direct_sac_transfer_to_muxed_recipient() {
     let f = setup_fixture();
     let (delegate, rcpt) = setup_delegated(&f, 2_000_000);
-    // A muxed `to` (MuxedAddress ScVal) is checked against the allowlist by its base address.
+    // A muxed `to` (MuxedAddress ScVal) is paid once the guardian listed that sub-account.
     let to = MuxedAddress::new(rcpt.clone(), 4242);
+    assert!(!direct_transfer_as(
+        &f,
+        &f.token_id,
+        &delegate,
+        &to,
+        2_000_000,
+        40
+    ));
+    set_payee_ids(&f, &delegate, &rcpt, &[4242], 2);
     assert!(direct_transfer_as(
         &f,
         &f.token_id,
@@ -3317,4 +3327,386 @@ fn test_agent_key_signature_stops_with_revocation_and_expiry() {
         check_keys(&f, &[sig], ctx),
         Err(Ok(TreasuryError::DelegateNotAuthorized))
     );
+}
+
+fn sign_action(f: &Fixture, tag: &[u8], payload: &Bytes, nonce: u64) -> PqSignaturePayload {
+    let msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, tag),
+        nonce,
+        &hash_bytes(&f.env, payload),
+    );
+    sign_65(&f.env, f.guardian_seed, &msg)
+}
+
+fn set_payee_ids(f: &Fixture, agent: &Address, payee: &Address, ids: &[u64], nonce: u64) {
+    let ids = Vec::from_slice(&f.env, ids);
+    let mut raw = agent.clone().to_xdr(&f.env);
+    raw.append(&payee.clone().to_xdr(&f.env));
+    raw.append(&ids.clone().to_xdr(&f.env));
+    let sig = sign_action(f, b"payee_ids", &raw, nonce);
+    f.treasury
+        .pq_set_payee_ids(agent, payee, &ids, &nonce, &sig);
+}
+
+fn approval(
+    f: &Fixture,
+    agent: &Address,
+    to: &MuxedAddress,
+    amount: i128,
+    valid_until: u64,
+) -> PaymentApproval {
+    PaymentApproval {
+        agent: agent.clone(),
+        token: f.token_id.clone(),
+        to: to.clone(),
+        amount,
+        valid_until,
+    }
+}
+
+fn try_approve(f: &Fixture, approval: &PaymentApproval, nonce: u64) -> Result<(), TreasuryError> {
+    let sig = sign_action(f, b"approve_pay", &approval.clone().to_xdr(&f.env), nonce);
+    f.treasury
+        .try_pq_approve_payment(approval, &nonce, &sig)
+        .map(|_| ())
+        .map_err(|e| e.unwrap())
+}
+
+fn approve_payment(
+    f: &Fixture,
+    agent: &Address,
+    to: &MuxedAddress,
+    amount: i128,
+    valid_until: u64,
+    nonce: u64,
+) {
+    try_approve(f, &approval(f, agent, to, amount, valid_until), nonce).unwrap();
+}
+
+/// The part of a token contract the vault uses, with any number of decimals.
+#[contract]
+pub struct TokenWithDecimals;
+
+#[contracttype]
+pub enum TokenKey {
+    Decimals,
+    Balance(Address),
+}
+
+#[contractimpl]
+impl TokenWithDecimals {
+    pub fn __constructor(env: Env, decimals: u32) {
+        env.storage().instance().set(&TokenKey::Decimals, &decimals);
+    }
+
+    pub fn decimals(env: Env) -> u32 {
+        env.storage().instance().get(&TokenKey::Decimals).unwrap()
+    }
+
+    pub fn mint(env: Env, to: Address, amount: i128) {
+        let key = TokenKey::Balance(to);
+        let had: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        env.storage().persistent().set(&key, &(had + amount));
+    }
+
+    pub fn balance(env: Env, id: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&TokenKey::Balance(id))
+            .unwrap_or(0)
+    }
+
+    pub fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128) {
+        from.require_auth();
+        let had = Self::balance(env.clone(), from.clone());
+        env.storage()
+            .persistent()
+            .set(&TokenKey::Balance(from), &(had - amount));
+        Self::mint(env, to.address(), amount);
+    }
+}
+
+/// Answers `transfer` and `balance`, but not `decimals`.
+#[contract]
+pub struct NotAToken;
+
+#[contractimpl]
+impl NotAToken {
+    pub fn balance(_env: Env, _id: Address) -> i128 {
+        0
+    }
+}
+
+#[test]
+fn test_dollar_limits_hold_for_tokens_with_other_than_seven_decimals() {
+    // The oracle says $0.25 a token. The agent may spend $10 a payment, so 40 tokens.
+    for decimals in [2u32, 6, 7, 8, 18] {
+        let f = setup_fixture();
+        let one = 10i128.pow(decimals);
+        let token = f.env.register(TokenWithDecimals, (decimals,));
+        let xlm = symbol_short!("XLM");
+        let s0 = sign_register_token(&f, &token, &xlm, 0, f.guardian_seed);
+        f.treasury.pq_register_token(&token, &xlm, &0, &s0);
+        assert_eq!(f.treasury.get_token_decimals(&token), Some(decimals));
+
+        let payer = Address::generate(&f.env);
+        TokenWithDecimalsClient::new(&f.env, &token).mint(&payer, &(10_000 * one));
+        let vault = MuxedAddress::from(f.treasury_id.clone());
+        f.treasury
+            .deposit_muxed(&payer, &vault, &token, &(10_000 * one));
+
+        let agent = Address::generate(&f.env);
+        let rcpt = Address::generate(&f.env);
+        let mut p = agent_policy(&f.env, &agent, &rcpt, 2_000_000);
+        p.daily_usd_cap_e7 = 150_000_000;
+        let s1 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &p, 1);
+        f.treasury.pq_set_agent_policy(&p, &1, &s1);
+
+        let to = MuxedAddress::from(rcpt.clone());
+        assert_eq!(
+            f.treasury
+                .try_agent_spend(&agent, &token, &to, &(41 * one), &xlm),
+            Err(Ok(TreasuryError::PerTxCapExceeded)),
+            "{decimals} decimals"
+        );
+        assert_eq!(
+            f.treasury
+                .agent_spend(&agent, &token, &to, &(40 * one), &xlm),
+            100_000_000
+        );
+        // $10 of $15 is gone: 21 tokens ($5.25) no longer fit, 20 do.
+        assert_eq!(
+            f.treasury
+                .try_agent_spend(&agent, &token, &to, &(21 * one), &xlm),
+            Err(Ok(TreasuryError::DailyCapExceeded))
+        );
+        f.treasury
+            .agent_spend(&agent, &token, &to, &(20 * one), &xlm);
+        assert_eq!(
+            TokenWithDecimalsClient::new(&f.env, &token).balance(&rcpt),
+            60 * one
+        );
+    }
+}
+
+#[test]
+fn test_a_token_that_hides_its_decimals_cannot_be_registered() {
+    let f = setup_fixture();
+    let xlm = symbol_short!("XLM");
+    for token in [
+        f.env.register(NotAToken, ()),
+        f.env.register(TokenWithDecimals, (31u32,)),
+    ] {
+        let sig = sign_register_token(&f, &token, &xlm, 0, f.guardian_seed);
+        assert_eq!(
+            f.treasury.try_pq_register_token(&token, &xlm, &0, &sig),
+            Err(Ok(TreasuryError::TokenDecimalsUnsupported))
+        );
+        assert_eq!(f.treasury.get_token_symbol(&token), None);
+        assert_eq!(f.treasury.get_token_decimals(&token), None);
+    }
+    // A refused registration does not use up the guardian's nonce.
+    assert_eq!(f.treasury.get_nonce(), 0);
+}
+
+#[test]
+fn test_an_allowed_recipient_does_not_open_its_sub_accounts() {
+    let f = setup_fixture();
+    let (k, plain) = setup_agent_key(&f, true);
+    let exchange = plain.address();
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    let pay = |to: &MuxedAddress| {
+        check_keys(
+            &f,
+            std::slice::from_ref(&sig),
+            vec![&f.env, transfer_ctx(&f, &f.token_id, to, 1_000_000)],
+        )
+    };
+    let spend = |to: &MuxedAddress| {
+        f.treasury
+            .try_agent_spend(
+                &k.address,
+                &f.token_id,
+                to,
+                &1_000_000,
+                &symbol_short!("XLM"),
+            )
+            .map(|_| ())
+            .map_err(|e| e.unwrap())
+    };
+    let ours = MuxedAddress::new(exchange.clone(), 7);
+    let somebody_elses = MuxedAddress::new(exchange.clone(), 8);
+    let refused = TreasuryError::PayeeIdNotAllowed;
+
+    // Listed as a plain address: neither path pays any sub-account behind it.
+    assert_eq!(pay(&plain), Ok(()));
+    assert_eq!(spend(&plain), Ok(()));
+    assert_eq!(pay(&somebody_elses), Err(Ok(refused)));
+    assert_eq!(spend(&somebody_elses), Err(refused));
+
+    // One sub-account named: that one, and no longer the exchange's own address.
+    set_payee_ids(&f, &k.address, &exchange, &[7], 1);
+    assert_eq!(
+        f.treasury.get_payee_ids(&k.address, &exchange),
+        vec![&f.env, 7u64]
+    );
+    assert_eq!(pay(&ours), Ok(()));
+    assert_eq!(spend(&ours), Ok(()));
+    for other in [&somebody_elses, &plain] {
+        assert_eq!(pay(other), Err(Ok(refused)));
+        assert_eq!(spend(other), Err(refused));
+    }
+
+    // The list belongs to this agent, and an empty one takes it away again.
+    let stranger = Address::generate(&f.env);
+    assert!(f.treasury.get_payee_ids(&stranger, &exchange).is_empty());
+    set_payee_ids(&f, &k.address, &exchange, &[], 2);
+    assert_eq!(pay(&plain), Ok(()));
+    assert_eq!(pay(&ours), Err(Ok(refused)));
+}
+
+#[test]
+fn test_payee_ids_need_the_guardian_and_are_bounded() {
+    let f = setup_fixture();
+    let agent = Address::generate(&f.env);
+    let payee = Address::generate(&f.env);
+    let ids = vec![&f.env, 7u64];
+    let wrong = sign_65(&f.env, [0x99; 32], &Bytes::new(&f.env));
+    assert_eq!(
+        f.treasury
+            .try_pq_set_payee_ids(&agent, &payee, &ids, &0, &wrong),
+        Err(Ok(TreasuryError::PqAuthFailed))
+    );
+    let many = Vec::from_iter(&f.env, 0u64..33);
+    assert_eq!(
+        f.treasury
+            .try_pq_set_payee_ids(&agent, &payee, &many, &0, &wrong),
+        Err(Ok(TreasuryError::TooManyPayeeIds))
+    );
+}
+
+#[test]
+fn test_guardian_approves_one_payment_beyond_the_limits() {
+    let f = setup_fixture();
+    let (k, _) = setup_agent_key(&f, true);
+    // Room for a payment above the agent's $10 limit: 60 XLM at $0.25 is $15.
+    deposit_for_agent(&f, 9_000_000_000, 4021);
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    let pay = |to: &MuxedAddress, amount: i128| {
+        check_keys(
+            &f,
+            std::slice::from_ref(&sig),
+            vec![&f.env, transfer_ctx(&f, &f.token_id, to, amount)],
+        )
+    };
+    let shop = MuxedAddress::new(Address::generate(&f.env), 12);
+    let amount = 600_000_000;
+    let not_listed = Err(Ok(TreasuryError::RecipientNotAllowlisted));
+    assert_eq!(pay(&shop, amount), not_listed);
+
+    approve_payment(&f, &k.address, &shop, amount, 1_003_600, 1);
+    let open = |f: &Fixture| {
+        f.treasury
+            .get_payment_approval(&k.address, &f.token_id, &shop, &amount)
+    };
+    assert_eq!(open(&f), Some(1_003_600));
+
+    // Anything but the approved payment is refused: one stroop more, or another sub-account.
+    assert_eq!(pay(&shop, amount + 1), not_listed);
+    let next_door = MuxedAddress::new(shop.address(), 13);
+    assert_eq!(pay(&next_door, amount), not_listed);
+
+    // The approved one goes through once, and leaves the agent's budget alone.
+    assert_eq!(pay(&shop, amount), Ok(()));
+    assert_tracked(&f, 7_000_000_000, 2_000_000_000, 400_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&k.address), 0);
+    assert_eq!(open(&f), None);
+    assert_eq!(pay(&shop, amount), not_listed);
+
+    // The same with `agent_spend`.
+    approve_payment(&f, &k.address, &shop, 300_000_000, 1_003_600, 2);
+    let xlm = symbol_short!("XLM");
+    let spend = || {
+        f.treasury
+            .try_agent_spend(&k.address, &f.token_id, &shop, &300_000_000, &xlm)
+            .map_err(|e| e.unwrap())
+    };
+    assert!(spend().is_ok());
+    assert_eq!(f.token.balance(&shop.address()), 300_000_000);
+    assert_eq!(f.treasury.get_agent_daily_spend(&k.address), 0);
+    assert_eq!(spend(), Err(TreasuryError::RecipientNotAllowlisted));
+}
+
+#[test]
+fn test_an_approval_pays_one_of_two_equal_payments_in_a_transaction() {
+    let f = setup_fixture();
+    let (k, _) = setup_agent_key(&f, true);
+    let shop = MuxedAddress::from(Address::generate(&f.env));
+    approve_payment(&f, &k.address, &shop, 1_000_000, 1_003_600, 1);
+    let twice = transfer_ctx(&f, &f.token_id, &shop, 1_000_000);
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    assert_eq!(
+        check_keys(&f, &[sig], vec![&f.env, twice.clone(), twice]),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+}
+
+#[test]
+fn test_an_approval_does_not_outlive_its_time_a_revocation_or_a_freeze() {
+    let f = setup_fixture();
+    let (k, _) = setup_agent_key(&f, true);
+    let shop = MuxedAddress::from(Address::generate(&f.env));
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    let pay = |amount: i128| {
+        check_keys(
+            &f,
+            std::slice::from_ref(&sig),
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &shop, amount)],
+        )
+    };
+
+    // Open for at most 7 days, and never into the past.
+    for until in [1_000_000u64, 999_999, 1_000_000 + 604_801] {
+        assert_eq!(
+            try_approve(&f, &approval(&f, &k.address, &shop, 1_000_000, until), 1),
+            Err(TreasuryError::InvalidValidity)
+        );
+    }
+
+    // More than AgentHot holds: the owner's yes does not reach the other buckets.
+    approve_payment(&f, &k.address, &shop, 100_000_001, 1_000_060, 1);
+    assert_eq!(
+        pay(100_000_001),
+        Err(Ok(TreasuryError::InsufficientBucketBalance))
+    );
+
+    approve_payment(&f, &k.address, &shop, 1_000_000, 1_000_060, 2);
+    f.env.ledger().set_timestamp(1_000_061);
+    assert_eq!(
+        pay(1_000_000),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+
+    approve_payment(&f, &k.address, &shop, 1_000_000, 1_003_600, 3);
+    let on = sign_action(
+        &f,
+        b"lockdown",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"),
+        4,
+    );
+    f.treasury.pq_activate_lockdown(&4, &on);
+    assert_eq!(pay(1_000_000), Err(Ok(TreasuryError::VaultLockedDown)));
+    let off = sign_action(
+        &f,
+        b"unlock",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_OFF"),
+        5,
+    );
+    f.treasury.pq_lift_lockdown(&5, &off);
+
+    let revoke = sign_action(&f, b"rev_agent", &k.address.clone().to_xdr(&f.env), 6);
+    f.treasury.pq_revoke_agent(&k.address, &6, &revoke);
+    assert!(pay(1_000_000).is_err());
 }

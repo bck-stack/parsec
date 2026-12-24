@@ -159,7 +159,7 @@ async function main() {
     });
     refusals.remember(x402VaultId, paid.payload.payload.transaction);
     const onLedger = async (payment, code) => {
-      const r = await refusals.record({ vaultId: x402VaultId, transactionXdr: payment.payload.payload.transaction, probe: async () => null });
+      const r = await refusals.record({ vaultId: x402VaultId, agent: agent.publicKey(), transactionXdr: payment.payload.payload.transaction, probe: async () => null });
       assert(r && r.errorCode === code, `expected a FAILED transaction with #${code}, got ${JSON.stringify(r)}`);
       console.log(`Refused on the ledger with #${code}: ${r.txHash}`);
       return { txHash: r.txHash, explorerUrl: r.explorerUrl };

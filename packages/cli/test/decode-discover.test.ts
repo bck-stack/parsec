@@ -1,9 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { PARSEC_CLI_COMMANDS } from "@parsec/sdk";
 import { cliHelpText, normalizeOrigin, parseMaxTokens, parseMaxUsd, runCliCommand } from "../src/cli.js";
 
-const VAULT_ALPHA = "CDHPTLV7JQKYQMK3WGUCOSOXTZ7G3QZIJAHARM6LWLFSJCUNMYGLFBPP";
-const SAMPLE_W_4021 = "WDHPTLV7JQKYQMK3WGUCOSOXTZ7G3QZIJAHARM6LWLFSJCUNMYGLEAAAAAAAAAAPWVFAS";
+const DEPLOYMENT = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../../deployments/testnet.json"), "utf8"));
+const VAULT_ALPHA: string = DEPLOYMENT.contracts.treasuryVaults[0];
+const SAMPLE_W_4021: string = DEPLOYMENT.sampleMuxedAddress;
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
 async function run(argv: string[], fetchImpl?: typeof fetch) {

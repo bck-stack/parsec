@@ -1,0 +1,11 @@
+{
+  "repo": "https://github.com/OpenZeppelin/stellar-contracts",
+  "rev": "bb10b0a51dd331e6cacb6adf7bf87b706e413a12",
+  "license": "MIT",
+  "build": "stellar contract build --package multisig-account-example && stellar contract build --package multisig-ed25519-verifier-example",
+  "builtOn": "Windows x64, stellar 30.1.0 (a build on another platform gives other hashes)",
+  "sha256": {
+    "multisig_account_example.wasm": "21a06bd63620b38d991055bd2ef2de0ae1a83f2c001dc3c92b59894ecd0e4432",
+    "multisig_ed25519_verifier_example.wasm": "6564b66d1f1965c0bd33cc85d72a3444b45ddeaeda2f6d4dbcf129320448b457"
+  }
+}

@@ -5,7 +5,7 @@
  */
 import { buildAgentPolicyScVal, buildPqActionMessage, buildPqKeyCommitmentScValStruct, buildPqSignatureScVal, signPqAction } from "../../packages/sdk/dist/index.js";
 
-/** Guardian-signed AgentPolicy for `agent` on `vaultId`: by default $1 per payment and $5 per day, one approved payee, one year. */
+/** Guardian-signed AgentPolicy for `agent` on `vaultId`: by default $1 per payment and $5 per day, one year. `payee` is one address or a list. */
 export async function registerAgent({ sdk, invoke, client, vaultKp, networkPassphrase, vaultId, agent, payee, perTxUsdCapE7 = 10_000_000n }) {
   const { hash, nativeToScVal } = sdk;
   const policy = buildAgentPolicyScVal({
@@ -13,7 +13,7 @@ export async function registerAgent({ sdk, invoke, client, vaultKp, networkPassp
     dailyUsdCapE7: 50_000_000n,
     perTxUsdCapE7,
     minIntervalSecs: 0n,
-    allowlist: [payee],
+    allowlist: [payee].flat(),
     expiresAt: BigInt(Math.floor(Date.now() / 1000)) + 86_400n * 365n,
     revoked: false,
     keySigns: true,

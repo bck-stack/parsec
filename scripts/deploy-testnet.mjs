@@ -25,6 +25,7 @@ import {
   signPqAction,
 } from "../packages/sdk/dist/index.js";
 import { registerAgent } from "./lib/hosted-keys.mjs";
+import { FOREIGN_SELLERS, readPrice } from "./lib/foreign-sellers.mjs";
 import { loadRecoveryPayloadModule } from "./lib/load-recovery-payload.mjs";
 import { fleetAgentKeys } from "../apps/api/dist/fleet-run.js";
 import { deriveServerKeypair, deriveServerSeed } from "../apps/api/dist/server-keys.js";
@@ -60,6 +61,8 @@ const REFLECTOR_STALENESS_SECS = 3_600;
 const REDSTONE_STALENESS_SECS = 90_000;
 const MIN_ORACLE_QUORUM = 2;
 const MAX_ORACLE_DEVIATION_BPS = 500;
+/** Test USDC the sponsor buys on the Testnet exchange for the vaults that pay other companies. */
+const TESTNET_USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
 /** Showcase vaults (Alpha, Beta, Gamma) plus empty fleet members that prove the O(1) lockdown. */
 const SHOWCASE_VAULTS = 3;
 const FLEET_SIZE = 25;
@@ -125,6 +128,29 @@ async function fundWithFriendbot(server, publicKey) {
     await new Promise((r) => setTimeout(r, 1000));
   }
   throw new Error(`Friendbot-funded account ${publicKey} is not visible on Soroban RPC yet`);
+}
+
+/** Makes sure the sponsor accepts and holds test USDC, bought with test XLM on the Testnet exchange. */
+async function buyTestUsdc(server, kp, amount) {
+  const held = await server.getTrustline(kp.publicKey(), TESTNET_USDC).catch(() => null);
+  if (held && BigInt(held.balance.toString()) >= BigInt(amount) * 10_000_000n) return;
+  const tx = new TransactionBuilder(await server.getAccount(kp.publicKey()), { fee: "100000", networkPassphrase: NETWORK_PASSPHRASE })
+    .addOperation(Operation.changeTrust({ asset: TESTNET_USDC }))
+    .addOperation(
+      Operation.pathPaymentStrictReceive({
+        sendAsset: Asset.native(),
+        sendMax: "200",
+        destination: kp.publicKey(),
+        destAsset: TESTNET_USDC,
+        destAmount: amount,
+      })
+    )
+    .setTimeout(60)
+    .build();
+  tx.sign(kp);
+  const sent = await server.sendTransaction(tx);
+  const res = await waitForTx(server, sent.hash);
+  if (res.status !== "SUCCESS") throw new Error(`Buying test USDC failed: ${sent.hash} ${res.status}`);
 }
 
 /**
@@ -422,6 +448,7 @@ async function main() {
   const mppEdPkBytes = new Uint8Array(StrKey.decodeEd25519PublicKey(mppEdKp.publicKey()));
 
   const recentTxs = [];
+  const foreignSellers = [];
   const proofs = {};
   function record(key, label, txHash, extra = {}) {
     const entry = {
@@ -436,9 +463,9 @@ async function main() {
     console.log(`  [proof] ${label}: ${txHash}`);
   }
 
-  // 1. Upload all 6 WASMs
+  // 1. Upload every WASM. The kill switch is only uploaded: each owner opens an instance of their own.
   const wasmDir = path.join(ROOT, "target/wasm32v1-none/release");
-  console.log("Uploading 6 Soroban WASMs to Stellar Testnet...");
+  console.log("Uploading the Soroban WASMs to Stellar Testnet...");
   const wasmHashes = {
     priceGuard: stellarUpload(path.join(wasmDir, "parsec_price_guard.wasm")),
     treasury: stellarUpload(path.join(wasmDir, "parsec_treasury.wasm")),
@@ -446,6 +473,8 @@ async function main() {
     channel: stellarUpload(path.join(wasmDir, "parsec_channel.wasm")),
     fleetManager: stellarUpload(path.join(wasmDir, "parsec_fleet_manager.wasm")),
     redstoneAdapter: stellarUpload(path.join(wasmDir, "parsec_redstone_adapter.wasm")),
+    killSwitch: stellarUpload(path.join(wasmDir, "parsec_kill_switch.wasm")),
+    batch: stellarUpload(path.join(wasmDir, "parsec_batch.wasm")),
   };
   console.log("WASM Hashes:", wasmHashes);
 
@@ -482,11 +511,15 @@ async function main() {
     wasmHashes.treasury,
     "--lockdown_wasm_hash",
     wasmHashes.lockdown,
-    // 14 days: no fleet upgrade proposed during judging can execute before review ends.
+    // 14 days: whoever holds a vault has two weeks to see a proposed upgrade before it runs.
     "--timelock_secs",
     String(FLEET_UPGRADE_TIMELOCK_SECS),
   ]);
   console.log("parsec-fleet-manager:", fleetManagerId);
+
+  // parsec-batch opens self-service wallets: it runs a list of deploys and calls in one transaction.
+  const batchId = stellarDeploy(wasmHashes.batch, []);
+  console.log("parsec-batch:", batchId);
 
   const client = new ParsecRpcClient({
     rpcUrl: RPC_URL,
@@ -639,8 +672,9 @@ async function main() {
     record(null, `deposit_muxed (Vault ${vi === 0 ? "Beta" : "Gamma"} W... #4021, 5 XLM -> 70/20/10)`, txHash);
   }
 
-  // 6c. Fund the x402 vault (100 XLM -> 70/20/10) and register the agent with a merchant-only
-  // allowlist, $1 per payment and $5 per day.
+  // 6c. Fund the x402 vault (100 XLM and 10 USDC -> 70/20/10) and register its two agents, $1 per
+  // payment and $5 per day. The hosted agent may also buy from two sellers that have nothing to do
+  // with Parsec, so the vault is seen paying strangers through their own facilitators.
   {
     const { txHash } = await invoke(server, kp, x402VaultId, "deposit_muxed", [
       Address.fromString(sponsor).toScVal(),
@@ -649,6 +683,15 @@ async function main() {
       nativeToScVal(1_000_000_000n, { type: "i128" }),
     ]);
     record(null, "deposit_muxed (x402 vault W... #4021, 100 XLM -> 70/20/10)", txHash);
+    await buyTestUsdc(server, kp, "20");
+    const usdc = await invoke(server, kp, x402VaultId, "deposit_muxed", [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(encodeSubAccountAddress(x402VaultId, 4021)).toScVal(),
+      Address.fromString(USDC_SAC_ID).toScVal(),
+      nativeToScVal(100_000_000n, { type: "i128" }),
+    ]);
+    record(null, "deposit_muxed (x402 vault W... #4021, 10 USDC -> 70/20/10)", usdc.txHash);
+    for (const seller of FOREIGN_SELLERS) foreignSellers.push({ ...seller, payTo: (await readPrice(seller.url)).payTo });
     const policy = buildAgentPolicyScVal({
       agent,
       dailyUsdCapE7: 50_000_000n, // $5.00
@@ -674,9 +717,9 @@ async function main() {
       networkPassphrase: NETWORK_PASSPHRASE,
       vaultId: x402VaultId,
       agent: hostedAgent,
-      payee: merchant,
+      payee: [merchant, ...foreignSellers.map((s) => s.payTo)],
     });
-    record(null, "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant)", hosted.txHash);
+    record(null, "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant and two outside sellers)", hosted.txHash);
   }
 
   // 7. ML-DSA-65 signed pq_set_agent_policy + one bounded agent_spend proof
@@ -1232,6 +1275,8 @@ async function main() {
     mppCommitmentPkHex: bytesToHex(mppEdPkBytes),
     // Independent payee of the agent payments (public key only).
     merchantPublicKey: merchant,
+    // Sellers run by others, with the address their 402 answer named at deployment.
+    foreignSellers,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
     fleetSize: fleetVaults.length,
     fleetLockdownCpu: { vaults3: lockdownCpuAt3, vaults25: mldsaLockdownCpu },
@@ -1250,6 +1295,7 @@ async function main() {
       treasuryVaults: vaults,
       fleetVaults,
       x402VaultId,
+      batchId,
       redstoneAdapterId,
       redstoneMultiFeedId: REDSTONE_MULTI_FEED_ID,
       xlmSacId: XLM_SAC_ID,

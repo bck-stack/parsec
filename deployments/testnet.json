@@ -2,46 +2,60 @@
   "network": "testnet",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "networkPassphrase": "Test SDF Network ; September 2015",
-  "deployedAt": "2026-12-24T05:55:01.753Z",
+  "deployedAt": "2026-12-24T14:25:58.644Z",
   "sponsorPublicKey": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
   "agentPublicKey": "GBFF37AEY5WXXVUDY56T3KL2KSATS2AA36DD57LB6K4NH6FJM35HRKBM",
   "hostedAgentPublicKey": "GBSRMF2OUBQF7OF3RUFURQRVIJWXR6VEO4RHOCZUXZPS67CJGHJ7TPHR",
   "fleetAgents": [
     {
-      "vaultId": "CAPPVJ3OGTLRLMAUKWDKF2Z6JA2DYD3GSDZOZH3NGX7IBONKOC4KQA3J",
+      "vaultId": "CDG5SZVZOGQ3VK2R2T3IUD2KR7Z7MROXRZI6VAM25XNOE7T2G6HWVUFC",
       "agent": "GCLF7NV6EAVCXU3BI7M55LY2XB4NW6OQ4QHCSU2VZMRTPWH2NORMNC3K"
     },
     {
-      "vaultId": "CDCRFU32Z2QTD6ROVZLSYKZBGP3YNHDXTK737IOLWYENF7EHLKCQMSZE",
+      "vaultId": "CA2ZHX2D7O6POYCKFKCAF4CPMYGC3BP6JRGUH4WT4OPSZDEDSDDDAHPN",
       "agent": "GC7K2JSCKA7QXQ6WUJNT5SKCHFWVLEHPKWIZKZFROBSWLDQZL3ZPEXTN"
     },
     {
-      "vaultId": "CAQUAWZPAAVNT5WOKQCC7XJAOBVWULLI5SALX3PNKR7ZNUO43XPRWQS4",
+      "vaultId": "CCYVZPWFRZQP6MY3IK6WVYPKGOYHOXU7F2FJ3JINBQALKJUUUMQUE35A",
       "agent": "GALO7TQQ3EHLKLYSB34HPWWSZ6H2RFARH6M2ZJVBT2BK7RAW6JEM56RZ"
     },
     {
-      "vaultId": "CBLWFRRXF2SPUXKGMR2YUPGUQEN4CYYKQL3GRDZ7LY4FT4SBWJEK36EC",
+      "vaultId": "CCSAHRSG2HZHLMJ4RP6GVM5OOYLOVBQNFRVC7FOI55XHU5JOYSK34G36",
       "agent": "GABA6G7MMJ7OENFGPEAWGJWYNBMDPGB2Q7J2QVXZY2DH4SBEFTTCXIIT"
     },
     {
-      "vaultId": "CDQ4KVDXU4TZUFIW24CDBDAFPQXWHW5F3CC7TIEZMRJHWIQSXDIMMIC2",
+      "vaultId": "CBOQ7O3PO5Z5OYYYPYM73J22D7VODIYO5H2I42YABNUJZZLBRV2KSZCR",
       "agent": "GAJ26GG2UGHCGVUKSFVIVUW2CAPGKYTPP5AQ3AW7B4O53UJWGPGNXXYU"
     },
     {
-      "vaultId": "CDXFRBVJMUQJQGXIKHVJNBQPYFAQEUILFORA5ZUKNJGHJHNKJZRZCYSX",
+      "vaultId": "CC6BVIQ2MCGFFHLKZ4R3QT5MPQNYUC5TLPKEB3KHZRQJNYBHENM6NICA",
       "agent": "GAB6CY7CVQHRBDATW2M2XMX2CKMLDJRJMBZSBAK5NAYWQCQGONUPK77E"
     },
     {
-      "vaultId": "CAQSC6FOKFJLPQOOOQQ7NMEUZRH2Z5IUGYCGFH5XCPT56JVVPMBCX5IF",
+      "vaultId": "CBVENNP5QKGZNUIGKJKPHMSIHOVXYRPRFNSMO7XB3AJPKZNHCLPOUAIP",
       "agent": "GB62PB66P2X5T5DGX7S2XJJIZRXRWTXY6TTCWBIIW5NGNSBZWBRHYVNK"
     },
     {
-      "vaultId": "CB3T5ADNXJDRS3K4PH7NYCPACL3BFQZJNCA5OWEHK4AFDIWEIEFV64D3",
+      "vaultId": "CDXQY2TCNOZ4MEDRZX3RYF4SDE5R76FY4TTXOBAADU4XZZU5PLHDSCH3",
       "agent": "GDYJHIXS74476VP4W2NMY5YD7LHQN77FTR2GBFUCDJSIEBAUJZKKMNTX"
     }
   ],
   "mppCommitmentPkHex": "3c1e5b56cd9f4a8e58e2b177efc1002134975fcebf8f039e2f6fd07ba3b7d85a",
   "merchantPublicKey": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX",
+  "foreignSellers": [
+    {
+      "name": "SorobanScan",
+      "what": "live XLM price",
+      "url": "https://prices-api.sorobanscan.com/x402/v1/assets/native/price",
+      "payTo": "GCH5WHIRNCHA2J23YDM2O2SYDBCAHUJ6YKTLM74FEI7DV4IOJR4N5WEN"
+    },
+    {
+      "name": "Qustody",
+      "what": "post-quantum readiness brief",
+      "url": "https://qustody-site.vercel.app/api/paid/pq-brief",
+      "payTo": "GD7NL4VGMHTTMLICSPSEOJXZRJRFDWOQ47BFNDM2WDMHVX43J5NXXNPR"
+    }
+  ],
   "mldsaLockdownCpuInstructions": 3963646,
   "fleetSize": 25,
   "fleetLockdownCpu": {
@@ -60,43 +74,44 @@
   "guardianPkHashHex": "e3efc14199a75bbcc1d417ba17f06df6e0a5eb565da734340f86a55a3f1720a9",
   "fleetUpgradeTimelockSecs": 1209600,
   "contracts": {
-    "priceGuardId": "CBWVNNEY3KTIQPQWGO4RARHUUM3YN3POBMU3SZS3QIJCYDLMYNJGGU6G",
-    "fleetManagerId": "CBE7ZHRCRDE5MZZUDCKKN4AQRPCYXIE6PW7MPHEA6WLL5VVX2QQAHSNT",
-    "channelId": "CC735LHNY7AGSZDLGIJFGPMK7ONDXNHEBGOU7JK6LUWIPNDTQTK2SQ3K",
+    "priceGuardId": "CANRWFD5IN5KNCKMJZ73AJMJYXAFPNYYIGVJFYDDRA5XRWLQN67U3AZA",
+    "fleetManagerId": "CAC4CEELKB4FTJ7FLEONPNHONE5MRI2ZYFD63U2MAGHSAWINX7WVKRDQ",
+    "channelId": "CDDOQZ4LKU7PJWG3N7ZZ24LVM463WOWL4EHKU3UA62CGVI7UC2ZHS2HC",
     "treasuryVaults": [
-      "CDHPTLV7JQKYQMK3WGUCOSOXTZ7G3QZIJAHARM6LWLFSJCUNMYGLFBPP",
-      "CDMYBKRGMBMYLC54RRXCXZYABSH437JCLAZ2RBCFD5BTGPRVXPXGOW2R",
-      "CCDWTYWZKLH527JPJC4ON4Q4MXIK4GEF42IIQ7DXNGWO46JX753ECKT5"
+      "CDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6UVN",
+      "CAXT3BYN4ZQTVUE7SZB3G2FAS4CR7U6MEEFJEKJYAZIPTNEA57W5WI3B",
+      "CAHSIFRDCLYPTON3HONW4NVAL7XNXBZYQ7S7S6GIMZO4NZXQZQ353OGN"
     ],
     "fleetVaults": [
-      "CDHPTLV7JQKYQMK3WGUCOSOXTZ7G3QZIJAHARM6LWLFSJCUNMYGLFBPP",
-      "CDMYBKRGMBMYLC54RRXCXZYABSH437JCLAZ2RBCFD5BTGPRVXPXGOW2R",
-      "CCDWTYWZKLH527JPJC4ON4Q4MXIK4GEF42IIQ7DXNGWO46JX753ECKT5",
-      "CAPPVJ3OGTLRLMAUKWDKF2Z6JA2DYD3GSDZOZH3NGX7IBONKOC4KQA3J",
-      "CDCRFU32Z2QTD6ROVZLSYKZBGP3YNHDXTK737IOLWYENF7EHLKCQMSZE",
-      "CAQUAWZPAAVNT5WOKQCC7XJAOBVWULLI5SALX3PNKR7ZNUO43XPRWQS4",
-      "CBLWFRRXF2SPUXKGMR2YUPGUQEN4CYYKQL3GRDZ7LY4FT4SBWJEK36EC",
-      "CDQ4KVDXU4TZUFIW24CDBDAFPQXWHW5F3CC7TIEZMRJHWIQSXDIMMIC2",
-      "CDXFRBVJMUQJQGXIKHVJNBQPYFAQEUILFORA5ZUKNJGHJHNKJZRZCYSX",
-      "CAQSC6FOKFJLPQOOOQQ7NMEUZRH2Z5IUGYCGFH5XCPT56JVVPMBCX5IF",
-      "CB3T5ADNXJDRS3K4PH7NYCPACL3BFQZJNCA5OWEHK4AFDIWEIEFV64D3",
-      "CASKYP7D33Z2NZZE7IMOG7UEY5JCGCZMLBRWLCWXJEROKHKUIJOVGRJ3",
-      "CCFNFS7XPVAHFFOEBNKP5KYIFJ5B5MSPPXQCGIY7MJ43AS4KD7LDM6HV",
-      "CB2J6SQWJ7TD4ZCJMDA63HYH5QJKFF2DPF5IFDHJXVY7EFVIMXOHXZIB",
-      "CDPHTVEITVRCERHEAYI6SP3EWCA5TWMJ573VDGTNRGOPPMTAFYC4PHCP",
-      "CAOUILFXYXAILOJUZW5K6YFNRL5KGPPGFCMMZKVJOFCSTGX5LU5M6XLE",
-      "CB6SG6UNJGGOHJZCX22LURRWTQW4XGCSX6KDNWQ5XBDAC3YI5TEX5YZI",
-      "CD2EQLS34XAHF6MU7U6JUGFZ23CI2A6MUM7LDVAC4NZ5P7ITBG7DMA3E",
-      "CDRRMTTZ6ELP4TL3FBQAXTRMQJNZSSDOERZGZLRHIELQJLTKZ6QVQQFD",
-      "CDRE5W33SYR5VLONE37PLE5YGA7W2DUNQWGBSGGRFZSAJICZMALQAUSP",
-      "CCKEIHAT6YO5N3C2YJGXXMXMH6HU4GIXB5UTDSGPZPOSE3YJK4ZLGZYV",
-      "CDCSHT2JZJMH32MOAALMC3XWW53Q3JRBBLUCA2PKH3I3T7WOKOWDHBSH",
-      "CAWZ32E2BR3S5YJJXI5MVVYNCJPDIIHDVDITU7LF3ID3OEXY73YGRQZD",
-      "CA7BKBC7RXYJR2BZ35XDABAG62TX6JW5ZGN3M2XI6RHS3D7DQ2HAJJ3P",
-      "CAZEIC2RGL5UJI4E64LA72Q2HKQEA5NG4GPU7Y5BSI22G5VTYIEOJAWG"
+      "CDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6UVN",
+      "CAXT3BYN4ZQTVUE7SZB3G2FAS4CR7U6MEEFJEKJYAZIPTNEA57W5WI3B",
+      "CAHSIFRDCLYPTON3HONW4NVAL7XNXBZYQ7S7S6GIMZO4NZXQZQ353OGN",
+      "CDG5SZVZOGQ3VK2R2T3IUD2KR7Z7MROXRZI6VAM25XNOE7T2G6HWVUFC",
+      "CA2ZHX2D7O6POYCKFKCAF4CPMYGC3BP6JRGUH4WT4OPSZDEDSDDDAHPN",
+      "CCYVZPWFRZQP6MY3IK6WVYPKGOYHOXU7F2FJ3JINBQALKJUUUMQUE35A",
+      "CCSAHRSG2HZHLMJ4RP6GVM5OOYLOVBQNFRVC7FOI55XHU5JOYSK34G36",
+      "CBOQ7O3PO5Z5OYYYPYM73J22D7VODIYO5H2I42YABNUJZZLBRV2KSZCR",
+      "CC6BVIQ2MCGFFHLKZ4R3QT5MPQNYUC5TLPKEB3KHZRQJNYBHENM6NICA",
+      "CBVENNP5QKGZNUIGKJKPHMSIHOVXYRPRFNSMO7XB3AJPKZNHCLPOUAIP",
+      "CDXQY2TCNOZ4MEDRZX3RYF4SDE5R76FY4TTXOBAADU4XZZU5PLHDSCH3",
+      "CBFCYO3TDLYLUSH2DPXJGJFO5BRHB7SLEFPYDV2CQNKFEMJPVN4B6QYQ",
+      "CDCDIW3N4JJ2OEB72TEOB5I4FWVHR4QC63QLEVDS3DSA7WFXCZ5TFEOW",
+      "CDZI2OZC5BJQ3H7DXHFXIX76EYSJNYFXTKYMYIHCJCVQF6KQUFET7YAC",
+      "CBUM6AFNRFXHLZYYTQXKD4P6XHHO5OXWJTXOQSP6BECU2YZA3S5ICZPH",
+      "CDVVIWIRBV3GUCJZIKNKJWV4O3T73WRPNWCZQGZOLAPVU2PG625LTSFR",
+      "CAXZ44LQZCZEPHQDC26RYSL5LPRZ3AO4FPMZWD4KCR5YHWZWEHVYVJ6W",
+      "CB7NNUWZWMA6Q5PSD6JVLKCUMG3KK567AMNYK5QTQ7PMTO7OSUVTPPOC",
+      "CBZC22WUXGWAJRCAZNZ5YITXGP75BMIEDJ5IWRNC2R7QBISVBQPY5BHG",
+      "CATZUMRAHXJZS63S4NXXJC5H4J67D5YR7JQMQJHLTTVWA3NPTLICBWMO",
+      "CCG774VU46X4BW4CJ3S6EXRFU52ULB3ZJRPGDFPRAFJKQ6Q2IP4J3OJ2",
+      "CAFGG673EQHDFHTPCKZOP7EJN4C6UVQGQML5HF7MLTTV3XTBI5VXS2AG",
+      "CCQWYN2LHHJY3D54FQDR4M5DN3SBMJO6AWWXA2IYHDFBY63RELK64D3M",
+      "CD2RL47ASEITG3OZFYPMJAYTFDEMIGP253MPM5VHSOGL3AVPUUQAYKHB",
+      "CBB6NEVRZB2POJJHRBF37TWXWMKONKPRA2AACSQ674O5R7GDQOUWOL7H"
     ],
-    "x402VaultId": "CCJR4ZLMJNKZF7TC46Z4MGYPN2DL73HOCIBSJAC6A3RJW4VX4QEYR4Q7",
-    "redstoneAdapterId": "CAAXN7FVEXHBEMCRJ3P3Z56M6B3FXGOGY4H4OJUFVYXYZQ544DGHKPR6",
+    "x402VaultId": "CDDYKMPWSVDV2ZEEYCHLSEWPC2NB6NQX5Z2VZN25X2J6NY5YDILH6Y7E",
+    "batchId": "CA7I574TQPR2F5KPAVA4ZGMPPEXMGYHDUDY2HZIW2CS4DMFGLYY7OJHT",
+    "redstoneAdapterId": "CBMHUHI3QNFXKUQ6OQKK2WHCFFQI52FSIS2ZW4MYPA6OCIE4CZQOQEGI",
     "redstoneMultiFeedId": "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3",
     "xlmSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
     "usdcSacId": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
@@ -104,13 +119,15 @@
   },
   "wasmHashes": {
     "priceGuard": "48c5d51f91f9f9210cd9a1d6e193819381c4a92513f6ecabdb53fc4321591d71",
-    "treasury": "0308ab3b4b30bb25fd34a8f001965fc1df7886ddf18883dbecb2638b8f3268a6",
+    "treasury": "7304556c3572f711b7e8aed5a7c4184760b7ad7a9918ba02ed9a5c4c053e372e",
     "lockdown": "b3bb09427a39fe4e17aadb12a2fea60f695d22066c52b434ff8a47e5fcef7c6d",
     "channel": "6ea8291e6a821075ae7043671e83b59873c24d4816046e8e0b3016a899fcd9e3",
     "fleetManager": "3e01f55583594119052984aa45968eee0feadf3b1c3c35f27a0c6908cac97101",
-    "redstoneAdapter": "bbcb17a9d5df38bc4b3a5df649c9eedc537489e291a39fbc892fc8c681b8d7f5"
+    "redstoneAdapter": "bbcb17a9d5df38bc4b3a5df649c9eedc537489e291a39fbc892fc8c681b8d7f5",
+    "killSwitch": "980c58732b9620fc294b378f3d0eeae669b8241c4750fb3b5a68b72219cd022a",
+    "batch": "1797d9d3a52e338199eb9bf46f37e9a90d63bf19392ab31245adec8fa9ae4323"
   },
-  "sampleMuxedAddress": "WDHPTLV7JQKYQMK3WGUCOSOXTZ7G3QZIJAHARM6LWLFSJCUNMYGLEAAAAAAAAAAPWVFAS",
+  "sampleMuxedAddress": "WDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6AAAAAAAAAAPWULCQ",
   "activeChannelId": "1",
   "lockdownVerification": {
     "vaultAlphaIsLockdownImage": true,
@@ -136,38 +153,38 @@
   "proofs": {
     "depositMuxed": {
       "label": "deposit_muxed (W... #4021, 30 XLM -> 70/20/10)",
-      "txHash": "506d234ca69d2c1c9b5c6a0f43e5dc7d8e4d469ba1916d115d46dc536fcdd3c5",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/506d234ca69d2c1c9b5c6a0f43e5dc7d8e4d469ba1916d115d46dc536fcdd3c5",
-      "timestamp": "2026-12-24T05:48:10.515Z"
+      "txHash": "bc9f4f84d438fd1e25b862ab19bcdf7d54c6ac5a1770fb09c00d9cac9a5ee58e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bc9f4f84d438fd1e25b862ab19bcdf7d54c6ac5a1770fb09c00d9cac9a5ee58e",
+      "timestamp": "2026-12-24T14:18:51.488Z"
     },
     "setAgentPolicy": {
       "label": "pq_set_agent_policy (ML-DSA-65, $1/tx, $5/day)",
-      "txHash": "7f52d812e620898bd74d357eb509403cc420c2fd322ee939357d4e04fdedb3af",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7f52d812e620898bd74d357eb509403cc420c2fd322ee939357d4e04fdedb3af",
-      "timestamp": "2026-12-24T05:48:40.568Z"
+      "txHash": "4c51af43b567d905eefb3ae147f898f684f7658bd26a657d5786dc5c9ad66f18",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4c51af43b567d905eefb3ae147f898f684f7658bd26a657d5786dc5c9ad66f18",
+      "timestamp": "2026-12-24T14:19:31.588Z"
     },
     "agentSpend": {
       "label": "agent_spend (0.01 XLM -> merchant, two-oracle USD cap)",
-      "txHash": "4449703c4593f0efc090b19681423030eb008737c6063b8578fe6e40cb201fbc",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4449703c4593f0efc090b19681423030eb008737c6063b8578fe6e40cb201fbc",
-      "timestamp": "2026-12-24T05:48:45.227Z",
-      "usdE7": "11512"
+      "txHash": "cdf29e22aee15ef0eba3df31c570820ea25b748b285b729f8c2e9ff494bbb857",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/cdf29e22aee15ef0eba3df31c570820ea25b748b285b729f8c2e9ff494bbb857",
+      "timestamp": "2026-12-24T14:19:36.243Z",
+      "usdE7": "11790"
     },
     "delegatedAgentSpend": {
       "label": "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted merchant, authorized by separate CAP-71 agent key, 0.01 XLM)",
-      "txHash": "f9969cf29f3ad06f497e527bdf1c3bc499b6e2281edfefb96e823ae9ded9b0f4",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f9969cf29f3ad06f497e527bdf1c3bc499b6e2281edfefb96e823ae9ded9b0f4",
-      "timestamp": "2026-12-24T05:49:00.261Z",
-      "usdE7": "11512",
-      "cpuInstructions": 12301606,
+      "txHash": "78c02240230fd8ae7e809858592bac47a69df42eebe7373a70cc6b6b1f5b086c",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/78c02240230fd8ae7e809858592bac47a69df42eebe7373a70cc6b6b1f5b086c",
+      "timestamp": "2026-12-24T14:19:51.469Z",
+      "usdE7": "11790",
+      "cpuInstructions": 13024143,
       "delegate": "GBFF37AEY5WXXVUDY56T3KL2KSATS2AA36DD57LB6K4NH6FJM35HRKBM"
     },
     "delegatedSacTransfer": {
       "label": "Proof #13: Live CAP-71 delegated XLM SAC.transfer authorized by ParsecTreasury::__check_auth (Vault Alpha -> allowlisted merchant, 0.05 XLM, x402 smart-account shape)",
-      "txHash": "baab9536c4e67e32734b1e28caecf73d75057b919fb10fb1f005e8473e6f46eb",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/baab9536c4e67e32734b1e28caecf73d75057b919fb10fb1f005e8473e6f46eb",
-      "timestamp": "2026-12-24T05:49:05.694Z",
-      "cpuInstructions": 7233566,
+      "txHash": "8244cd4e7023499cb0b7655fd3995b2fd717e0b0d732dfb2f0aeaef234f3817b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8244cd4e7023499cb0b7655fd3995b2fd717e0b0d732dfb2f0aeaef234f3817b",
+      "timestamp": "2026-12-24T14:19:57.136Z",
+      "cpuInstructions": 7648736,
       "delegate": "GBFF37AEY5WXXVUDY56T3KL2KSATS2AA36DD57LB6K4NH6FJM35HRKBM",
       "amountStroops": "500000",
       "recipient": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX",
@@ -178,28 +195,28 @@
     },
     "openChannel": {
       "label": "open_channel #1",
-      "txHash": "ebcb7d1cedc088021c2560a538009dd440d2213e2dbdb691c3ff92fc67e20c11",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ebcb7d1cedc088021c2560a538009dd440d2213e2dbdb691c3ff92fc67e20c11",
-      "timestamp": "2026-12-24T05:49:15.248Z"
+      "txHash": "6a387dfc79823af3a7be12732a6a880e8d5d8e749f8c49d8437d319941624963",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6a387dfc79823af3a7be12732a6a880e8d5d8e749f8c49d8437d319941624963",
+      "timestamp": "2026-12-24T14:20:06.102Z"
     },
     "settleVoucher": {
       "label": "settle_voucher (10-token stream -> W... #4021)",
-      "txHash": "43734776f692cd6fa87d32d262ec97112b06fdbec805bd121cd58e5ce8e70abc",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/43734776f692cd6fa87d32d262ec97112b06fdbec805bd121cd58e5ce8e70abc",
-      "timestamp": "2026-12-24T05:49:21.321Z",
+      "txHash": "c55ddf82d8a075b8c7819e0b7dfd675b19b8f0482d66f29f2699ee62fc0e9481",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c55ddf82d8a075b8c7819e0b7dfd675b19b8f0482d66f29f2699ee62fc0e9481",
+      "timestamp": "2026-12-24T14:20:10.896Z",
       "deltaStroops": "100000"
     },
     "reconcile": {
       "label": "reconcile_direct_muxed_deposit (DefaultSplit 70/20/10)",
-      "txHash": "2bece65747228635eb40fdce39c7d8cab0617198dbde6e0f5f0273902dd1b950",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2bece65747228635eb40fdce39c7d8cab0617198dbde6e0f5f0273902dd1b950",
-      "timestamp": "2026-12-24T05:49:25.993Z"
+      "txHash": "e4eac281f35a1f78f3fdc9dfd4675e48bfe2d5d7b6242a2183c2958212eab3f3",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e4eac281f35a1f78f3fdc9dfd4675e48bfe2d5d7b6242a2183c2958212eab3f3",
+      "timestamp": "2026-12-24T14:20:16.933Z"
     },
     "pqWithdraw": {
       "label": "pq_withdraw (ML-DSA-65, 0.1 XLM ColdPq -> sponsor)",
-      "txHash": "f5b3bddf1a5bc096b8679ad26b89f1fcad63819f2315999f92563b0b48cb3528",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f5b3bddf1a5bc096b8679ad26b89f1fcad63819f2315999f92563b0b48cb3528",
-      "timestamp": "2026-12-24T05:49:31.391Z",
+      "txHash": "68b4337b648a48ccc687a8eeea33884ac7ab97e0087741ff9d11eb262aa1c8c5",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/68b4337b648a48ccc687a8eeea33884ac7ab97e0087741ff9d11eb262aa1c8c5",
+      "timestamp": "2026-12-24T14:20:20.952Z",
       "payloadHashHex": "b7faeb79ab4552b04ea5427315a95977f18a292a92b6578cb8dfc16eed59b21a",
       "withdrawParams": {
         "recipient": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
@@ -210,9 +227,9 @@
     },
     "pqWithdrawRecoveryCli": {
       "label": "pq_withdraw via parsec-recovery.html CLI command (stellar 30.1.0)",
-      "txHash": "5aa82c5e2032ef06f1c10feee61fe2255894239c015a944a44d258c2204b49e9",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5aa82c5e2032ef06f1c10feee61fe2255894239c015a944a44d258c2204b49e9",
-      "timestamp": "2026-12-24T05:49:36.630Z",
+      "txHash": "b6972a881db93e1bb3a2bc5e49352650dfcd616a06c562f181c08dbb921d9862",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b6972a881db93e1bb3a2bc5e49352650dfcd616a06c562f181c08dbb921d9862",
+      "timestamp": "2026-12-24T14:20:26.529Z",
       "payloadHashHex": "b7faeb79ab4552b04ea5427315a95977f18a292a92b6578cb8dfc16eed59b21a",
       "withdrawParams": {
         "recipient": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
@@ -223,33 +240,55 @@
     },
     "activateFleetLockdown": {
       "label": "activate_fleet_lockdown (ML-DSA-65, 25 vaults, 1 ledger)",
-      "txHash": "2edda254dc7cd5a0d196f8f3ce5eac286e05a8959224264bc2d6e2583ec769d2",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2edda254dc7cd5a0d196f8f3ce5eac286e05a8959224264bc2d6e2583ec769d2",
-      "timestamp": "2026-12-24T05:51:30.556Z",
+      "txHash": "01cfea7d39d5404621073dcac8587b39696c29be6c04ceaa717b0b8b328a5868",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/01cfea7d39d5404621073dcac8587b39696c29be6c04ceaa717b0b8b328a5868",
+      "timestamp": "2026-12-24T14:22:21.535Z",
       "cpuInstructions": 3963646
     },
     "restoreFleetNormal": {
       "label": "restore_fleet_normal (ML-DSA-65, 25 vaults restored)",
-      "txHash": "0a00b6a525aa74ede7804432a36aaa6b649a6eb6ebe2610e5a5ea974ac865f0b",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0a00b6a525aa74ede7804432a36aaa6b649a6eb6ebe2610e5a5ea974ac865f0b",
-      "timestamp": "2026-12-24T05:51:40.400Z",
-      "cpuInstructions": 3970721
+      "txHash": "25037b8c667bd3b9de290a2406d87d4ccc8b13ac839001f7856d602e60eafc15",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/25037b8c667bd3b9de290a2406d87d4ccc8b13ac839001f7856d602e60eafc15",
+      "timestamp": "2026-12-24T14:22:30.923Z",
+      "cpuInstructions": 3973098
     },
-    "customAccountCheckAuth": {
-      "label": "CustomAccount __check_auth (CAP-87 ML-DSA-65 on Vault Alpha)",
-      "txHash": "e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91",
-      "timestamp": "2026-12-24T05:55:35.968Z",
-      "cpuInstructions": 4831504,
-      "signingMs": 2.03
+    "outsideSellers": {
+      "label": "Proof #17: a Parsec vault buys from two outside x402 sellers through their own facilitators",
+      "txHash": "e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da",
+      "timestamp": "2026-12-24T14:27:26.360Z",
+      "payer": "CDDYKMPWSVDV2ZEEYCHLSEWPC2NB6NQX5Z2VZN25X2J6NY5YDILH6Y7E",
+      "signer": "GBSRMF2OUBQF7OF3RUFURQRVIJWXR6VEO4RHOCZUXZPS67CJGHJ7TPHR",
+      "purchases": [
+        {
+          "seller": "SorobanScan",
+          "url": "https://prices-api.sorobanscan.com/x402/v1/assets/native/price",
+          "payTo": "GCH5WHIRNCHA2J23YDM2O2SYDBCAHUJ6YKTLM74FEI7DV4IOJR4N5WEN",
+          "amountStroops": "10000",
+          "asset": "USDC",
+          "txHash": "e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da",
+          "ledger": 6419756
+        },
+        {
+          "seller": "Qustody",
+          "url": "https://qustody-site.vercel.app/api/paid/pq-brief",
+          "payTo": "GD7NL4VGMHTTMLICSPSEOJXZRJRFDWOQ47BFNDM2WDMHVX43J5NXXNPR",
+          "amountStroops": "500000",
+          "asset": "USDC",
+          "txHash": "8f2c5d17228b6f24ccd62cee424acd5c9f98248cd37fe9401786f8462e10d470",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8f2c5d17228b6f24ccd62cee424acd5c9f98248cd37fe9401786f8462e10d470",
+          "ledger": 6419757
+        }
+      ]
     },
     "x402AgentPayment": {
       "label": "Proof #14: x402 v2 payment (exact, stellar:testnet) from a Parsec vault, signed by its agent and settled by @x402/stellar",
-      "txHash": "3ddce88b2e3f3afbb5828092856a511db47e22858286d17b5b66d7a883e29bf4",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3ddce88b2e3f3afbb5828092856a511db47e22858286d17b5b66d7a883e29bf4",
-      "timestamp": "2026-12-24T05:56:15.301Z",
-      "ledger": 6413620,
-      "payer": "CCJR4ZLMJNKZF7TC46Z4MGYPN2DL73HOCIBSJAC6A3RJW4VX4QEYR4Q7",
+      "txHash": "3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610",
+      "timestamp": "2026-12-24T14:31:50.892Z",
+      "ledger": 6419805,
+      "payer": "CDDYKMPWSVDV2ZEEYCHLSEWPC2NB6NQX5Z2VZN25X2J6NY5YDILH6Y7E",
       "payTo": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX",
       "signer": "GBFF37AEY5WXXVUDY56T3KL2KSATS2AA36DD57LB6K4NH6FJM35HRKBM",
       "amountStroops": "500000",
@@ -259,8 +298,8 @@
       "taxReserveStroops": "200000000",
       "publicFacilitator": {
         "url": "https://x402.org/facilitator",
-        "txHash": "310ddac0d2b048a5e6c7e22ca5cac280364843863fe95b6c3ba11be8f0f83acf",
-        "explorerUrl": "https://stellar.expert/explorer/testnet/tx/310ddac0d2b048a5e6c7e22ca5cac280364843863fe95b6c3ba11be8f0f83acf",
+        "txHash": "01c9399ece463d304b1412db7e889919cd2612b297ddcc1443d7b4261ae33f5e",
+        "explorerUrl": "https://stellar.expert/explorer/testnet/tx/01c9399ece463d304b1412db7e889919cd2612b297ddcc1443d7b4261ae33f5e",
         "amountStroops": "500000"
       },
       "blocked": {
@@ -269,343 +308,416 @@
           "payTo": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX",
           "contractError": "ContractError #13 (TreasuryError::PerTxCapExceeded)",
           "facilitatorReason": "invalid_exact_stellar_payload_simulation_failed",
-          "txHash": "418a2e606a5348d3dadc9b60184d750758c2d9a74b72e2c26bfbc6f1fb49ec06",
-          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/418a2e606a5348d3dadc9b60184d750758c2d9a74b72e2c26bfbc6f1fb49ec06"
+          "txHash": "a3404134c4c6a479af3cb272c9df93c5d5dac4a98d4cfbe26255e60ac464d8b9",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a3404134c4c6a479af3cb272c9df93c5d5dac4a98d4cfbe26255e60ac464d8b9"
         },
         "attackerPayTo": {
           "amountStroops": "500000",
-          "payTo": "GDUKMPSLTU6YB4OGLKAT5PPTPYP5BNZ36QO7FVMQN32QTOH3PNO3C4Q4",
+          "payTo": "GBKVCQ4FHTRRAGQEHARSKDAG3EI3BO5JK6L7WX47TN6TLT64FJCTCLQD",
           "contractError": "ContractError #10 (TreasuryError::RecipientNotAllowlisted)",
           "facilitatorReason": "invalid_exact_stellar_payload_simulation_failed",
-          "txHash": "9baafae0063e2e46193eff9ac4d531f578c982d825583eada82b6b088a69b24c",
-          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9baafae0063e2e46193eff9ac4d531f578c982d825583eada82b6b088a69b24c"
+          "txHash": "bc08d7e22c3469dc12e5e5e81d5795a540976d8062cf88f7487e7ccdb26765bd",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bc08d7e22c3469dc12e5e5e81d5795a540976d8062cf88f7487e7ccdb26765bd"
         }
       }
     },
+    "customAccountCheckAuth": {
+      "label": "CustomAccount __check_auth (CAP-87 ML-DSA-65 on Vault Alpha)",
+      "txHash": "348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec",
+      "timestamp": "2026-12-24T14:32:01.215Z",
+      "cpuInstructions": 4881171,
+      "signingMs": 7.12
+    },
     "fleetAgentsFreeze": {
       "label": "Proof #15: 8 agents paying from their own fleet vaults, stopped by one ML-DSA-65 order",
-      "txHash": "96c8d51a1183285134c72885a88fb71dab93d692b72bb9ace7f0b9e4046d7f32",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/96c8d51a1183285134c72885a88fb71dab93d692b72bb9ace7f0b9e4046d7f32",
-      "timestamp": "2026-12-24T08:16:36.448Z",
-      "ledger": 6415305,
+      "txHash": "1a2da3cb5383ca39a0a63de23c8679bc05c1fccfc69ba7c61182b482ed158e89",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1a2da3cb5383ca39a0a63de23c8679bc05c1fccfc69ba7c61182b482ed158e89",
+      "timestamp": "2026-12-24T14:32:42.147Z",
+      "ledger": 6419817,
       "cpuInstructions": 3963646,
-      "paymentsBefore": 12,
-      "lastPaidLedger": 6415305,
-      "restoreTxHash": "a98639eb034171cc395a83389bfc5a191a902a61d4f81cee7eebd7abb4b3d9bb",
+      "paymentsBefore": 15,
+      "lastPaidLedger": 6419817,
+      "restoreTxHash": "9cff8ec7a3fc6864d52ed8ca77cc0b89ec4f4c63d660d4737f6d31c190a3aef9",
       "agents": [
         {
-          "vaultId": "CAPPVJ3OGTLRLMAUKWDKF2Z6JA2DYD3GSDZOZH3NGX7IBONKOC4KQA3J",
+          "vaultId": "CDG5SZVZOGQ3VK2R2T3IUD2KR7Z7MROXRZI6VAM25XNOE7T2G6HWVUFC",
           "agent": "GCLF7NV6EAVCXU3BI7M55LY2XB4NW6OQ4QHCSU2VZMRTPWH2NORMNC3K",
           "payments": 2,
-          "lastPaymentTx": "1b8538e1117d999f99a6f2ce21e8d1d9be08809d85b984d2148074e1f2c140a5",
-          "lastPaymentLedger": 6415305,
+          "lastPaymentTx": "d8896a61d4a98b9eb0d8d301e73c2c5f9b38a6c8d28eb3aa77186984f5c5237d",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
           "failedTx": null
         },
         {
-          "vaultId": "CDCRFU32Z2QTD6ROVZLSYKZBGP3YNHDXTK737IOLWYENF7EHLKCQMSZE",
+          "vaultId": "CA2ZHX2D7O6POYCKFKCAF4CPMYGC3BP6JRGUH4WT4OPSZDEDSDDDAHPN",
           "agent": "GC7K2JSCKA7QXQ6WUJNT5SKCHFWVLEHPKWIZKZFROBSWLDQZL3ZPEXTN",
-          "payments": 1,
-          "lastPaymentTx": "40b6763346e6464b728cb264c8fc49f429381efa2a85c3413a7f705cc35e2876",
-          "lastPaymentLedger": 6415304,
+          "payments": 2,
+          "lastPaymentTx": "0060dad814fb5e481e7d2f791d79f9c3b629107675713ab64df764d9442eaad9",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
-          "failedTx": "6d433c5d96e66373298d6907ca01b64e3108f1433f16680a2a95a18248e66335"
+          "failedTx": null
         },
         {
-          "vaultId": "CAQUAWZPAAVNT5WOKQCC7XJAOBVWULLI5SALX3PNKR7ZNUO43XPRWQS4",
+          "vaultId": "CCYVZPWFRZQP6MY3IK6WVYPKGOYHOXU7F2FJ3JINBQALKJUUUMQUE35A",
           "agent": "GALO7TQQ3EHLKLYSB34HPWWSZ6H2RFARH6M2ZJVBT2BK7RAW6JEM56RZ",
-          "payments": 1,
-          "lastPaymentTx": "b4245fb5822024bece20e029d57295c0fd0bf7c065b8032688860d1750191ac8",
-          "lastPaymentLedger": 6415304,
+          "payments": 2,
+          "lastPaymentTx": "fd2823db9f3f04d4348dd5ae71118b3fbf7826e4a6f27beac1ed31b0709496e8",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
-          "failedTx": "1e5a38272c6ef14b5c44b02018d3ed100ef7052b2d64ad1a8314e747b75f757a"
+          "failedTx": null
         },
         {
-          "vaultId": "CBLWFRRXF2SPUXKGMR2YUPGUQEN4CYYKQL3GRDZ7LY4FT4SBWJEK36EC",
+          "vaultId": "CCSAHRSG2HZHLMJ4RP6GVM5OOYLOVBQNFRVC7FOI55XHU5JOYSK34G36",
           "agent": "GABA6G7MMJ7OENFGPEAWGJWYNBMDPGB2Q7J2QVXZY2DH4SBEFTTCXIIT",
-          "payments": 1,
-          "lastPaymentTx": "2d868afa181c73daa3b34e117fe4122b650caab1184d26ce3dd46b89841aad7c",
-          "lastPaymentLedger": 6415304,
+          "payments": 2,
+          "lastPaymentTx": "fdbb2e63950c6ff2de272edd56322a6c1da04969052c34b9ec3a96b6b786cfb2",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
-          "failedTx": "4bc59b8a2755c03c0a138c7cc71c553ed26be09a8f5094ecff9d40b3e40271ce"
+          "failedTx": null
         },
         {
-          "vaultId": "CDQ4KVDXU4TZUFIW24CDBDAFPQXWHW5F3CC7TIEZMRJHWIQSXDIMMIC2",
+          "vaultId": "CBOQ7O3PO5Z5OYYYPYM73J22D7VODIYO5H2I42YABNUJZZLBRV2KSZCR",
           "agent": "GAJ26GG2UGHCGVUKSFVIVUW2CAPGKYTPP5AQ3AW7B4O53UJWGPGNXXYU",
-          "payments": 1,
-          "lastPaymentTx": "ed868191571b7a6e0ca515a67f40300e4b332a421f3e45e60d0892644b548d05",
-          "lastPaymentLedger": 6415304,
+          "payments": 2,
+          "lastPaymentTx": "98d6155622ee2edb3172a2fc0917f795cb28293f6e98cd9f06a8060d7304194a",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
-          "failedTx": "7314f2ac1a9bc3b62c7091fc9087478923b0074568c630a1b09bff976f6d1b55"
+          "failedTx": null
         },
         {
-          "vaultId": "CDXFRBVJMUQJQGXIKHVJNBQPYFAQEUILFORA5ZUKNJGHJHNKJZRZCYSX",
+          "vaultId": "CC6BVIQ2MCGFFHLKZ4R3QT5MPQNYUC5TLPKEB3KHZRQJNYBHENM6NICA",
           "agent": "GAB6CY7CVQHRBDATW2M2XMX2CKMLDJRJMBZSBAK5NAYWQCQGONUPK77E",
           "payments": 2,
-          "lastPaymentTx": "1d63728d72a0fb90d0bba4bf8c47fe93bfa1525801fcae00bea64cfcad8d5a99",
-          "lastPaymentLedger": 6415305,
+          "lastPaymentTx": "f6fac24946d96b804f7dd872f016c3274f0dc62e6cdd9b6107d3a68e716268fb",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
           "failedTx": null
         },
         {
-          "vaultId": "CAQSC6FOKFJLPQOOOQQ7NMEUZRH2Z5IUGYCGFH5XCPT56JVVPMBCX5IF",
+          "vaultId": "CBVENNP5QKGZNUIGKJKPHMSIHOVXYRPRFNSMO7XB3AJPKZNHCLPOUAIP",
           "agent": "GB62PB66P2X5T5DGX7S2XJJIZRXRWTXY6TTCWBIIW5NGNSBZWBRHYVNK",
           "payments": 2,
-          "lastPaymentTx": "d82d6ebf040353f6ac5b91fa487df213ada37775a5039edf4f5998ad8daa9d10",
-          "lastPaymentLedger": 6415305,
+          "lastPaymentTx": "9bc18650f62fb58b3b169e9621818cd2583bd536d9a282dea620f1dd8364d123",
+          "lastPaymentLedger": 6419817,
           "refusal": "ContractError #100",
           "failedTx": null
         },
         {
-          "vaultId": "CB3T5ADNXJDRS3K4PH7NYCPACL3BFQZJNCA5OWEHK4AFDIWEIEFV64D3",
+          "vaultId": "CDXQY2TCNOZ4MEDRZX3RYF4SDE5R76FY4TTXOBAADU4XZZU5PLHDSCH3",
           "agent": "GDYJHIXS74476VP4W2NMY5YD7LHQN77FTR2GBFUCDJSIEBAUJZKKMNTX",
-          "payments": 2,
-          "lastPaymentTx": "24f66d436c42baa670269eae8b006ca523d62776eceee230527bc834b8eed507",
-          "lastPaymentLedger": 6415305,
+          "payments": 1,
+          "lastPaymentTx": "0421cc2e2cb901e54350e9062e4e2a4cd7667d466ddaaecd5ecc5905ccbf9a1a",
+          "lastPaymentLedger": 6419816,
           "refusal": "ContractError #100",
-          "failedTx": null
+          "failedTx": "6534ba1f5f360ee5b68c97cee77f6e31046e418abbc605270b360d2496a61207"
         }
       ]
+    },
+    "killSwitch": {
+      "label": "Proof #16: one ML-DSA-65 signature stops two Parsec wallets and an OpenZeppelin smart account",
+      "txHash": "0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b",
+      "timestamp": "2026-12-24T14:35:21.216Z",
+      "ledger": 6419847,
+      "killSwitchId": "CDSUG5QEF5U25SRYVW7DX6DSLOYPLKWKYYFSPIQRIHVL72YR6LUWSMRN",
+      "wallets": [
+        {
+          "contractId": "CA7CG7W7BDQZPHZLHR6UU6L3SAVXYVER5KRWO7OIOAU3NCELUHHBDJMP",
+          "openTxHash": "b17a2e8d0ade18845157d828ac43381ead3c0197009ebe62a82dd8aac2568fd3"
+        },
+        {
+          "contractId": "CAEJAU2PDLTR4ND6VNQH64MOZDECAOKQM5W2BMLCOPYU7Y3WGH7XCSDQ",
+          "openTxHash": "d4622cf0b15b4a578c42974781ea175385b1ba98ac8343b16d3a0e814f802217"
+        }
+      ],
+      "openZeppelinAccount": {
+        "contractId": "CCE5MXX7KZ67RR3NZWLVIZX2NMJIX4UXS7LV3KLBSNN3GZG5CN3WJLLX",
+        "deployTxHash": "68fb9ca96f305278a5b1f8e2471ab139323f572840de1f1576ea9ea7bc7621fa",
+        "source": {
+          "repo": "https://github.com/OpenZeppelin/stellar-contracts",
+          "rev": "bb10b0a51dd331e6cacb6adf7bf87b706e413a12",
+          "license": "MIT",
+          "build": "stellar contract build --package multisig-account-example && stellar contract build --package multisig-ed25519-verifier-example",
+          "sha256": {
+            "multisig_account_example.wasm": "21a06bd63620b38d991055bd2ef2de0ae1a83f2c001dc3c92b59894ecd0e4432",
+            "multisig_ed25519_verifier_example.wasm": "6564b66d1f1965c0bd33cc85d72a3444b45ddeaeda2f6d4dbcf129320448b457"
+          }
+        }
+      },
+      "paidBefore": [
+        "74cdc21a1b6d434e77734452abbaf817f6919fab6c9851e023b81c2ed299f5bb",
+        "145c7cf9d8d16230093a0e8eb0b7618238c463bade78da104ab3145273a31b09",
+        "b728b3bbcffac5d34b7784aa731dc8c7bc1eaedd2da5358eef9d6d6cfd8f1f2f"
+      ],
+      "refused": [
+        {
+          "account": "CA7CG7W7BDQZPHZLHR6UU6L3SAVXYVER5KRWO7OIOAU3NCELUHHBDJMP",
+          "contractError": "#24 TreasuryError::FleetLockedDown",
+          "txHash": "f7a161dc0d8f868e7df67c561c08db751ce958dc766193d3ad2b8017027aa235",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f7a161dc0d8f868e7df67c561c08db751ce958dc766193d3ad2b8017027aa235"
+        },
+        {
+          "account": "CAEJAU2PDLTR4ND6VNQH64MOZDECAOKQM5W2BMLCOPYU7Y3WGH7XCSDQ",
+          "contractError": "#24 TreasuryError::FleetLockedDown",
+          "txHash": "6dcb51e41c3dead633b4de0321f916348395b8188e7028b8096ec08c45e12d16",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6dcb51e41c3dead633b4de0321f916348395b8188e7028b8096ec08c45e12d16"
+        },
+        {
+          "account": "CCE5MXX7KZ67RR3NZWLVIZX2NMJIX4UXS7LV3KLBSNN3GZG5CN3WJLLX",
+          "contractError": "#4 SwitchError::Frozen",
+          "txHash": "59987ec07b795291ca1eaa1210e20f41597dd769bbb4af8126e8b177a3719ba4",
+          "explorerUrl": "https://stellar.expert/explorer/testnet/tx/59987ec07b795291ca1eaa1210e20f41597dd769bbb4af8126e8b177a3719ba4"
+        }
+      ],
+      "resumeTxHash": "3b0d5ba5182d11ab912169ee5cebb8d6515fdbd25797ae3f8061a9b547e41d39",
+      "paidAfterResume": "eaf1364f68461d69e0f7f7e21e027e92b67bb64ac9f8a3c5a6a484acd8e79a5f"
     }
   },
   "recentTxs": [
     {
-      "label": "Proof #15: 8 agents paying from their own fleet vaults, stopped by one ML-DSA-65 order",
-      "txHash": "96c8d51a1183285134c72885a88fb71dab93d692b72bb9ace7f0b9e4046d7f32",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/96c8d51a1183285134c72885a88fb71dab93d692b72bb9ace7f0b9e4046d7f32",
-      "timestamp": "2026-12-24T08:16:36.448Z"
+      "label": "Proof #16: one ML-DSA-65 signature stops two Parsec wallets and an OpenZeppelin smart account",
+      "txHash": "0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b",
+      "timestamp": "2026-12-24T14:35:21.216Z"
     },
     {
       "label": "Proof #15: 8 agents paying from their own fleet vaults, stopped by one ML-DSA-65 order",
-      "txHash": "eb2503fddd7ef8724fb10743692c76fa49224121743222e600a048d84b64ee97",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/eb2503fddd7ef8724fb10743692c76fa49224121743222e600a048d84b64ee97",
-      "timestamp": "2026-12-24T05:56:56.495Z"
-    },
-    {
-      "label": "Proof #14: x402 v2 payment (exact, stellar:testnet) from a Parsec vault, signed by its agent and settled by @x402/stellar",
-      "txHash": "3ddce88b2e3f3afbb5828092856a511db47e22858286d17b5b66d7a883e29bf4",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3ddce88b2e3f3afbb5828092856a511db47e22858286d17b5b66d7a883e29bf4",
-      "timestamp": "2026-12-24T05:56:15.301Z"
+      "txHash": "1a2da3cb5383ca39a0a63de23c8679bc05c1fccfc69ba7c61182b482ed158e89",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1a2da3cb5383ca39a0a63de23c8679bc05c1fccfc69ba7c61182b482ed158e89",
+      "timestamp": "2026-12-24T14:32:42.147Z"
     },
     {
       "label": "CustomAccount __check_auth (CAP-87 ML-DSA-65 on Vault Alpha)",
-      "txHash": "e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91",
-      "timestamp": "2026-12-24T05:55:35.968Z",
-      "cpuInstructions": 4831504,
-      "signingMs": 2.03
+      "txHash": "348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec",
+      "timestamp": "2026-12-24T14:32:01.215Z",
+      "cpuInstructions": 4881171,
+      "signingMs": 7.12
+    },
+    {
+      "label": "Proof #14: x402 v2 payment (exact, stellar:testnet) from a Parsec vault, signed by its agent and settled by @x402/stellar",
+      "txHash": "3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610",
+      "timestamp": "2026-12-24T14:31:50.892Z"
+    },
+    {
+      "label": "Proof #17: a Parsec vault buys from two outside x402 sellers through their own facilitators",
+      "txHash": "e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e2f0327b459c5331bca182706a023e3db818b7b781f2dd5ef99cb03c282dc2da",
+      "timestamp": "2026-12-24T14:27:26.360Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #11, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "3ee19dd141f9c9be0d4b9a7afcef1802cc6ce38b75f31173dd1a6bf426b87232",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3ee19dd141f9c9be0d4b9a7afcef1802cc6ce38b75f31173dd1a6bf426b87232",
-      "timestamp": "2026-12-24T05:55:00.221Z"
+      "txHash": "999cf8a0550cc82b027f33588388f5705b2877707de5054c4626e93053295a7b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/999cf8a0550cc82b027f33588388f5705b2877707de5054c4626e93053295a7b",
+      "timestamp": "2026-12-24T14:25:57.002Z"
     },
     {
       "label": "deposit_muxed (fleet vault #11 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "6439382720273750e13a683264e1157acf331b950c6fd87cf75d00b798cb0382",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6439382720273750e13a683264e1157acf331b950c6fd87cf75d00b798cb0382",
-      "timestamp": "2026-12-24T05:54:55.283Z"
+      "txHash": "f41c7026606c8451a7a053681585a768c63c8b354f4a8492262726bcb1363324",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f41c7026606c8451a7a053681585a768c63c8b354f4a8492262726bcb1363324",
+      "timestamp": "2026-12-24T14:25:51.598Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #11)",
-      "txHash": "2adae2f128cc47740619da16e4556f1d9a8f60e4ddb8663b4fd6bc3ee67b048f",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2adae2f128cc47740619da16e4556f1d9a8f60e4ddb8663b4fd6bc3ee67b048f",
-      "timestamp": "2026-12-24T05:54:50.636Z"
+      "txHash": "ccba2c785613660d0e3c400a83a6e88306457730aacc4ee9e6302de253195d62",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ccba2c785613660d0e3c400a83a6e88306457730aacc4ee9e6302de253195d62",
+      "timestamp": "2026-12-24T14:25:46.873Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #11)",
-      "txHash": "d57ef9eaf2d0e3366c17df9c137186703bf45020ecfb1668bec3847ce75b6e3a",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d57ef9eaf2d0e3366c17df9c137186703bf45020ecfb1668bec3847ce75b6e3a",
-      "timestamp": "2026-12-24T05:54:45.697Z"
+      "txHash": "6d8250e669cfc5f7a1de5141086903aca58c26061c3b6a8cdc5d46350c718dad",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6d8250e669cfc5f7a1de5141086903aca58c26061c3b6a8cdc5d46350c718dad",
+      "timestamp": "2026-12-24T14:25:41.837Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #10, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "25260479250e802c19a3bcf7d2e9d2da883096989784a77f9f5e9c76e0365347",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/25260479250e802c19a3bcf7d2e9d2da883096989784a77f9f5e9c76e0365347",
-      "timestamp": "2026-12-24T05:54:36.185Z"
+      "txHash": "e200ae83efbe5d2a8b3da51bc78f8822822c733d392992a54186f98748730e3d",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e200ae83efbe5d2a8b3da51bc78f8822822c733d392992a54186f98748730e3d",
+      "timestamp": "2026-12-24T14:25:31.287Z"
     },
     {
       "label": "deposit_muxed (fleet vault #10 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "8e1483957598f99c86b838d6ab187ed65081de05a9be2cc45df7aa4a375ca727",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8e1483957598f99c86b838d6ab187ed65081de05a9be2cc45df7aa4a375ca727",
-      "timestamp": "2026-12-24T05:54:31.243Z"
+      "txHash": "3ed7ddd046a40fcabae301705a89f0a830a54fabf02c352171a75fa50b7b6762",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3ed7ddd046a40fcabae301705a89f0a830a54fabf02c352171a75fa50b7b6762",
+      "timestamp": "2026-12-24T14:25:26.229Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #10)",
-      "txHash": "fd4a2975bef45685bd7d43897703564e62fa4f9353021931ae31834bcaff009b",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/fd4a2975bef45685bd7d43897703564e62fa4f9353021931ae31834bcaff009b",
-      "timestamp": "2026-12-24T05:54:25.254Z"
+      "txHash": "6d45788524cf4a52a8b49609d51cd20b8655c46d3a2bdde3b319a6e3c2095597",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6d45788524cf4a52a8b49609d51cd20b8655c46d3a2bdde3b319a6e3c2095597",
+      "timestamp": "2026-12-24T14:25:21.030Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #10)",
-      "txHash": "66001599cc255d1aaa392144d6316c9fcb5cbbe9ac3f84cf61bc9fad35f511af",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/66001599cc255d1aaa392144d6316c9fcb5cbbe9ac3f84cf61bc9fad35f511af",
-      "timestamp": "2026-12-24T05:54:20.334Z"
+      "txHash": "fd327ec7b8428fc5b065445571b82632e9d09adbbe8d767b02b68ccd19beedc1",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/fd327ec7b8428fc5b065445571b82632e9d09adbbe8d767b02b68ccd19beedc1",
+      "timestamp": "2026-12-24T14:25:16.983Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #9, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "a98b6d0967d7af55a12ecad8190cfa8b6c002ac1784333efcc56b4f158b70f40",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a98b6d0967d7af55a12ecad8190cfa8b6c002ac1784333efcc56b4f158b70f40",
-      "timestamp": "2026-12-24T05:54:11.400Z"
+      "txHash": "b99a92ecf723ef62d0a5629def0dd86e0d0fede02d3da532bced5b355f40fd47",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b99a92ecf723ef62d0a5629def0dd86e0d0fede02d3da532bced5b355f40fd47",
+      "timestamp": "2026-12-24T14:25:06.995Z"
     },
     {
       "label": "deposit_muxed (fleet vault #9 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "8df8264d6bb91c4c22cda03e2546390d814b934426d67df908c6399fb27646a1",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8df8264d6bb91c4c22cda03e2546390d814b934426d67df908c6399fb27646a1",
-      "timestamp": "2026-12-24T05:54:05.114Z"
+      "txHash": "f2deccff7b90e432e2ee95c5e811487b763f1882ff4e14e02148fc5beb7b1b0d",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f2deccff7b90e432e2ee95c5e811487b763f1882ff4e14e02148fc5beb7b1b0d",
+      "timestamp": "2026-12-24T14:25:01.983Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #9)",
-      "txHash": "ad59b8089c6348b98bd5143d37be980acfeb4ca8d89f45112619f3a6629a31be",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ad59b8089c6348b98bd5143d37be980acfeb4ca8d89f45112619f3a6629a31be",
-      "timestamp": "2026-12-24T05:54:00.469Z"
+      "txHash": "72b41ea37fc96d7b7bccb70075fc7331362cd3e6443954fafc37e80bf3e6b127",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/72b41ea37fc96d7b7bccb70075fc7331362cd3e6443954fafc37e80bf3e6b127",
+      "timestamp": "2026-12-24T14:24:55.941Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #9)",
-      "txHash": "e7e6ca758176ee9c61285c7493090cc6dd6bb81f28fb156044b3eb6a9de32e0d",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e7e6ca758176ee9c61285c7493090cc6dd6bb81f28fb156044b3eb6a9de32e0d",
-      "timestamp": "2026-12-24T05:53:55.549Z"
+      "txHash": "c1ecddee8c700c0b7cb1ef818278db427e77d0b919f86d081972be1a5654d121",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c1ecddee8c700c0b7cb1ef818278db427e77d0b919f86d081972be1a5654d121",
+      "timestamp": "2026-12-24T14:24:50.926Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #8, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "e7c823e80850b27afbe49c375ba881e9b69c372524e3a3647843c3721a839837",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e7c823e80850b27afbe49c375ba881e9b69c372524e3a3647843c3721a839837",
-      "timestamp": "2026-12-24T05:53:45.531Z"
+      "txHash": "2b14a465578c04425f71090e96e68346f71f091375395f73858a6755fdf75993",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2b14a465578c04425f71090e96e68346f71f091375395f73858a6755fdf75993",
+      "timestamp": "2026-12-24T14:24:37.077Z"
     },
     {
       "label": "deposit_muxed (fleet vault #8 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "f7bb3e3dd60c3cc2a91cb9bb86a78b3b10c80d5319cd3423d1cd40077da5cae0",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f7bb3e3dd60c3cc2a91cb9bb86a78b3b10c80d5319cd3423d1cd40077da5cae0",
-      "timestamp": "2026-12-24T05:53:40.586Z"
+      "txHash": "975544638809ac89a69c243edeb779f062b9e59b67a8a4cfe76a65f64a19310f",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/975544638809ac89a69c243edeb779f062b9e59b67a8a4cfe76a65f64a19310f",
+      "timestamp": "2026-12-24T14:24:30.807Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #8)",
-      "txHash": "12243effd6acbc99a8e998be3b4b17dcf81943e389f72bb63d283a23de07b189",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/12243effd6acbc99a8e998be3b4b17dcf81943e389f72bb63d283a23de07b189",
-      "timestamp": "2026-12-24T05:53:35.939Z"
+      "txHash": "84198252cd60065d0b2810ffcc4115291ff6f71dd4d2ce320d486cd751334db2",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/84198252cd60065d0b2810ffcc4115291ff6f71dd4d2ce320d486cd751334db2",
+      "timestamp": "2026-12-24T14:24:26.043Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #8)",
-      "txHash": "b7d11d86e2496285d0cbccab7190c97c00c3b6e782431a0563cf34ae1353c7e0",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b7d11d86e2496285d0cbccab7190c97c00c3b6e782431a0563cf34ae1353c7e0",
-      "timestamp": "2026-12-24T05:53:31.022Z"
+      "txHash": "521fae1fc55d5f045ed9d1ca834ee317a8a9575fb4d0e3ee5a58cb1dfa897473",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/521fae1fc55d5f045ed9d1ca834ee317a8a9575fb4d0e3ee5a58cb1dfa897473",
+      "timestamp": "2026-12-24T14:24:21.085Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #7, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "f1b94a783b5a6165d2c97013b4f6d465324b1031a3bfab27342ae02a4e2b5a3c",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f1b94a783b5a6165d2c97013b4f6d465324b1031a3bfab27342ae02a4e2b5a3c",
-      "timestamp": "2026-12-24T05:53:20.386Z"
+      "txHash": "27b2f2588c97cdccd710e52603c5f543fbca3f71c88f9086ddefb41e712677cf",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/27b2f2588c97cdccd710e52603c5f543fbca3f71c88f9086ddefb41e712677cf",
+      "timestamp": "2026-12-24T14:24:10.849Z"
     },
     {
       "label": "deposit_muxed (fleet vault #7 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "768fa1c73db35ed3f688904c328604d98c9c5dfd209a7bf596a1de89d98a6589",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/768fa1c73db35ed3f688904c328604d98c9c5dfd209a7bf596a1de89d98a6589",
-      "timestamp": "2026-12-24T05:53:15.464Z"
+      "txHash": "58208600684f1d251bad85c055241ca13d4d5eb1941782c0af6042071778a89a",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/58208600684f1d251bad85c055241ca13d4d5eb1941782c0af6042071778a89a",
+      "timestamp": "2026-12-24T14:24:05.898Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #7)",
-      "txHash": "10bcfc5b4e2d4e73d7f64c6ddc31f5e20587766cfc0405f8c9a4712cd6b3bf70",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/10bcfc5b4e2d4e73d7f64c6ddc31f5e20587766cfc0405f8c9a4712cd6b3bf70",
-      "timestamp": "2026-12-24T05:53:10.820Z"
+      "txHash": "a80154892aef3bc4db943bed35e24638ec5442abf78367aaa03a3911e35f888d",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a80154892aef3bc4db943bed35e24638ec5442abf78367aaa03a3911e35f888d",
+      "timestamp": "2026-12-24T14:24:01.246Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #7)",
-      "txHash": "f27626753b36e78260ef9147ddee588ad2e58fb60a0f6faeff8e857ff0ff4eff",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f27626753b36e78260ef9147ddee588ad2e58fb60a0f6faeff8e857ff0ff4eff",
-      "timestamp": "2026-12-24T05:53:05.897Z"
+      "txHash": "4d2ac5144af7e9b1be1aa0aa4e52b35a665d1bda47aad5ddd5c61761ac80311f",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4d2ac5144af7e9b1be1aa0aa4e52b35a665d1bda47aad5ddd5c61761ac80311f",
+      "timestamp": "2026-12-24T14:23:56.313Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #6, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "cc4bd7b45e1e3e7c82785f58985ccc1f26aa830cc8c4287cbf3b7098fe572f71",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/cc4bd7b45e1e3e7c82785f58985ccc1f26aa830cc8c4287cbf3b7098fe572f71",
-      "timestamp": "2026-12-24T05:52:55.225Z"
+      "txHash": "a7c3185fbe122c9e480a73edc0c7c6c3c9b88706e8d8f772f1cdbcd64652ad35",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a7c3185fbe122c9e480a73edc0c7c6c3c9b88706e8d8f772f1cdbcd64652ad35",
+      "timestamp": "2026-12-24T14:23:46.166Z"
     },
     {
       "label": "deposit_muxed (fleet vault #6 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "5723c15a9058dab13c9401caad1f378c3f3e28cd4c38e23af1940f438078408d",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5723c15a9058dab13c9401caad1f378c3f3e28cd4c38e23af1940f438078408d",
-      "timestamp": "2026-12-24T05:52:50.292Z"
+      "txHash": "63d5698953b3e386dce2371cdd1a51092402eb3960acf18f5dfc5ece6883845c",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/63d5698953b3e386dce2371cdd1a51092402eb3960acf18f5dfc5ece6883845c",
+      "timestamp": "2026-12-24T14:23:41.228Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #6)",
-      "txHash": "58dac6539a86a79aa32e1c384b3f84db5dfba28006d70f8c901c4677cab828fb",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/58dac6539a86a79aa32e1c384b3f84db5dfba28006d70f8c901c4677cab828fb",
-      "timestamp": "2026-12-24T05:52:45.648Z"
+      "txHash": "c3fb5aaa94fdc771378626a1d6afe2f30c18a0caeb04dbd377a27128a148ebcd",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c3fb5aaa94fdc771378626a1d6afe2f30c18a0caeb04dbd377a27128a148ebcd",
+      "timestamp": "2026-12-24T14:23:36.528Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #6)",
-      "txHash": "e9030416b4b884f50022929234fe16fe4b0eb1bb733efccb7ff4f15a3b67cf3d",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e9030416b4b884f50022929234fe16fe4b0eb1bb733efccb7ff4f15a3b67cf3d",
-      "timestamp": "2026-12-24T05:52:40.695Z"
+      "txHash": "da2c6b8ee857b3517672fdd1defff074bab802cc8025cb443d944c40560549c7",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/da2c6b8ee857b3517672fdd1defff074bab802cc8025cb443d944c40560549c7",
+      "timestamp": "2026-12-24T14:23:31.398Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #5, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "b0344df5352984770d68a08d307e22aacfd3adb26de208bfeac68b5e0e603c19",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b0344df5352984770d68a08d307e22aacfd3adb26de208bfeac68b5e0e603c19",
-      "timestamp": "2026-12-24T05:52:31.331Z"
+      "txHash": "5789c50f295a52afe0fd7db774f8ce46c6f5b70f0d3c56c21f2c2394c46a6156",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5789c50f295a52afe0fd7db774f8ce46c6f5b70f0d3c56c21f2c2394c46a6156",
+      "timestamp": "2026-12-24T14:23:21.831Z"
     },
     {
       "label": "deposit_muxed (fleet vault #5 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "c856f431f2ba9bedd5d30e21a9849959f82c5e848106b076a3c0494c4bf2809c",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c856f431f2ba9bedd5d30e21a9849959f82c5e848106b076a3c0494c4bf2809c",
-      "timestamp": "2026-12-24T05:52:26.402Z"
+      "txHash": "63deddfbb91033173e2e9f4673a3f75c255704a62718ed9d401f39d131c7f7d3",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/63deddfbb91033173e2e9f4673a3f75c255704a62718ed9d401f39d131c7f7d3",
+      "timestamp": "2026-12-24T14:23:16.822Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #5)",
-      "txHash": "222ba0753af1769f71a915056075cc2966e5c2cb3e2580da03164c0e74bdc412",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/222ba0753af1769f71a915056075cc2966e5c2cb3e2580da03164c0e74bdc412",
-      "timestamp": "2026-12-24T05:52:20.417Z"
+      "txHash": "f600dc8017ccd02beaf7eece59d49132833957caefdc286693c8c9b4ce626edf",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f600dc8017ccd02beaf7eece59d49132833957caefdc286693c8c9b4ce626edf",
+      "timestamp": "2026-12-24T14:23:12.154Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #5)",
-      "txHash": "55fb8e05891214cc73b6d7de8e1c161cf31df00fe2084e60d5bf8d12e9040a65",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/55fb8e05891214cc73b6d7de8e1c161cf31df00fe2084e60d5bf8d12e9040a65",
-      "timestamp": "2026-12-24T05:52:15.498Z"
+      "txHash": "032b0472a045799b9e292edb8934b03cf275ebf5dfb20549eaeaf0c72e100021",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/032b0472a045799b9e292edb8934b03cf275ebf5dfb20549eaeaf0c72e100021",
+      "timestamp": "2026-12-24T14:23:07.030Z"
     },
     {
       "label": "pq_set_agent_policy (own agent of fleet vault #4, $0.05/tx, $5/day, allowlist = merchant)",
-      "txHash": "dea9cbe30f84cc5176d87d7a60e2eaf6f45412dae752e4a3aa8c5fb75dc071f8",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/dea9cbe30f84cc5176d87d7a60e2eaf6f45412dae752e4a3aa8c5fb75dc071f8",
-      "timestamp": "2026-12-24T05:52:06.348Z"
+      "txHash": "c3453c00234dafeed9aff083333beaec73188106933c5a17e069ecf363767b4b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c3453c00234dafeed9aff083333beaec73188106933c5a17e069ecf363767b4b",
+      "timestamp": "2026-12-24T14:22:57.216Z"
     },
     {
       "label": "deposit_muxed (fleet vault #4 W... #4021, 40 XLM -> 70/20/10)",
-      "txHash": "a379168582ff14358b7714571379b28a87f1bca2bf43f8cfba7cec71382fe3c3",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a379168582ff14358b7714571379b28a87f1bca2bf43f8cfba7cec71382fe3c3",
-      "timestamp": "2026-12-24T05:52:00.086Z"
+      "txHash": "fdcf2c148ef906be6b6a7303db0069fd3115a417e2d8aba00ab35559164a667b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/fdcf2c148ef906be6b6a7303db0069fd3115a417e2d8aba00ab35559164a667b",
+      "timestamp": "2026-12-24T14:22:50.844Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", fleet vault #4)",
-      "txHash": "550e609183ce903d904f4e60589119d39fcb2bba93dbdc9a4867189e6f82032e",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/550e609183ce903d904f4e60589119d39fcb2bba93dbdc9a4867189e6f82032e",
-      "timestamp": "2026-12-24T05:51:55.453Z"
+      "txHash": "dc0d7d6e5498ecf816ceceadbebec8a02d8b38cb1f60fc2f0317a52938e7fc2a",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/dc0d7d6e5498ecf816ceceadbebec8a02d8b38cb1f60fc2f0317a52938e7fc2a",
+      "timestamp": "2026-12-24T14:22:46.181Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", fleet vault #4)",
-      "txHash": "6b565e572f41571eca3b9dc28ffec03fe494ac7d5b2f5df320146cc87aa0d547",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6b565e572f41571eca3b9dc28ffec03fe494ac7d5b2f5df320146cc87aa0d547",
-      "timestamp": "2026-12-24T05:51:50.529Z"
+      "txHash": "4464e987436589d9a20d4aae8dbc8f70caa562975282dbe7e99258265721a340",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4464e987436589d9a20d4aae8dbc8f70caa562975282dbe7e99258265721a340",
+      "timestamp": "2026-12-24T14:22:41.192Z"
     },
     {
       "label": "restore_fleet_normal (ML-DSA-65, 25 vaults restored)",
-      "txHash": "0a00b6a525aa74ede7804432a36aaa6b649a6eb6ebe2610e5a5ea974ac865f0b",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0a00b6a525aa74ede7804432a36aaa6b649a6eb6ebe2610e5a5ea974ac865f0b",
-      "timestamp": "2026-12-24T05:51:40.400Z",
-      "cpuInstructions": 3970721
+      "txHash": "25037b8c667bd3b9de290a2406d87d4ccc8b13ac839001f7856d602e60eafc15",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/25037b8c667bd3b9de290a2406d87d4ccc8b13ac839001f7856d602e60eafc15",
+      "timestamp": "2026-12-24T14:22:30.923Z",
+      "cpuInstructions": 3973098
     },
     {
       "label": "activate_fleet_lockdown (ML-DSA-65, 25 vaults, 1 ledger)",
-      "txHash": "2edda254dc7cd5a0d196f8f3ce5eac286e05a8959224264bc2d6e2583ec769d2",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2edda254dc7cd5a0d196f8f3ce5eac286e05a8959224264bc2d6e2583ec769d2",
-      "timestamp": "2026-12-24T05:51:30.556Z",
+      "txHash": "01cfea7d39d5404621073dcac8587b39696c29be6c04ceaa717b0b8b328a5868",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/01cfea7d39d5404621073dcac8587b39696c29be6c04ceaa717b0b8b328a5868",
+      "timestamp": "2026-12-24T14:22:21.535Z",
       "cpuInstructions": 3963646
     },
     {
       "label": "pq_withdraw via parsec-recovery.html CLI command (stellar 30.1.0)",
-      "txHash": "5aa82c5e2032ef06f1c10feee61fe2255894239c015a944a44d258c2204b49e9",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5aa82c5e2032ef06f1c10feee61fe2255894239c015a944a44d258c2204b49e9",
-      "timestamp": "2026-12-24T05:49:36.630Z",
+      "txHash": "b6972a881db93e1bb3a2bc5e49352650dfcd616a06c562f181c08dbb921d9862",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b6972a881db93e1bb3a2bc5e49352650dfcd616a06c562f181c08dbb921d9862",
+      "timestamp": "2026-12-24T14:20:26.529Z",
       "payloadHashHex": "b7faeb79ab4552b04ea5427315a95977f18a292a92b6578cb8dfc16eed59b21a",
       "withdrawParams": {
         "recipient": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
@@ -616,9 +728,9 @@
     },
     {
       "label": "pq_withdraw (ML-DSA-65, 0.1 XLM ColdPq -> sponsor)",
-      "txHash": "f5b3bddf1a5bc096b8679ad26b89f1fcad63819f2315999f92563b0b48cb3528",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f5b3bddf1a5bc096b8679ad26b89f1fcad63819f2315999f92563b0b48cb3528",
-      "timestamp": "2026-12-24T05:49:31.391Z",
+      "txHash": "68b4337b648a48ccc687a8eeea33884ac7ab97e0087741ff9d11eb262aa1c8c5",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/68b4337b648a48ccc687a8eeea33884ac7ab97e0087741ff9d11eb262aa1c8c5",
+      "timestamp": "2026-12-24T14:20:20.952Z",
       "payloadHashHex": "b7faeb79ab4552b04ea5427315a95977f18a292a92b6578cb8dfc16eed59b21a",
       "withdrawParams": {
         "recipient": "GAUTR5PVTFYL5MBPW2Z6Q76SFH7H6LU24XC6P4LCZS4GW7RXQP4T3G6L",
@@ -629,29 +741,29 @@
     },
     {
       "label": "reconcile_direct_muxed_deposit (DefaultSplit 70/20/10)",
-      "txHash": "2bece65747228635eb40fdce39c7d8cab0617198dbde6e0f5f0273902dd1b950",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2bece65747228635eb40fdce39c7d8cab0617198dbde6e0f5f0273902dd1b950",
-      "timestamp": "2026-12-24T05:49:25.993Z"
+      "txHash": "e4eac281f35a1f78f3fdc9dfd4675e48bfe2d5d7b6242a2183c2958212eab3f3",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e4eac281f35a1f78f3fdc9dfd4675e48bfe2d5d7b6242a2183c2958212eab3f3",
+      "timestamp": "2026-12-24T14:20:16.933Z"
     },
     {
       "label": "settle_voucher (10-token stream -> W... #4021)",
-      "txHash": "43734776f692cd6fa87d32d262ec97112b06fdbec805bd121cd58e5ce8e70abc",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/43734776f692cd6fa87d32d262ec97112b06fdbec805bd121cd58e5ce8e70abc",
-      "timestamp": "2026-12-24T05:49:21.321Z",
+      "txHash": "c55ddf82d8a075b8c7819e0b7dfd675b19b8f0482d66f29f2699ee62fc0e9481",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c55ddf82d8a075b8c7819e0b7dfd675b19b8f0482d66f29f2699ee62fc0e9481",
+      "timestamp": "2026-12-24T14:20:10.896Z",
       "deltaStroops": "100000"
     },
     {
       "label": "open_channel #1",
-      "txHash": "ebcb7d1cedc088021c2560a538009dd440d2213e2dbdb691c3ff92fc67e20c11",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ebcb7d1cedc088021c2560a538009dd440d2213e2dbdb691c3ff92fc67e20c11",
-      "timestamp": "2026-12-24T05:49:15.248Z"
+      "txHash": "6a387dfc79823af3a7be12732a6a880e8d5d8e749f8c49d8437d319941624963",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6a387dfc79823af3a7be12732a6a880e8d5d8e749f8c49d8437d319941624963",
+      "timestamp": "2026-12-24T14:20:06.102Z"
     },
     {
       "label": "Proof #13: Live CAP-71 delegated XLM SAC.transfer authorized by ParsecTreasury::__check_auth (Vault Alpha -> allowlisted merchant, 0.05 XLM, x402 smart-account shape)",
-      "txHash": "baab9536c4e67e32734b1e28caecf73d75057b919fb10fb1f005e8473e6f46eb",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/baab9536c4e67e32734b1e28caecf73d75057b919fb10fb1f005e8473e6f46eb",
-      "timestamp": "2026-12-24T05:49:05.694Z",
-      "cpuInstructions": 7233566,
+      "txHash": "8244cd4e7023499cb0b7655fd3995b2fd717e0b0d732dfb2f0aeaef234f3817b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8244cd4e7023499cb0b7655fd3995b2fd717e0b0d732dfb2f0aeaef234f3817b",
+      "timestamp": "2026-12-24T14:19:57.136Z",
+      "cpuInstructions": 7648736,
       "delegate": "GBFF37AEY5WXXVUDY56T3KL2KSATS2AA36DD57LB6K4NH6FJM35HRKBM",
       "amountStroops": "500000",
       "recipient": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX",
@@ -662,175 +774,181 @@
     },
     {
       "label": "Proof #12: Live CAP-71 delegate_auth agent_spend (Vault Alpha -> allowlisted merchant, authorized by separate CAP-71 agent key, 0.01 XLM)",
-      "txHash": "f9969cf29f3ad06f497e527bdf1c3bc499b6e2281edfefb96e823ae9ded9b0f4",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f9969cf29f3ad06f497e527bdf1c3bc499b6e2281edfefb96e823ae9ded9b0f4",
-      "timestamp": "2026-12-24T05:49:00.261Z",
-      "usdE7": "11512",
-      "cpuInstructions": 12301606,
+      "txHash": "78c02240230fd8ae7e809858592bac47a69df42eebe7373a70cc6b6b1f5b086c",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/78c02240230fd8ae7e809858592bac47a69df42eebe7373a70cc6b6b1f5b086c",
+      "timestamp": "2026-12-24T14:19:51.469Z",
+      "usdE7": "11790",
+      "cpuInstructions": 13024143,
       "delegate": "GBFF37AEY5WXXVUDY56T3KL2KSATS2AA36DD57LB6K4NH6FJM35HRKBM"
     },
     {
       "label": "pq_set_agent_policy (delegated-spend policy, agent = Vault Alpha)",
-      "txHash": "7c65e627c27ed41a3e55ae71ea9d7ef15a3352ff0b978c48d85a12468cc6d26c",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7c65e627c27ed41a3e55ae71ea9d7ef15a3352ff0b978c48d85a12468cc6d26c",
-      "timestamp": "2026-12-24T05:48:56.495Z"
+      "txHash": "ef5e44c113870a9ea89fc5532c8c1f5413ccc8619c30bdcb97492bc0aa613766",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ef5e44c113870a9ea89fc5532c8c1f5413ccc8619c30bdcb97492bc0aa613766",
+      "timestamp": "2026-12-24T14:19:46.175Z"
     },
     {
       "label": "pq_set_agent_policy (separate CAP-71 agent key, $1/tx, $5/day, allowlist = merchant)",
-      "txHash": "c1a04cc65b6e005c7b3481530ef14fa5941db5de5b68d5bf11e491f35c7113e1",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c1a04cc65b6e005c7b3481530ef14fa5941db5de5b68d5bf11e491f35c7113e1",
-      "timestamp": "2026-12-24T05:48:50.216Z"
+      "txHash": "533e495bd538caa5008d8b31d012fbc3a92f3bbf15ef269a966fb33f6ec447cb",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/533e495bd538caa5008d8b31d012fbc3a92f3bbf15ef269a966fb33f6ec447cb",
+      "timestamp": "2026-12-24T14:19:41.199Z"
     },
     {
       "label": "agent_spend (0.01 XLM -> merchant, two-oracle USD cap)",
-      "txHash": "4449703c4593f0efc090b19681423030eb008737c6063b8578fe6e40cb201fbc",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4449703c4593f0efc090b19681423030eb008737c6063b8578fe6e40cb201fbc",
-      "timestamp": "2026-12-24T05:48:45.227Z",
-      "usdE7": "11512"
+      "txHash": "cdf29e22aee15ef0eba3df31c570820ea25b748b285b729f8c2e9ff494bbb857",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/cdf29e22aee15ef0eba3df31c570820ea25b748b285b729f8c2e9ff494bbb857",
+      "timestamp": "2026-12-24T14:19:36.243Z",
+      "usdE7": "11790"
     },
     {
       "label": "pq_set_agent_policy (ML-DSA-65, $1/tx, $5/day)",
-      "txHash": "7f52d812e620898bd74d357eb509403cc420c2fd322ee939357d4e04fdedb3af",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7f52d812e620898bd74d357eb509403cc420c2fd322ee939357d4e04fdedb3af",
-      "timestamp": "2026-12-24T05:48:40.568Z"
+      "txHash": "4c51af43b567d905eefb3ae147f898f684f7658bd26a657d5786dc5c9ad66f18",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4c51af43b567d905eefb3ae147f898f684f7658bd26a657d5786dc5c9ad66f18",
+      "timestamp": "2026-12-24T14:19:31.588Z"
     },
     {
-      "label": "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant)",
-      "txHash": "d1cf7f0f9a6e059aa5daba0e82992d5e27e3b8c80413784c76d2aab2de3a25ba",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d1cf7f0f9a6e059aa5daba0e82992d5e27e3b8c80413784c76d2aab2de3a25ba",
-      "timestamp": "2026-12-24T05:48:35.629Z"
+      "label": "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant and two outside sellers)",
+      "txHash": "41a40cb71f3815526e2c0f82f2cd02ddab1059294f83f8e89909b0be31e711f4",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/41a40cb71f3815526e2c0f82f2cd02ddab1059294f83f8e89909b0be31e711f4",
+      "timestamp": "2026-12-24T14:19:26.576Z"
     },
     {
       "label": "pq_set_agent_policy (x402 vault, $1/tx, $5/day, allowlist = merchant)",
-      "txHash": "085fd27cdf1bc5262a48e26e9e66058daec227f1c5cf14fc07457033ef560d5a",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/085fd27cdf1bc5262a48e26e9e66058daec227f1c5cf14fc07457033ef560d5a",
-      "timestamp": "2026-12-24T05:48:30.700Z"
+      "txHash": "d4d204de59a1b52020e5e8a36dffcf549aef491941db7f4873d323a732c4c6f6",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d4d204de59a1b52020e5e8a36dffcf549aef491941db7f4873d323a732c4c6f6",
+      "timestamp": "2026-12-24T14:19:21.638Z"
+    },
+    {
+      "label": "deposit_muxed (x402 vault W... #4021, 10 USDC -> 70/20/10)",
+      "txHash": "e8542167b559f868b74c2eec4b8e48e9647c76bf58e7deac2dc74753a6a74795",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e8542167b559f868b74c2eec4b8e48e9647c76bf58e7deac2dc74753a6a74795",
+      "timestamp": "2026-12-24T14:19:16.087Z"
     },
     {
       "label": "deposit_muxed (x402 vault W... #4021, 100 XLM -> 70/20/10)",
-      "txHash": "c3e00b4b33547c72e4c4a5da67a06607b7f09ed5352f18bda388d372e2ce2614",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c3e00b4b33547c72e4c4a5da67a06607b7f09ed5352f18bda388d372e2ce2614",
-      "timestamp": "2026-12-24T05:48:25.781Z"
+      "txHash": "1aeee12688d6b0d299bb5c367c635ce98f2488835e79fd311137c3235c331a3c",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1aeee12688d6b0d299bb5c367c635ce98f2488835e79fd311137c3235c331a3c",
+      "timestamp": "2026-12-24T14:19:06.754Z"
     },
     {
       "label": "deposit_muxed (Vault Gamma W... #4021, 5 XLM -> 70/20/10)",
-      "txHash": "ede6eef6b2f6c73d0ad4393b5be3bcac8464982e58acb6a9e23b825291b597d3",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ede6eef6b2f6c73d0ad4393b5be3bcac8464982e58acb6a9e23b825291b597d3",
-      "timestamp": "2026-12-24T05:48:21.136Z"
+      "txHash": "f3f97722f56733e5a2da6a606ff301f3880193fd4e7e5020a4b1f7f3d6fef84e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f3f97722f56733e5a2da6a606ff301f3880193fd4e7e5020a4b1f7f3d6fef84e",
+      "timestamp": "2026-12-24T14:19:00.761Z"
     },
     {
       "label": "deposit_muxed (Vault Beta W... #4021, 5 XLM -> 70/20/10)",
-      "txHash": "d90907a997423582e7db3dca62fb42b876fc9a96911366dc82ec2ba6297aefd8",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d90907a997423582e7db3dca62fb42b876fc9a96911366dc82ec2ba6297aefd8",
-      "timestamp": "2026-12-24T05:48:15.140Z"
+      "txHash": "e7f2f55af6b45cafe3d438878d4b27dd31e30b81dd8f1f8ef7edd15c65223bf3",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e7f2f55af6b45cafe3d438878d4b27dd31e30b81dd8f1f8ef7edd15c65223bf3",
+      "timestamp": "2026-12-24T14:18:56.114Z"
     },
     {
       "label": "deposit_muxed (W... #4021, 30 XLM -> 70/20/10)",
-      "txHash": "506d234ca69d2c1c9b5c6a0f43e5dc7d8e4d469ba1916d115d46dc536fcdd3c5",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/506d234ca69d2c1c9b5c6a0f43e5dc7d8e4d469ba1916d115d46dc536fcdd3c5",
-      "timestamp": "2026-12-24T05:48:10.515Z"
+      "txHash": "bc9f4f84d438fd1e25b862ab19bcdf7d54c6ac5a1770fb09c00d9cac9a5ee58e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bc9f4f84d438fd1e25b862ab19bcdf7d54c6ac5a1770fb09c00d9cac9a5ee58e",
+      "timestamp": "2026-12-24T14:18:51.488Z"
     },
     {
       "label": "parsec-channel pq_register_token (ML-DSA-65, USDC SAC -> \"USDC\")",
-      "txHash": "1aa36367734b170eaa4969bef3786b67ca428bc5494b01587e7609a74ca49adf",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1aa36367734b170eaa4969bef3786b67ca428bc5494b01587e7609a74ca49adf",
-      "timestamp": "2026-12-24T05:48:05.867Z"
+      "txHash": "8fe30bbaccfc9727a0ad5273f67d524e753157409de91b2567046471a5b411db",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8fe30bbaccfc9727a0ad5273f67d524e753157409de91b2567046471a5b411db",
+      "timestamp": "2026-12-24T14:18:46.792Z"
     },
     {
       "label": "parsec-channel pq_register_token (ML-DSA-65, XLM SAC -> \"XLM\")",
-      "txHash": "afb89aa1f1c154ae6883430e3ea11fa991dee67ba645ae096e7285d1256afb00",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/afb89aa1f1c154ae6883430e3ea11fa991dee67ba645ae096e7285d1256afb00",
-      "timestamp": "2026-12-24T05:48:00.943Z"
+      "txHash": "6cc856ab2d9dd870eb33ac1880fef7e29965c3f302a629d40b351262e2171547",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6cc856ab2d9dd870eb33ac1880fef7e29965c3f302a629d40b351262e2171547",
+      "timestamp": "2026-12-24T14:18:41.797Z"
     },
     {
       "label": "pq_set_reconciler (sponsor, x402 vault)",
-      "txHash": "6eef512661acf3da3422bec9d602f7c4ddb7e8828fdae4e7991cc1c06dfd1adb",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6eef512661acf3da3422bec9d602f7c4ddb7e8828fdae4e7991cc1c06dfd1adb",
-      "timestamp": "2026-12-24T05:47:50.265Z"
+      "txHash": "f61744fc01142f400995410f38e3669be5a20bdc0819cb102c4ce734433bd2ff",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f61744fc01142f400995410f38e3669be5a20bdc0819cb102c4ce734433bd2ff",
+      "timestamp": "2026-12-24T14:18:32.194Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", x402 vault)",
-      "txHash": "5a3950788ac88921fc1b43ab149efa98c678c2b5673bb2d16b15fab9ee1e0427",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5a3950788ac88921fc1b43ab149efa98c678c2b5673bb2d16b15fab9ee1e0427",
-      "timestamp": "2026-12-24T05:47:45.338Z"
+      "txHash": "2953cd7413e118fb302b6d37a2075beb67bfaeacf54a915ad98106d5b647969b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2953cd7413e118fb302b6d37a2075beb67bfaeacf54a915ad98106d5b647969b",
+      "timestamp": "2026-12-24T14:18:25.848Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", x402 vault)",
-      "txHash": "32b96c0320525ef348dff5d2748a2cff7e22503576a56608ebb33bc65d325461",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/32b96c0320525ef348dff5d2748a2cff7e22503576a56608ebb33bc65d325461",
-      "timestamp": "2026-12-24T05:47:40.425Z"
+      "txHash": "f170ec52da1ff529b4f845afb55cd4ef2c5d995ac90b4ec1a98996ff45cdeab8",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f170ec52da1ff529b4f845afb55cd4ef2c5d995ac90b4ec1a98996ff45cdeab8",
+      "timestamp": "2026-12-24T14:18:20.886Z"
     },
     {
       "label": "pq_set_reconciler (sponsor, vault #3)",
-      "txHash": "a5edaf08a95d785ae2cf83709fe87a9a3622132ae478c598d777f6db35f8343e",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a5edaf08a95d785ae2cf83709fe87a9a3622132ae478c598d777f6db35f8343e",
-      "timestamp": "2026-12-24T05:47:31.066Z"
+      "txHash": "52c5362bbeab9e9b1f3c37b7655f87d257eb9433d8c8c0103d3fd00ac7aceec9",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/52c5362bbeab9e9b1f3c37b7655f87d257eb9433d8c8c0103d3fd00ac7aceec9",
+      "timestamp": "2026-12-24T14:18:11.244Z"
     },
     {
       "label": "pq_set_reconciler (sponsor, vault #2)",
-      "txHash": "5fca7a5c3347a522c5c7603ebc103af6f4dcf439ec39eb17e3aef740e4678820",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5fca7a5c3347a522c5c7603ebc103af6f4dcf439ec39eb17e3aef740e4678820",
-      "timestamp": "2026-12-24T05:47:26.143Z"
+      "txHash": "648d2c049904e25cfb342f5b1450892b6ec720373b9d0fcbfd7149e754468243",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/648d2c049904e25cfb342f5b1450892b6ec720373b9d0fcbfd7149e754468243",
+      "timestamp": "2026-12-24T14:18:06.237Z"
     },
     {
       "label": "pq_set_reconciler (sponsor, vault #1)",
-      "txHash": "6d3498098bb6a3695cb516bf657e5e062ca39dd3bdc8a29d77beb1b6a7039854",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6d3498098bb6a3695cb516bf657e5e062ca39dd3bdc8a29d77beb1b6a7039854",
-      "timestamp": "2026-12-24T05:47:21.233Z"
+      "txHash": "30b2386dcfffd2f3b95d540bfdb497120b4af5c7be47d6d25189ca7c550e2d16",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/30b2386dcfffd2f3b95d540bfdb497120b4af5c7be47d6d25189ca7c550e2d16",
+      "timestamp": "2026-12-24T14:18:01.157Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", vault #3)",
-      "txHash": "b3dcdbf96c22ce33a13719c1e3904d6b18cfad56a2f76d470d8c38e98d91a8ad",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b3dcdbf96c22ce33a13719c1e3904d6b18cfad56a2f76d470d8c38e98d91a8ad",
-      "timestamp": "2026-12-24T05:47:16.142Z"
+      "txHash": "c69c5683b2cc62cf24311dc993ce194ea1f419a0312e2d3d83cf798fb91dafc1",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c69c5683b2cc62cf24311dc993ce194ea1f419a0312e2d3d83cf798fb91dafc1",
+      "timestamp": "2026-12-24T14:17:56.137Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", vault #3)",
-      "txHash": "18d4ef0fd2a967544bfddca88ae83ab1a34a8789352c166eb4d5ef9cbe8b67ca",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/18d4ef0fd2a967544bfddca88ae83ab1a34a8789352c166eb4d5ef9cbe8b67ca",
-      "timestamp": "2026-12-24T05:47:11.185Z"
+      "txHash": "20446e69033da77aba34f2bb20012fac8786d61e44c4f331b5b9a6a2f0377a6d",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/20446e69033da77aba34f2bb20012fac8786d61e44c4f331b5b9a6a2f0377a6d",
+      "timestamp": "2026-12-24T14:17:51.194Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", vault #2)",
-      "txHash": "14222930a1646b53b88942f1610aca828c8e13d115638ca2fac8676987fcb3b7",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/14222930a1646b53b88942f1610aca828c8e13d115638ca2fac8676987fcb3b7",
-      "timestamp": "2026-12-24T05:47:06.259Z"
+      "txHash": "22b747e032a46fcb6431ccab4ead4ab8aef0469c8e068c70d88500a75261ba5e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/22b747e032a46fcb6431ccab4ead4ab8aef0469c8e068c70d88500a75261ba5e",
+      "timestamp": "2026-12-24T14:17:46.212Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", vault #2)",
-      "txHash": "3f258d423bd34efaa2761e394145896967179600fc8f7b37056250f6f0b6c27e",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3f258d423bd34efaa2761e394145896967179600fc8f7b37056250f6f0b6c27e",
-      "timestamp": "2026-12-24T05:47:01.327Z"
+      "txHash": "492a196200b27c5b8357ac0531a628416dab07dc9db93922f0d51e1359271137",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/492a196200b27c5b8357ac0531a628416dab07dc9db93922f0d51e1359271137",
+      "timestamp": "2026-12-24T14:17:41.153Z"
     },
     {
       "label": "pq_register_token (USDC SAC -> \"USDC\", vault #1)",
-      "txHash": "71a0cde6bc11c33af609bbc0eabc116922b3913267de5f3b81e5e0a2ce0c0149",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/71a0cde6bc11c33af609bbc0eabc116922b3913267de5f3b81e5e0a2ce0c0149",
-      "timestamp": "2026-12-24T05:46:56.404Z"
+      "txHash": "2c9e77410db7f4d6f492372e6d4113807c06443996b4fa45a6ea82edb5be33c8",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2c9e77410db7f4d6f492372e6d4113807c06443996b4fa45a6ea82edb5be33c8",
+      "timestamp": "2026-12-24T14:17:36.119Z"
     },
     {
       "label": "pq_register_token (XLM SAC -> \"XLM\", vault #1)",
-      "txHash": "69b8821a050f47b7afe0a7118d64855d88ad5a1499516fa7045a269f7c018ec2",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/69b8821a050f47b7afe0a7118d64855d88ad5a1499516fa7045a269f7c018ec2",
-      "timestamp": "2026-12-24T05:46:51.460Z"
+      "txHash": "c89669e4cf46a340930f24a7911b533ed8b1355f5463d8e9caae41974be9bd81",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c89669e4cf46a340930f24a7911b533ed8b1355f5463d8e9caae41974be9bd81",
+      "timestamp": "2026-12-24T14:17:31.190Z"
     },
     {
       "label": "Deploy Fleet Vault #3 (ML-DSA-65 dep_vault)",
-      "txHash": "7c4fd406e5f0d8de6bef8af11f1499674068561ecf9b51ed14943cd3a0d2c227",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7c4fd406e5f0d8de6bef8af11f1499674068561ecf9b51ed14943cd3a0d2c227",
-      "timestamp": "2026-12-24T05:46:46.531Z"
+      "txHash": "af8387ddda7ea2fcf180da2e201c5ed279e43b0afc5eb37336c506a87534fc4f",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/af8387ddda7ea2fcf180da2e201c5ed279e43b0afc5eb37336c506a87534fc4f",
+      "timestamp": "2026-12-24T14:17:26.215Z"
     },
     {
       "label": "Deploy Fleet Vault #2 (ML-DSA-65 dep_vault)",
-      "txHash": "ff9cbabf2609cc138b7d5784c30edeabb70080b903b1d9828e55435e957c76c4",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ff9cbabf2609cc138b7d5784c30edeabb70080b903b1d9828e55435e957c76c4",
-      "timestamp": "2026-12-24T05:46:40.233Z"
+      "txHash": "f4e346d5c64226b846148a2909b0cc863896a4eb94c367994f29b1abfe0f3e22",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f4e346d5c64226b846148a2909b0cc863896a4eb94c367994f29b1abfe0f3e22",
+      "timestamp": "2026-12-24T14:17:21.159Z"
     },
     {
       "label": "Deploy Fleet Vault #1 (ML-DSA-65 dep_vault)",
-      "txHash": "6f773d152d904ebebef771603af52928cafbc056453c7727a9607c71a4df1726",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6f773d152d904ebebef771603af52928cafbc056453c7727a9607c71a4df1726",
-      "timestamp": "2026-12-24T05:46:35.290Z"
+      "txHash": "2b90a735dbe73a7ea0b4502832d696a02184fda9b264093bbc0fe70c06965f5e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2b90a735dbe73a7ea0b4502832d696a02184fda9b264093bbc0fe70c06965f5e",
+      "timestamp": "2026-12-24T14:17:16.102Z"
     }
   ]
 }

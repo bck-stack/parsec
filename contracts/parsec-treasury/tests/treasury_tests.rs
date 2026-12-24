@@ -2071,6 +2071,54 @@ fn test_register_token_payload_matches_sdk_vector() {
 }
 
 #[test]
+fn test_owner_orders_match_sdk_vectors() {
+    // Same inputs as packages/sdk/test/vault-actions.test.ts.
+    let env = Env::default();
+    let agent = Address::from_str(
+        &env,
+        "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+    );
+    let xlm = Address::from_str(
+        &env,
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    );
+    let hex = |raw: &Bytes| -> std::string::String {
+        hash_bytes(&env, raw)
+            .to_array()
+            .iter()
+            .map(|b| std::format!("{b:02x}"))
+            .collect()
+    };
+
+    let approval = PaymentApproval {
+        agent: agent.clone(),
+        token: xlm.clone(),
+        to: MuxedAddress::from_str(
+            &env,
+            "MBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OAAAAAAAAAAAJUMAU",
+        ),
+        amount: 10_000_000,
+        valid_until: 1_800_000_000,
+    };
+    assert_eq!(
+        hex(&approval.to_xdr(&env)),
+        "1424449e400719f879c9036eb92fd2b706854666a493dd667196676be5b85c32"
+    );
+
+    let mut ids = agent.to_xdr(&env);
+    ids.append(&xlm.to_xdr(&env));
+    ids.append(&vec![&env, 1u64, 77].to_xdr(&env));
+    assert_eq!(
+        hex(&ids),
+        "a3dc0bcbe756b7dac6c2bb78c3ccff54f6036252f00363b6f9f29944405ec5de"
+    );
+    assert_eq!(
+        hex(&None::<Address>.to_xdr(&env)),
+        "b40711a88c7039756fb8a73827eabe2c0fe5a0346ca7e0a104adc0fc764f528d"
+    );
+}
+
+#[test]
 #[should_panic]
 fn test_split_rule_invalid_constructor_rejected() {
     let env = Env::default();

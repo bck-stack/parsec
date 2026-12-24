@@ -91,10 +91,10 @@ async function main() {
   const deploy = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8"));
   const server = new rpc.Server(deploy.rpcUrl);
   const c = deploy.contracts;
-  const { buildInstanceAndCodeTargets, buildPersistentDataCandidates, readLiveUntil } = await import(
+  const { requiredTargets, dataTargets, readLiveUntil } = await import(
     pathToFileURL(path.join(ROOT, "scripts/lib/ttl-targets.mjs")).href
   );
-  const targets = buildInstanceAndCodeTargets(StellarSdk, deploy);
+  const targets = requiredTargets(deploy);
   const instances = targets.filter((t) => t.kind === "instance");
   const proofTx = (key) => {
     const hash = deploy.proofs?.[key]?.txHash;
@@ -137,7 +137,7 @@ async function main() {
   });
 
   await check("2c. Persistent contract data TTL >= 7 days", async () => {
-    const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
+    const candidates = dataTargets(deploy);
     const { latest, ttl } = await readLiveUntil(server, candidates);
     const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
     for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "x402Vault AgentHot XLM", `channel #${deploy.activeChannelId} state`]) {
@@ -239,6 +239,45 @@ async function main() {
       })
     );
     return `${row}, ${agents.length} agents with accounts of their own, no payment after ledger ${ledger}, each refused with #100, ${agents.filter((a) => a.failedTx).length} of them by a failed transaction on the ledger`;
+  });
+
+  await check("4f. Proof #16: one signature stops Parsec wallets and an OpenZeppelin account", async () => {
+    const [row] = await proofsSucceeded("killSwitch");
+    const p = deploy.proofs.killSwitch;
+    const onHorizon = async (hash) => {
+      const res = await fetch(`${HORIZON_URL}/transactions/${hash}`, { signal: AbortSignal.timeout(15_000) });
+      assert(res.ok, `Horizon ${short(hash)} HTTP ${res.status}`);
+      return res.json();
+    };
+    const [before, refused, after] = await Promise.all([
+      Promise.all(p.paidBefore.map(onHorizon)),
+      Promise.all(p.refused.map((r) => onHorizon(r.txHash))),
+      onHorizon(p.paidAfterResume),
+    ]);
+    assert(before.every((t) => t.successful && t.ledger <= p.ledger), "a payment before the order did not settle");
+    assert(refused.every((t) => !t.successful && t.ledger >= p.ledger), "a payment after the order was not refused on the ledger");
+    assert(after.successful, "the OpenZeppelin account did not pay again after pq_resume_all");
+    // The account runs the recorded example Wasm of stellar-contracts, not code of this repository.
+    const { entries } = await server.getLedgerEntries(new StellarSdk.Contract(p.openZeppelinAccount.contractId).getFootprint());
+    const code = Buffer.from(entries[0].val.contractData.val.instance.executable.wasmHash.value).toString("hex");
+    assert(code === p.openZeppelinAccount.source.sha256["multisig_account_example.wasm"], `the OpenZeppelin account runs ${short(code)}`);
+    return `${row}, ${p.wallets.length} Parsec wallets and OpenZeppelin account ${short(p.openZeppelinAccount.contractId)} (stellar-contracts ${p.openZeppelinAccount.source.rev.slice(0, 7)}): 3 paid, 3 refused by failed transactions, 1 paid after the restart`;
+  });
+
+  await check("4g. Proof #17: purchases from two outside x402 sellers", async () => {
+    const { payer, purchases } = deploy.proofs.outsideSellers;
+    assert(payer === c.x402VaultId, "the payer is not the x402 vault");
+    const rows = await Promise.all(
+      purchases.map(async (b) => {
+        const res = await fetch(`${HORIZON_URL}/transactions/${b.txHash}/operations`, { signal: AbortSignal.timeout(15_000) });
+        assert(res.ok, `Horizon operations HTTP ${res.status}`);
+        const changes = (await res.json())._embedded.records.flatMap((op) => op.asset_balance_changes ?? []);
+        const moved = changes.find((x) => x.type === "transfer" && x.from === payer && x.to === b.payTo && x.asset_code === "USDC");
+        assert(moved && Math.round(Number(moved.amount) * 1e7) === Number(b.amountStroops), `${b.seller}: ${short(b.txHash)} does not move the recorded amount`);
+        return `${Number(b.amountStroops) / 1e7} USDC to ${b.seller} ${short(b.txHash)}`;
+      })
+    );
+    return rows.join(", ");
   });
 
   await check("4c. P30 recording-mode bug controls (live re-run of Control A)", async () => {

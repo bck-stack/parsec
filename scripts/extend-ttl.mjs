@@ -1,12 +1,12 @@
 // TTL guard for the live Parsec Testnet deployment.
 //
-// Reads deployments/testnet.json, inspects the live-until ledger of all 6 contract instances,
-// their 5 WASM code entries, and the persistent contract data the demo depends on (vault bucket
+// Reads deployments/testnet.json, inspects the live-until ledger of every contract instance,
+// their WASM code entries, and the persistent contract data the demo depends on (vault bucket
 // balances, sub-account totals, agent policies, active channel state, fleet vault registry). Every
 // entry below the safety horizon is extended with ExtendFootprintTTL transactions signed by the
 // parsec-dev sponsor account; entries with enough TTL are left alone and data entries that were
 // never written are reported and skipped. Testnet rent for WASM code is high and a transaction
-// fee is a uint32 (at most about 429 XLM), so expensive entries are extended in fee-capped
+// fee is a uint32 (at most about 429 XLM), so WASM entries are extended one by one, in fee-capped
 // slices. Finally the sponsor is topped up through Friendbot account merges until it holds at
 // least --min-sponsor-xlm.
 //
@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { StellarSdk } from "../packages/sdk/dist/index.js";
-import { buildInstanceAndCodeTargets, buildPersistentDataCandidates, readLiveUntil } from "./lib/ttl-targets.mjs";
+import { requiredTargets, dataTargets, readLiveUntil } from "./lib/ttl-targets.mjs";
 
 const { Horizon, Keypair, Operation, SorobanDataBuilder, TransactionBuilder, rpc } = StellarSdk;
 
@@ -38,7 +38,7 @@ const EXTEND_TO_LEDGERS = MIN_REMAINING_LEDGERS + 5_000;
 /** Below this native balance the sponsor is topped up mid-run through a Friendbot merge. */
 const MIN_SPONSOR_XLM = 100;
 const minSponsorArg = process.argv.find((a) => a.startsWith("--min-sponsor-xlm="));
-/** Balance the sponsor should hold when the run ends (Render demo and judging budget). */
+/** Balance the sponsor should hold when the run ends (the hosted demo pays from it). */
 const TARGET_SPONSOR_XLM = minSponsorArg ? Number(minSponsorArg.split("=")[1]) : 5_000;
 const MAX_TOPUP_MERGES = 5;
 const SECONDS_PER_LEDGER = 5;
@@ -167,8 +167,8 @@ async function topUpSponsor(publicKey, networkPassphrase) {
 async function main() {
   const deploy = JSON.parse(fs.readFileSync(DEPLOY_PATH, "utf8"));
   const server = new rpc.Server(deploy.rpcUrl);
-  const required = buildInstanceAndCodeTargets(StellarSdk, deploy);
-  const candidates = buildPersistentDataCandidates(StellarSdk, deploy);
+  const required = requiredTargets(deploy);
+  const candidates = dataTargets(deploy);
 
   const probe = await readTtls(server, [...required, ...candidates]);
   const missing = required.filter((_, i) => probe.ttl[i] === null);
@@ -186,16 +186,18 @@ async function main() {
   const before = await readTtls(server, targets);
   printTable(targets, before.ttl, before.latest, "Current TTL");
 
-  const low = targets.filter((_, i) => before.ttl[i] - before.latest < MIN_REMAINING_LEDGERS);
+  const lowEntries = targets.filter((_, i) => before.ttl[i] - before.latest < MIN_REMAINING_LEDGERS);
   const txHashes = [];
   let totalFeeStroops = 0n;
   let mergeCount = 0;
-  if (low.length === 0) {
+  if (lowEntries.length === 0) {
     console.log(`\nAll ${targets.length} entries already live for at least ${MIN_REMAINING_LEDGERS} ledgers. Nothing to extend.`);
     await topUpSponsor(deploy.sponsorPublicKey, deploy.networkPassphrase);
     return;
   }
-  console.log(`\n${low.length} of ${targets.length} entries are below the horizon: ${low.map((t) => t.name).join(", ")}`);
+  console.log(`\n${lowEntries.length} of ${targets.length} entries are below the horizon: ${lowEntries.map((t) => t.name).join(", ")}`);
+  // Instances first (cheap and required by every call), then persistent data, then WASM code.
+  const low = [...grouped(lowEntries.filter((t) => t.kind === "instance")), ...grouped(lowEntries.filter((t) => t.kind === "data")), ...lowEntries.filter((t) => t.kind === "code").flatMap((t) => grouped([t]))];
   let estimate = 0;
   for (const target of low) {
     const sim = await simulateExtend(server, deploy.sponsorPublicKey, deploy, target, EXTEND_TO_LEDGERS);
@@ -215,14 +217,7 @@ async function main() {
   const sponsor = loadSponsor(deploy.sponsorPublicKey);
   console.log(`Sponsor ${sponsor.publicKey()} balance: ${await nativeBalanceXlm(sponsor.publicKey())} XLM`);
 
-  // Instances first (cheap and required by every call), then persistent data, then WASM code.
-  const ordered = [
-    ...low.filter((t) => t.kind === "instance"),
-    ...low.filter((t) => t.kind === "data"),
-    ...low.filter((t) => t.kind === "code"),
-  ];
-
-  for (const target of ordered) {
+  for (const target of low) {
     for (let step = 1, failures = 0; ; step++) {
       try {
         const done = await extendStep(target, step);
@@ -243,8 +238,8 @@ async function main() {
 
   async function extendStep(target, step) {
     {
-      const { latest, ttl } = await readTtls(server, [target]);
-      const liveUntil = ttl[0];
+      const { latest, ttl } = await readTtls(server, target.entries);
+      const liveUntil = Math.min(...ttl);
       // Skip entries that already meet the horizon; once an entry is being extended in slices,
       // keep going to the full target so it does not stop just above the horizon.
       const remaining = liveUntil - latest;
@@ -279,9 +274,10 @@ async function main() {
       const hash = await submitExtend(server, sponsor, deploy, target, extendTo, sim, resourceFee);
       totalFeeStroops += resourceFee;
       txHashes.push(hash);
-      const after = await readTtls(server, [target]);
+      const after = await readTtls(server, target.entries);
+      const until = Math.min(...after.ttl);
       console.log(
-        `  ${target.name} step ${step}: extendTo ${extendTo} -> liveUntil ${after.ttl[0]} (${after.ttl[0] - after.latest} ledgers left), rent fee ${feeXlm.toFixed(2)} XLM, tx ${hash}`
+        `  ${target.name} step ${step}: extendTo ${extendTo} -> liveUntil ${until} (${until - after.latest} ledgers left), rent fee ${feeXlm.toFixed(2)} XLM, tx ${hash}`
       );
       return false;
     }
@@ -304,9 +300,19 @@ async function main() {
   console.log(`Final sponsor balance: ${topUp.balance.toFixed(2)} XLM (${topUp.hashes.length} final top-up merges)`);
 }
 
+/** One transaction extends up to 40 cheap entries. */
+function grouped(entries, size = 40) {
+  const out = [];
+  for (let i = 0; i < entries.length; i += size) {
+    const part = entries.slice(i, i + size);
+    out.push({ name: part.length === 1 ? part[0].name : `${part[0].name} to ${part.at(-1).name} (${part.length} entries)`, entries: part });
+  }
+  return out;
+}
+
 async function simulateExtend(server, sponsorPublicKey, deploy, target, extendTo) {
   const account = await server.getAccount(sponsorPublicKey);
-  const tx = buildExtendTx(account, deploy, target, extendTo, new SorobanDataBuilder().setReadOnly([target.key]).build(), "100");
+  const tx = buildExtendTx(account, deploy, target, extendTo, new SorobanDataBuilder().setReadOnly(target.entries.map((e) => e.key)).build(), "100");
   const sim = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) {
     throw new Error(`ExtendFootprintTTL simulation failed for ${target.name}: ${sim.error}`);

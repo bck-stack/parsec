@@ -18,7 +18,7 @@ The failure happens in recording mode, which is the default `simulateTransaction
 | Run | Contract executable | Who authorizes | Result |
 |---|---|---|---|
 | Baseline: `XLM_SAC.approve(Vault Alpha, sponsor, ...)` | Vault Alpha, `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`) | Vault Alpha as a CustomAccount | FAILED, `try_borrow_mut` |
-| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CCK54XTL...7DWDZO`, `contractExecutableWasm`, same treasury WASM `0308ab3b...` | The control vault as a CustomAccount | SUCCESS, 1,683,985 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
+| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CCK54XTL...7DWDZO`, `contractExecutableWasm`, same treasury WASM `7304556c...` | The control vault as a CustomAccount | SUCCESS, 1,683,985 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
 | Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,899,766 CPU |
 | Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,036,362 CPU |
 
@@ -28,7 +28,7 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) on the fleet vaults use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
 
-**Result.** Transaction `e8dcdd401e0157c33d03d835f339a8e67f38a8ba24b257a4c4812e1a0a7c8a91` is `SUCCESS` on Testnet, metered at `4,831,504` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
+**Result.** Transaction `348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec` is `SUCCESS` on Testnet, metered at `4,831,504` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
 
@@ -127,3 +127,27 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** The container had its own list of build steps, and the new packing step was missing from it. The file did not exist there, and the fallback of the web app answered the request with the start page and a 200.
 
 **Fix.** The container runs the same `pnpm build` as everyone else, a missing package is a 404, and CI now builds the container and unpacks the package it serves.
+
+## 14. Signing orders for contracts that do not exist yet
+
+**Symptom.** Opening a wallet took about 25 seconds: deploy, wait, set the limits, wait, deposit, wait. If one step failed, a half-made wallet stayed behind.
+
+**Cause.** Every step was a transaction of its own and had to wait for the ledger of the one before it.
+
+**Fix.** An order is a signature over a contract address and its nonce. The address follows from the deployer and a salt, and every nonce starts at zero, so the browser can sign all four orders before anything exists. A small batch contract then runs both deployments, the orders and two deposits in one transaction. It takes about 7 seconds, and it is all or nothing.
+
+## 15. A policy that would have made an account weaker
+
+**Symptom.** A kill switch that only looks at its own flag looks harmless. Attached to an OpenZeppelin account with two signers, it would let one of them pay alone.
+
+**Cause.** In `stellar-accounts` a rule without policies needs all of its signers. As soon as a rule has a policy, only the policies decide.
+
+**Fix.** When the switch is the only policy of a rule, it asks for every signer itself. Next to other policies it leaves the signers to them. The tests run it inside the library's own account code.
+
+## 16. An address the model could not copy
+
+**Symptom.** The owner approved one customer number of an account, an `M...` address, and the agent said the address was invalid.
+
+**Cause.** An `M...` address contains a long run of the letter A. The model gave it back two letters short, three times out of three. Once that was fixed, the x402 package refused the payment as well: it looks for the `M...` address in the transfer event, and the ledger writes the plain address there and the customer number next to it.
+
+**Fix.** The last characters of an address are a checksum. When it does not fit, the API takes the address from the visitor's own message that has the same beginning and the same checksum. Direct transfers to a customer number no longer go through the x402 check, which exists for purchases.

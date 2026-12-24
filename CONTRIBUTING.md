@@ -76,7 +76,7 @@ pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 70 l
 curl -s http://127.0.0.1:8787/api/agent
 curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Buy one API call from our supplier for 0.05 XLM."}'
 # The agent pays 0.05 XLM through x402 for a payee report and answers from it
-curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GDUKMPSLTU6YB4OGLKAT5PPTPYP5BNZ36QO7FVMQN32QTOH3PNO3C4Q4 before we pay it. Is it safe?"}'
+curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GBKVCQ4FHTRRAGQEHARSKDAG3EI3BO5JK6L7WX47TN6TLT64FJCTCLQD before we pay it. Is it safe?"}'
 ```
 
 ## Expected Results
@@ -90,7 +90,7 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | `pnpm typecheck` | 0 errors |
 | `pnpm test` | 474 passed (sdk 129, cli 31, mcp 20, api 266, web 28) |
 | `pnpm test:e2e` | 24/24, built API on an ephemeral port against live Testnet, read-only |
-| `pnpm verify:live` | 23/23, read-only, 0 XLM; exit 0 only when every check passes |
+| `pnpm verify:live` | 25/25, read-only, 0 XLM; exit 0 only when every check passes |
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |
 | `node scripts/check-hygiene.mjs` | 0 secrets, 0 local paths, zero-CDN recovery page |
 | `node scripts/prove-x402-agent.mjs --dry-run` | builds and simulates the payment and both refusals, submits nothing |

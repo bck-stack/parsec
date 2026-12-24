@@ -76,7 +76,7 @@ pnpm install && pnpm build && pnpm start
 
 Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (539 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (540 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 
 ## What Parsec Enforces, and What It Doesn't

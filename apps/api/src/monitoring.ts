@@ -180,31 +180,51 @@ export function requestOrigin(req: Request, now = Date.now()): { visitor: string
 
 /**
  * Prints one JSON line for every page view and API call: time, method, path, status, duration and
- * `requestOrigin`. Never the IP address, the query string or a body. Assets and healthy health checks are left out.
+ * `requestOrigin`. A visitor who left before the answer is logged as 499. Never the IP address, the query string or a body. Assets and healthy health checks are left out.
  */
 export function logRequests(print: (line: string) => void = (line) => void process.stdout.write(`${line}\n`)): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     const started = Date.now();
     const path = req.originalUrl.split("?")[0]!.slice(0, 200);
     const origin = requestOrigin(req, started);
-    res.on("finish", () => {
+    res.on("close", () => {
       if (path.startsWith("/assets/") || (path === "/api/health" && res.statusCode < 400)) return;
-      print(JSON.stringify({ log: "request", at: new Date(started).toISOString(), method: req.method, path, status: res.statusCode, ms: Date.now() - started, ...origin }));
+      print(JSON.stringify({ log: "request", at: new Date(started).toISOString(), method: req.method, path, status: res.headersSent ? res.statusCode : 499, ms: Date.now() - started, ...origin }));
     });
     next();
   };
 }
 
-/** Reports every answer of 400 and above. A 402 is a price quote, so it counts only when a payment was attached. */
-export function reportFailedResponses(reporter: ErrorReporter): RequestHandler {
+/** After this long a visitor who leaves without an answer has given up on it. */
+const GAVE_UP_MS = 10_000;
+
+/**
+ * Reports every answer of 400 and above, also when the visitor left before it was ready, and every visitor
+ * who gave up waiting. A 402 is a price quote, so it counts only when a payment was attached.
+ */
+export function reportFailedResponses(reporter: ErrorReporter, gaveUpMs = GAVE_UP_MS): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
+    const started = Date.now();
     let answer: unknown;
+    let left = false;
     const json = res.json.bind(res);
     res.json = (body: unknown) => {
       answer = body;
-      return json(body);
+      const out = json(body);
+      if (left) reportAnswer();
+      return out;
     };
     res.on("finish", () => {
+      if (!left) reportAnswer();
+    });
+    res.on("close", () => {
+      if (res.writableFinished) return;
+      left = true;
+      const waited = Date.now() - started;
+      if (res.headersSent || waited < gaveUpMs) return;
+      reporter.report({ level: "warning", message: `the visitor left after ${Math.round(waited / 1_000)} s without an answer`, where: routeName(req), tags: { source: "gave-up", ...requestOrigin(req) } });
+    });
+    const reportAnswer = () => {
       const status = res.statusCode;
       if (status < 400) return;
       if (status === 402 && !req.headers["payment-signature"] && !req.headers["x-payment"] && !req.headers.authorization) return;
@@ -217,7 +237,7 @@ export function reportFailedResponses(reporter: ErrorReporter): RequestHandler {
         where: routeName(req),
         tags: { source: "response", status: String(status), ...requestOrigin(req), ...(body?.code ? { code: String(body.code) } : {}) },
       });
-    });
+    };
     next();
   };
 }

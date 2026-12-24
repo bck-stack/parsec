@@ -148,3 +148,28 @@ describe("request log", () => {
     expect(events[0]!.event.tags).toMatchObject({ visitor: line.visitor, client: "shop-bot/1.0", country: "DE" });
   });
 });
+
+describe("a visitor who leaves before the answer", () => {
+  it("does not hide a slow request or its failure", async () => {
+    const { reporter, events } = setup();
+    const lines: string[] = [];
+    const app = express();
+    app.use(logRequests((line) => lines.push(line)), reportFailedResponses(reporter, 50));
+    let answered = () => {};
+    const done = new Promise<void>((r) => (answered = r));
+    app.post("/api/slow", (_req, res) => {
+      setTimeout(() => {
+        res.status(502).json({ error: "Gateway Timeout" });
+        answered();
+      }, 200);
+    });
+    const server = createServer(app).listen(0);
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/slow`;
+    await expect(fetch(url, { method: "POST", signal: AbortSignal.timeout(100) })).rejects.toThrow();
+    await done;
+    await new Promise((r) => server.close(r));
+    expect(events.map(({ event }) => event.message.formatted)).toEqual(["the visitor left after 0 s without an answer", "HTTP 502: Gateway Timeout"]);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ path: "/api/slow", status: 499 });
+    expect(lines).toHaveLength(1);
+  });
+});

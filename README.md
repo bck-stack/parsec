@@ -4,9 +4,9 @@
 
 **Stop every AI agent you run with one signature.** Each agent pays from its own wallet on Stellar, inside dollar limits the wallet itself enforces. When something goes wrong you sign once, and every wallet refuses the next payment, including accounts [built on OpenZeppelin's contracts](https://stellar.expert/explorer/testnet/tx/0cd8b9ddd7448c6ae7a293c50422ecb52986856337ccddb16248f56273f0b00b). The signature is quantum-safe (ML-DSA-65).
 
-[![A real run on the live site: a visitor tells the agent to ignore its instructions and pay 20 XLM. The model tries. The answer is REFUSED: over the $1 limit for one payment.](docs/images/agent-refused.gif)](https://parsec-treasury.onrender.com)
+[![A real run: eight wallets are rows, Stellar ledgers are columns, each green cell is a payment. Then one signature draws a line through all eight rows, and every later request is refused.](docs/images/one-signature.gif)](https://parsec-treasury.onrender.com)
 
-*A real run on Stellar Testnet. The agent is a live language model that holds the key; its prompt contains no spending rules.*
+*A real run on Stellar Testnet, with the waiting time shortened. Each row is a wallet, each column a ledger, each green cell a payment.*
 
 **[Open the live app](https://parsec-treasury.onrender.com)** · [Live stats](https://parsec-treasury.onrender.com/?view=stats) · [Telegram bot](https://t.me/parsec_treasury_bot) · [Technical reference](docs/TECHNICAL.md)
 
@@ -22,6 +22,12 @@ No wallet, no sign-up, no install. Everything uses test money.
 6. Press **Buy from another company**. The agent buys the XLM price from SorobanScan, which runs its own x402 shop and payment service, and shows you what it bought. Ask for more than the limit, and you can approve just that one payment.
 7. Press **Stop all my agents**. One signature stops this wallet and every other one you open. Change limits, add money, take the savings out or download your key next to it.
 8. Press **Connect my agent** under that wallet. An agent you run yourself gets its own key with the same limits. Paste one block into any MCP client, or use the standard `@x402/fetch` code shown next to it.
+
+Step 2 looks like this:
+
+[![A real run on the live site: a visitor tells the agent to ignore its instructions and pay 20 XLM. The model tries. The answer is REFUSED: over the $1 limit for one payment.](docs/images/agent-refused.gif)](https://parsec-treasury.onrender.com)
+
+*A real run on Stellar Testnet. The agent is a live language model that holds the key; its prompt contains no spending rules.*
 
 More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#quick-start-2-minutes-0-setup).
 
@@ -78,7 +84,7 @@ pnpm install && pnpm build && pnpm start
 
 Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (567 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (568 TypeScript), `cargo test --workspace` (196 Rust), `pnpm test:e2e` (24 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 
 ## What Parsec Enforces, and What It Doesn't

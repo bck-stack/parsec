@@ -56,7 +56,8 @@ export function LedgerGrid({
     <div className="relative grid" style={style} role="group" aria-label={label} data-testid="ledger-grid">
       <div className="h-7" style={place(1, 1)} />
       {rows.map((row, r) => {
-        const byLedger = new Map(row.marks.map((m) => [m.ledger, m]));
+        // A wallet can pay and be refused in the ledger of the order: the payment is what the cell shows.
+        const byLedger = new Map([...row.marks].sort((a, b) => Number(a.paid) - Number(b.paid)).map((m) => [m.ledger, m]));
         return [
           <div key={`${row.name}-name`} className="flex items-center whitespace-nowrap pr-2 text-xs text-slate-400 sm:pr-4 sm:text-sm" style={place(r + 2, 1)}>
             <span className="hidden sm:inline">Wallet&nbsp;</span>

@@ -61,6 +61,16 @@ describe("FleetRun", () => {
     await waitFor(() => expect(screen.getAllByTestId("signature-flag").map((f) => f.textContent)).toEqual(["One signature", "Released"]), { timeout: 4_000 });
   });
 
+  it("shows every payment, also one in the ledger of the order, left of the line", async () => {
+    const [a, b] = refused.run!.agents;
+    const late = { ...a!, marks: [{ ledger: 102, paid: true, txHash: "ab".repeat(32) }, { ledger: 102, paid: false, txHash: null }] };
+    show({ ...refused, run: { ...refused.run!, agents: [late, b!] } }, { frozen: true });
+    await screen.findByTestId("signature-line");
+    expect(screen.getAllByTestId("mark-paid")).toHaveLength(2);
+    // Ledger 101 is grid column 2, so ledger 102 is column 3 and the line stands at its right edge.
+    expect(screen.getByTestId("signature-line").style.gridColumn).toMatch(/^3/);
+  });
+
   it("does not credit an order that is older than the run", async () => {
     show({ ...refused, lastOrder: { ...refused.lastOrder!, at: "2026-12-24T09:59:00.000Z" } });
     expect((await screen.findByTestId("fleet-status")).textContent).not.toContain("ledger 102");

@@ -23,8 +23,8 @@ import { isStellarAddress } from "./x402.js";
 export const CUSTOM_VAULT_MAX_PER_TX_USD = 100;
 export const CUSTOM_VAULT_MAX_DAILY_USD = 1_000;
 export const CUSTOM_VAULT_MAX_ALLOWLIST = 5;
-const DEPLOYS_PER_IP_PER_HOUR = 5;
-const DEPLOYS_PER_DAY = 60;
+const DEPLOYS_PER_IP_PER_HOUR = 9;
+const DEPLOYS_PER_DAY = 150;
 /** 20 test XLM each, from the same sponsor that opens the wallets. */
 const TOP_UPS_PER_IP_PER_HOUR = 3;
 const TOP_UPS_PER_DAY = 60;
@@ -54,6 +54,7 @@ export interface VaultRouteDeps {
   relay: ParsecRelay;
   rateLimit: RequestHandler;
   limits?: { perIpPerHour?: number; globalPerDay?: number };
+  xlmPriceUsd?: () => Promise<number | null>;
   recordSession: (entry: Omit<AuditRecord, "source" | "timestamp" | "explorerUrl">) => void;
 }
 
@@ -225,7 +226,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       detail,
     });
 
-  app.get("/api/vaults/deploy-custom", (_req, res) => {
+  app.get("/api/vaults/deploy-custom", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       deployer,
@@ -239,6 +240,8 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       split: { coldBps: 7000, reserveBps: 2000, hotBps: 1000 },
       depositStroops: CUSTOM_VAULT_DEPOSIT_STROOPS.toString(),
       guardianAlgorithm: "ml-dsa-65",
+      /** Median of the price guard, for what a balance is worth. */
+      xlmUsd: (await deps.xlmPriceUsd?.()) ?? null,
       limits: { maxPerTxUsd: CUSTOM_VAULT_MAX_PER_TX_USD, maxDailyUsd: CUSTOM_VAULT_MAX_DAILY_USD, maxAllowlist: CUSTOM_VAULT_MAX_ALLOWLIST, perIpPerHour, globalPerDay },
       sign: "buildOpeningOrders of @parsec/sdk: the agent's policy, XLM, USDC, who counts plain transfers, the shared cap, and any sub-account rules, at the nonces from 0",
       enabled: canOpen,

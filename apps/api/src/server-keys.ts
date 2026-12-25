@@ -7,9 +7,18 @@ import { bytesToHex, ed25519PublicKeyFromSeed, hexToBytes } from "@parsec/sdk";
  *
  * HKDF-SHA256 gives each role an unrelated key: knowing one of them reveals neither the others nor
  * the secret they come from. The host then stores one secret instead of four that can drift apart.
- * Guardian keys are never derived here; the vault guardian key stays offline.
+ * The vault guardian key is never derived here; it stays offline. The one exception is the vault
+ * whose agent key is public (`open-key.ts`): this server hands out its next key by itself.
  */
-export type ServerKeyRole = "mpp-channel" | "x402-agent" | "model-caller" | `fleet-agent-${number}`;
+export type ServerKeyRole =
+  | "mpp-channel"
+  | "x402-agent"
+  | "model-caller"
+  | `fleet-agent-${number}`
+  | "open-key-guardian"
+  | "open-key-refusals"
+  | "open-key-own-tests"
+  | `open-key-${number}`;
 
 export function deriveServerSeed(feePayerSecret: string, role: ServerKeyRole): Uint8Array {
   const ikm = StrKey.decodeEd25519SecretSeed(feePayerSecret);

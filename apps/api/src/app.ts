@@ -109,6 +109,7 @@ import {
 } from "./agent.js";
 import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
 import { type FleetOrder, type FleetPayment, registerFleetRunRoutes } from "./fleet-run.js";
+import { registerOpenKeyRoutes } from "./open-key.js";
 import { registerVaultRoutes } from "./vault-routes.js";
 import { createMeteredWriter } from "./metered-text.js";
 import { buildPayeeReport } from "./payee-report.js";
@@ -1435,7 +1436,18 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
   registerFleetRunRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, recordSession, lastOrder: () => lastFleetOrder, pay: opts.fleetPay });
 
-  registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession });
+  registerOpenKeyRoutes(app, {
+    config: opts.config,
+    relay: opts.relay,
+    rateLimit,
+    xlmPriceUsd: getMeteringPriceUsd,
+    recordSession,
+    onBlocked: () => {
+      counters.spendBlocks += 1;
+    },
+  });
+
+  registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession, xlmPriceUsd: getMeteringPriceUsd });
 
   const DepositSchema = z.object({
     muxedId: z.string().regex(/^\d+$/),

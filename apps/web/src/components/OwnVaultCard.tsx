@@ -112,7 +112,7 @@ function SharedCap({ owner }: { owner: Owner }) {
 }
 
 /** The one control for every wallet of this owner. */
-function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
+export function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
   const { busy, params } = useOwnVault();
   const { frozen, contractId } = owner.killSwitch;
   const working = busy === "freeze_all" || busy === "resume_all";
@@ -298,7 +298,22 @@ export function RestoreKey({ onText, children }: { onText: (text: string) => voi
 }
 
 /** Everything the owner's key can do with the wallets it opened. */
-export function OwnVaultCard({ owner, vault, mode, supplier = null, seller = null }: { owner: Owner; vault: OwnVault; mode: UiMode; supplier?: string | null; seller?: { name: string; payTo: string } | null }) {
+export function OwnVaultCard({
+  owner,
+  vault,
+  mode,
+  supplier = null,
+  seller = null,
+  withSwitch = true,
+}: {
+  owner: Owner;
+  vault: OwnVault;
+  mode: UiMode;
+  supplier?: string | null;
+  seller?: { name: string; payTo: string } | null;
+  /** False where the switch already stands above this card. */
+  withSwitch?: boolean;
+}) {
   const plain = mode === "plain";
   const { busy, error, params } = useOwnVault();
   const [perTx, setPerTx] = useState(String(vault.perTxUsd));
@@ -321,7 +336,7 @@ export function OwnVaultCard({ owner, vault, mode, supplier = null, seller = nul
 
   return (
     <div className="space-y-4 rounded-xl border border-slate-700 bg-[#090C12] p-4" data-testid="own-vault">
-      <KillSwitch owner={owner} plain={plain} />
+      {withSwitch && <KillSwitch owner={owner} plain={plain} />}
       <Wallets owner={owner} vault={vault} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-sm font-semibold text-[#F4F1EA]">Your wallet</span>

@@ -1,0 +1,60 @@
+import { Keypair } from "@stellar/stellar-sdk";
+import { STELLAR_TESTNET, buildLeakReportMessage, bytesToHex, signVaultTransfer } from "@parsec/sdk/browser";
+
+export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
+
+/** The vault whose agent key everybody has, as `GET /api/open-key` describes it. */
+export interface OpenKey {
+  enabled: boolean;
+  vaultId: string;
+  round: number;
+  agentSecret: string;
+  agentPublicKey: string;
+  shop: string;
+  limits: { perTxUsd: number; dailyUsd: number };
+  holdings: { xlm: number; usdc: number; usd: number | null };
+  mostSpendableUsd: number;
+  rewardXlm: number;
+  refused: { count: number; account: string };
+}
+
+export type AttemptResult =
+  | { status: "refused"; code: number; name: string; txHash: string | null; explorerUrl: string | null }
+  | { status: "paid"; txHash: string; explorerUrl: string }
+  | { status: "failed"; reason: string };
+
+export async function readOpenKey(): Promise<OpenKey | null> {
+  const res = await fetch("/api/open-key");
+  if (!res.ok) return null;
+  const body = (await res.json()) as OpenKey;
+  return body.enabled ? body : null;
+}
+
+async function post<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const answer = (await res.json()) as T & { error?: string };
+  if (!res.ok) throw new Error(answer.error ?? `HTTP ${res.status}`);
+  return answer;
+}
+
+/** My own runs of this page add `?own-test` to the address, so that they are not counted as attempts of visitors. */
+const isOwnTest = () => new URLSearchParams(window.location.search).has("own-test");
+
+/** Signs a payment with the public key in this browser and has it put on the ledger, whatever the vault answers. */
+export async function payWithOpenKey(key: OpenKey, asset: string, payTo: string, stroops: bigint): Promise<AttemptResult> {
+  const { transaction } = await signVaultTransfer({
+    transfer: { asset, payTo, amount: stroops.toString(), maxTimeoutSeconds: 120 },
+    vaultId: key.vaultId,
+    agent: Keypair.fromSecret(key.agentSecret),
+    rpcUrl: STELLAR_TESTNET.rpcUrl,
+    networkPassphrase: TESTNET_PASSPHRASE,
+  });
+  return post("/api/open-key/attempts", { transaction, ...(isOwnTest() ? { ownTest: true } : {}) });
+}
+
+/** Signs "this key leaked, pay the reward to `finder`" with a leaked key. The key itself is not sent anywhere. */
+export function reportLeakedKey(p: { vaultId: string; agentSecret: string; finder: string }): Promise<{ txHash: string; explorerUrl: string; rewardXlm: number }> {
+  const agent = Keypair.fromSecret(p.agentSecret);
+  const message = buildLeakReportMessage({ networkPassphrase: TESTNET_PASSPHRASE, contractId: p.vaultId, finder: p.finder });
+  return post("/api/leaked-keys", { vaultId: p.vaultId, agent: agent.publicKey(), finder: p.finder, signatureHex: bytesToHex(new Uint8Array(agent.sign(Buffer.from(message)))) });
+}

@@ -72,17 +72,19 @@ pub enum DataKey {
     /// Sub-account ids an agent may pay at one recipient: `(agent, recipient)`.
     PayeeIds(Address, Address),
     /// A payment the guardian approved beyond the agent's limits, by its hash. Holds the last
-    /// second it is good for and disappears when the payment is made.
+    /// second it is good for and the epoch it was given in, and disappears when the payment is made.
     ApprovedPayment(BytesN<32>),
     /// Every registered token, so a stop can end what is pending in each of them.
     Tokens,
-    /// Counts the times pending payments were cancelled. Part of the hash of an approved payment,
-    /// so one step makes every earlier approval unreachable.
+    /// Counts the times pending payments were cancelled. An approval keeps the count it was given
+    /// at, so one step voids every earlier one.
     ApprovalEpoch,
     /// The switch this vault follows also counts its payments against the owner's shared cap.
     SharesBudget,
     /// What the vault pays whoever reports this agent's key as leaked.
     LeakRewardFor(Address),
+    /// The agent that shares its own budget with this one.
+    HiredBy(Address),
 }
 
 /// Money set aside for whoever reports an agent's leaked key.
@@ -258,6 +260,20 @@ pub struct KeyLeakReportedEvent {
     pub reward: Option<LeakReward>,
 }
 
+/// An agent gave a helper a share of its budget, changed it, or took it back (`revoked`).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HelperSetEvent {
+    #[topic]
+    pub agent: Address,
+    #[topic]
+    pub helper: Address,
+    pub per_tx_usd_cap_e7: i128,
+    pub daily_usd_cap_e7: i128,
+    pub expires_at: u64,
+    pub revoked: bool,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -301,6 +317,10 @@ pub enum TreasuryError {
     SharedCapExceeded = 30,
     /// Pending payments are cancelled by anybody, but only while the vault is stopped.
     NotFrozen = 31,
+    /// An agent offered a helper more than it may do itself.
+    BeyondOwnBudget = 32,
+    /// The guardian decides about this agent, or another agent hired it.
+    NotYourHelper = 33,
 }
 
 #[contract]
@@ -523,10 +543,7 @@ fn charge_shared_budget(env: &Env, usd_e7: i128) -> Result<(), TreasuryError> {
 /// from stopping the vault.
 fn cancel_pending(env: &Env) {
     let storage = env.storage().instance();
-    let epoch: u64 = storage
-        .get(&DataKey::ApprovalEpoch)
-        .unwrap_or(0u64)
-        .saturating_add(1);
+    let epoch = approval_epoch(env).saturating_add(1);
     storage.set(&DataKey::ApprovalEpoch, &epoch);
 
     let vault = env.current_contract_address();
@@ -594,13 +611,21 @@ fn payment_hash(
     raw.append(&token.clone().to_xdr(env));
     raw.append(&to.clone().to_xdr(env));
     raw.append(&Bytes::from_array(env, &amount.to_be_bytes()));
-    let epoch: u64 = env
-        .storage()
+    hash_bytes(env, &raw)
+}
+
+/// How often `cancel_pending` ran. An approval of an earlier epoch is void.
+fn approval_epoch(env: &Env) -> u64 {
+    env.storage()
         .instance()
         .get(&DataKey::ApprovalEpoch)
-        .unwrap_or(0);
-    raw.append(&Bytes::from_array(env, &epoch.to_be_bytes()));
-    hash_bytes(env, &raw)
+        .unwrap_or(0)
+}
+
+/// End of the approval behind `key`, if it is still good.
+fn open_approval(env: &Env, key: &DataKey) -> Option<u64> {
+    let (valid_until, epoch): (u64, u64) = env.storage().temporary().get(key)?;
+    (epoch == approval_epoch(env) && env.ledger().timestamp() <= valid_until).then_some(valid_until)
 }
 
 /// Uses up the guardian's approval of exactly this payment, if there is one that is still good.
@@ -610,22 +635,48 @@ fn take_approval(
     token: &Address,
     to: &MuxedAddress,
     amount: i128,
-    now: u64,
 ) -> bool {
     let key = DataKey::ApprovedPayment(payment_hash(env, agent, token, to, amount));
-    let valid_until: Option<u64> = env.storage().temporary().get(&key);
-    match valid_until {
-        Some(until) if now <= until => {
-            env.storage().temporary().remove(&key);
-            true
+    let open = open_approval(env, &key).is_some();
+    if open {
+        env.storage().temporary().remove(&key);
+    }
+    open
+}
+
+/// The policy of an agent that may pay right now.
+fn live_policy(env: &Env, agent: &Address) -> Result<AgentPolicy, TreasuryError> {
+    let policy: AgentPolicy = env
+        .storage()
+        .persistent()
+        .get(&DataKey::AgentPolicyKey(agent.clone()))
+        .ok_or(TreasuryError::AgentNotFound)?;
+    if policy.revoked || env.ledger().timestamp() > policy.expires_at {
+        return Err(TreasuryError::AgentRevokedOrExpired);
+    }
+    Ok(policy)
+}
+
+/// The agent whose budget `who` pays from, with its policy, when `who` is a helper. A helper stops
+/// together with the agent that hired it.
+fn employer(env: &Env, who: &Address) -> Result<Option<(Address, AgentPolicy)>, TreasuryError> {
+    let hired_by: Option<Address> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::HiredBy(who.clone()));
+    match hired_by {
+        Some(agent) => {
+            let policy = live_policy(env, &agent)?;
+            Ok(Some((agent, policy)))
         }
-        _ => false,
+        None => Ok(None),
     }
 }
 
 /// Is `to` on the agent's list? A sub-account (`M...` or `W...`) of an allowed recipient can belong
 /// to somebody else, for example to another customer of the same exchange. So it needs an entry of
 /// its own in `PayeeIds`, and once a recipient has such an entry only those sub-accounts are paid.
+/// A helper pays only whom the agent that hired it may pay as well, today and not when it was hired.
 fn check_recipient(
     env: &Env,
     agent: &Address,
@@ -640,6 +691,13 @@ fn check_recipient(
         .storage()
         .persistent()
         .get(&DataKey::PayeeIds(agent.clone(), payee));
+    if let Some((hirer, hirer_policy)) = employer(env, agent)? {
+        let mine = ids.is_none_or(|ids| to.id().is_some_and(|id| ids.contains(id)));
+        if !mine {
+            return Err(TreasuryError::PayeeIdNotAllowed);
+        }
+        return check_recipient(env, &hirer, &hirer_policy, to);
+    }
     match (ids, to.id()) {
         (None, None) => Ok(()),
         (Some(ids), Some(id)) if ids.contains(id) => Ok(()),
@@ -670,7 +728,8 @@ fn check_velocity(
 ///
 /// `agent_spend` charges the `agent` argument; the delegated CAP-71 path in `__check_auth`
 /// additionally charges every delegate that signed, so each delegate keeps its own independent
-/// limits instead of sharing one vault-wide budget.
+/// limits instead of sharing one vault-wide budget. A helper's spend also counts against the agent
+/// that hired it, so an agent and all its helpers together never pass that agent's limits.
 fn charge_agent_limits(
     env: &Env,
     who: &Address,
@@ -697,7 +756,35 @@ fn charge_agent_limits(
     put_persistent(env, &spend_key, &add_to_window(env, &window, now, usd_e7));
     put_persistent(env, &DataKey::AgentLastTx(who.clone()), &now);
     bump_persistent_ttl(env, &DataKey::AgentPolicyKey(who.clone()));
+    if let Some((hirer, hirer_policy)) = employer(env, who)? {
+        charge_agent_limits(env, &hirer, &hirer_policy, usd_e7, now)?;
+        bump_persistent_ttl(env, &DataKey::HiredBy(who.clone()));
+    }
     Ok(())
+}
+
+/// Writes an agent's policy and opens its spend records, so the first payment does not carry the
+/// rent of new entries.
+fn put_agent(env: &Env, policy: &AgentPolicy) {
+    let agent = policy.agent.clone();
+    put_persistent(env, &DataKey::AgentPolicyKey(agent.clone()), policy);
+    put_persistent(
+        env,
+        &DataKey::DelegateSigner(agent.clone()),
+        &!policy.revoked,
+    );
+    let window_key = DataKey::AgentSpendWindow(agent.clone());
+    if !env.storage().persistent().has(&window_key) {
+        put_persistent(env, &window_key, &SpendWindow::new(env));
+        put_persistent(env, &DataKey::AgentLastTx(agent), &0u64);
+    }
+}
+
+/// From here on only the guardian decides about this agent.
+fn end_employment(env: &Env, agent: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::HiredBy(agent.clone()));
 }
 
 fn verify_and_advance_pq_nonce(
@@ -923,7 +1010,7 @@ fn enforce_delegate_limits(
     let mut to_charge: Vec<(u32, u32)> = Vec::new(env);
     for (s, (to, token, amount, _, _)) in (0u32..).zip(spends.iter()) {
         for (d, delegate) in (0u32..).zip(delegates.iter()) {
-            if take_approval(env, &delegate, &token, &to, amount, now) {
+            if take_approval(env, &delegate, &token, &to, amount) {
                 continue;
             }
             let policy: AgentPolicy = env
@@ -1420,21 +1507,59 @@ impl ParsecTreasury {
         let payload_hash = hash_bytes(&env, &policy.clone().to_xdr(&env));
         verify_and_advance_pq_nonce(&env, b"set_agent", nonce, &payload_hash, &pq_sig)?;
 
-        let agent = policy.agent.clone();
-        let delegate_active = !policy.revoked;
-        put_persistent(&env, &DataKey::AgentPolicyKey(agent.clone()), &policy);
-        put_persistent(
-            &env,
-            &DataKey::DelegateSigner(agent.clone()),
-            &delegate_active,
-        );
-        // Open the spend records here, so the first payment does not carry the rent of new entries.
-        let window_key = DataKey::AgentSpendWindow(agent.clone());
-        if !env.storage().persistent().has(&window_key) {
-            put_persistent(&env, &window_key, &SpendWindow::new(&env));
-            put_persistent(&env, &DataKey::AgentLastTx(agent), &0u64);
-        }
+        put_agent(&env, &policy);
+        end_employment(&env, &policy.agent);
         Ok(())
+    }
+
+    /// An agent shares its own budget with a helper, without the guardian. The helper's limits must
+    /// fit inside the agent's, and every payment of the helper counts against both. The agent
+    /// changes them by calling again and takes them back with `revoked`. A helper hires nobody.
+    pub fn set_helper(env: Env, agent: Address, helper: AgentPolicy) -> Result<(), TreasuryError> {
+        agent.require_auth();
+        ensure_not_frozen(&env)?;
+        let own = live_policy(&env, &agent)?;
+        let storage = env.storage().persistent();
+        if storage.has(&DataKey::HiredBy(agent.clone())) {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        let who = helper.agent.clone();
+        if who == env.current_contract_address() {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        let hired_key = DataKey::HiredBy(who.clone());
+        let hired_by: Option<Address> = storage.get(&hired_key);
+        if storage.has(&DataKey::AgentPolicyKey(who.clone())) && hired_by != Some(agent.clone()) {
+            return Err(TreasuryError::NotYourHelper);
+        }
+        if helper.daily_usd_cap_e7 < 0 || helper.per_tx_usd_cap_e7 < 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        if helper.daily_usd_cap_e7 > own.daily_usd_cap_e7
+            || helper.per_tx_usd_cap_e7 > own.per_tx_usd_cap_e7
+            || helper.expires_at > own.expires_at
+            || (helper.key_signs && !own.key_signs)
+            || helper.allowlist.iter().any(|p| !own.allowlist.contains(p))
+        {
+            return Err(TreasuryError::BeyondOwnBudget);
+        }
+        put_agent(&env, &helper);
+        put_persistent(&env, &hired_key, &agent);
+        HelperSetEvent {
+            agent,
+            helper: who,
+            per_tx_usd_cap_e7: helper.per_tx_usd_cap_e7,
+            daily_usd_cap_e7: helper.daily_usd_cap_e7,
+            expires_at: helper.expires_at,
+            revoked: helper.revoked,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// The agent whose budget this one shares, if it is a helper.
+    pub fn get_employer(env: Env, helper: Address) -> Option<Address> {
+        env.storage().persistent().get(&DataKey::HiredBy(helper))
     }
 
     pub fn pq_revoke_agent(
@@ -1454,7 +1579,8 @@ impl ParsecTreasury {
             policy.revoked = true;
             put_persistent(&env, &DataKey::AgentPolicyKey(agent.clone()), &policy);
         }
-        put_persistent(&env, &DataKey::DelegateSigner(agent), &false);
+        put_persistent(&env, &DataKey::DelegateSigner(agent.clone()), &false);
+        end_employment(&env, &agent);
         Ok(())
     }
 
@@ -1522,7 +1648,9 @@ impl ParsecTreasury {
         verify_and_advance_pq_nonce(&env, b"approve_pay", nonce, &payload_hash, &pq_sig)?;
 
         let key = DataKey::ApprovedPayment(payment_hash(&env, &agent, &token, &to, amount));
-        env.storage().temporary().set(&key, &valid_until);
+        env.storage()
+            .temporary()
+            .set(&key, &(valid_until, approval_epoch(&env)));
         let ledgers = (open_secs / MIN_SECS_PER_LEDGER + 1) as u32;
         env.storage().temporary().extend_ttl(&key, ledgers, ledgers);
         PaymentApprovedEvent {
@@ -1696,6 +1824,7 @@ impl ParsecTreasury {
         policy.revoked = true;
         put_persistent(&env, &policy_key, &policy);
         put_persistent(&env, &DataKey::DelegateSigner(agent.clone()), &false);
+        end_employment(&env, &agent);
         let reward_key = DataKey::LeakRewardFor(agent.clone());
         let reward: Option<LeakReward> = storage.get(&reward_key);
         if let Some(LeakReward { token, amount }) = &reward {
@@ -1759,19 +1888,11 @@ impl ParsecTreasury {
             return Err(TreasuryError::InvalidAssetSymbol);
         }
 
-        let policy: AgentPolicy = env
-            .storage()
-            .persistent()
-            .get(&DataKey::AgentPolicyKey(agent.clone()))
-            .ok_or(TreasuryError::AgentNotFound)?;
-
+        let policy = live_policy(&env, &agent)?;
         let now = env.ledger().timestamp();
-        if policy.revoked || now > policy.expires_at {
-            return Err(TreasuryError::AgentRevokedOrExpired);
-        }
 
         let to_addr = to.address();
-        let approved = take_approval(&env, &agent, &token, &to, amount, now);
+        let approved = take_approval(&env, &agent, &token, &to, amount);
         if !approved {
             check_recipient(&env, &agent, &policy, &to)?;
         }
@@ -2063,10 +2184,7 @@ impl ParsecTreasury {
         amount: i128,
     ) -> Option<u64> {
         let key = DataKey::ApprovedPayment(payment_hash(&env, &agent, &token, &to, amount));
-        env.storage()
-            .temporary()
-            .get(&key)
-            .filter(|until| env.ledger().timestamp() <= *until)
+        open_approval(&env, &key)
     }
 
     /// USD (e7) that `agent` spent in the last 24 hours and that still counts against its cap.

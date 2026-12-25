@@ -60,14 +60,20 @@ export function LedgerGrid({
         const byLedger = new Map([...row.marks].sort((a, b) => Number(a.paid) - Number(b.paid)).map((m) => [m.ledger, m]));
         return [
           <div key={`${row.name}-name`} className="flex items-center whitespace-nowrap pr-2 text-xs text-slate-400 sm:pr-4 sm:text-sm" style={place(r + 2, 1)}>
-            <span className="hidden sm:inline">Wallet&nbsp;</span>
-            {row.name}
+            {row.name.startsWith("Wallet ") ? (
+              <>
+                <span className="hidden sm:inline">Wallet&nbsp;</span>
+                {row.name.slice(7)}
+              </>
+            ) : (
+              row.name
+            )}
           </div>,
           ...Array.from({ length: count }, (_, c) => {
             const ledger = first + c;
             const mark = span && (upTo === undefined || ledger <= upTo) ? byLedger.get(ledger) : undefined;
             const cell = `block h-full w-full rounded-[3px] ${mark ? (mark.paid ? "ledger-cell bg-[#10B981]" : "ledger-cell border border-[#EF4444]/70 bg-[#EF4444]/10") : "bg-slate-800/40"}`;
-            const title = mark ? `Wallet ${row.name}, ledger ${ledger.toLocaleString("en-US")}: ${mark.paid ? "paid" : "refused by the wallet"}` : undefined;
+            const title = mark ? `${row.name}, ledger ${ledger.toLocaleString("en-US")}: ${mark.paid ? "paid" : "refused by the wallet"}` : undefined;
             return (
               <div key={`${row.name}-${c}`} className="h-6 min-w-0 p-px sm:h-8 sm:p-[2px]" style={place(r + 2, c + 2)}>
                 {mark?.txHash ? (

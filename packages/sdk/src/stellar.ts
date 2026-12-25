@@ -215,6 +215,8 @@ export const TREASURY_ERRORS: Record<number, string> = {
   29: "TooManyPayeeIds",
   30: "SharedCapExceeded",
   31: "NotFrozen",
+  32: "BeyondOwnBudget",
+  33: "NotYourHelper",
 };
 
 export const SWITCH_ERRORS: Record<number, string> = {

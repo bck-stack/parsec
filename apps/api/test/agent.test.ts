@@ -219,10 +219,10 @@ describe("agent routes", () => {
     expect((await request(app).post("/api/agent/run").send({ message: "  " })).status).toBe(400);
     const first = await request(app).post("/api/agent/run").send({ message: "hi" });
     expect(first.body).toMatchObject({ reply: "Hello.", steps: [], buckets: { before: { agent_hot: "1" } } });
-    for (let i = 0; i < 11; i++) expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(200);
+    for (let i = 0; i < 29; i++) expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(200);
     const refused = await request(app).post("/api/agent/run").send({ message: "hi" });
     expect(refused.status).toBe(429);
-    expect(refused.body).toMatchObject({ reason: "visitor", error: expect.stringContaining("12 messages in 10 minutes") });
+    expect(refused.body).toMatchObject({ reason: "visitor", error: expect.stringContaining("30 messages in 10 minutes") });
     expect(Number(refused.headers["retry-after"])).toBeGreaterThan(590);
   });
 

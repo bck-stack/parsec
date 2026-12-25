@@ -4026,3 +4026,234 @@ fn test_only_a_registered_key_of_a_running_vault_can_report_itself() {
     set_reward(&f, &k.address, 0, 3).unwrap();
     assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
 }
+
+// ---------------------------------------------------------------------------
+// An agent shares its budget with a helper
+// ---------------------------------------------------------------------------
+
+/// A helper of `boss` with $5 per payment and $8 a day, half and less of what `agent_policy` allows.
+fn helper_policy(f: &Fixture, helper: &Address, shop: &MuxedAddress) -> AgentPolicy {
+    let mut p = agent_policy(&f.env, helper, &shop.address(), 1_900_000);
+    p.per_tx_usd_cap_e7 = 50_000_000;
+    p.daily_usd_cap_e7 = 80_000_000;
+    p.key_signs = true;
+    p
+}
+
+fn key_pays(
+    f: &Fixture,
+    k: &AgentKey,
+    to: &MuxedAddress,
+    amount: i128,
+) -> Result<(), Result<TreasuryError, soroban_sdk::InvokeError>> {
+    check_keys(
+        f,
+        &[key_signature(&f.env, k, &KEY_PAYLOAD)],
+        vec![&f.env, transfer_ctx(f, &f.token_id, to, amount)],
+    )
+}
+
+#[test]
+fn test_a_helper_pays_inside_its_own_limits_and_from_the_budget_of_its_agent() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let helper = agent_key(&f.env, 21);
+    f.treasury
+        .set_helper(&boss.address, &helper_policy(&f, &helper.address, &shop));
+    assert_eq!(
+        f.treasury.get_employer(&helper.address),
+        Some(boss.address.clone())
+    );
+
+    // 0.5 XLM at $0.25 = $0.125, counted for both.
+    assert_eq!(key_pays(&f, &helper, &shop, 5_000_000), Ok(()));
+    for who in [&helper, &boss] {
+        assert_eq!(f.treasury.get_agent_daily_spend(&who.address), 1_250_000);
+    }
+    // $5.01 fits the agent's limit and not the helper's.
+    assert_eq!(
+        key_pays(&f, &helper, &shop, 200_400_000),
+        Err(Ok(TreasuryError::PerTxCapExceeded))
+    );
+    assert_eq!(
+        key_pays(
+            &f,
+            &helper,
+            &MuxedAddress::from(Address::generate(&f.env)),
+            1
+        ),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+
+    // The guardian narrows the agent: the helper is narrowed with it.
+    let mut less = agent_policy(&f.env, &boss.address, &shop.address(), 2_000_000);
+    less.key_signs = true;
+    less.daily_usd_cap_e7 = 2_000_000;
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &less, 1);
+    f.treasury.pq_set_agent_policy(&less, &1, &sig);
+    assert_eq!(
+        key_pays(&f, &helper, &shop, 5_000_000),
+        Err(Ok(TreasuryError::DailyCapExceeded))
+    );
+    less.allowlist = vec![&f.env, Address::generate(&f.env)];
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &less, 2);
+    f.treasury.pq_set_agent_policy(&less, &2, &sig);
+    assert_eq!(
+        key_pays(&f, &helper, &shop, 1_000),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+}
+
+#[test]
+fn test_nobody_gives_away_more_than_it_has() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let helper = agent_key(&f.env, 21);
+    let good = helper_policy(&f, &helper.address, &shop);
+    let own = f.treasury.get_agent_policy(&boss.address).unwrap();
+    let refused = |change: &dyn Fn(&mut AgentPolicy)| {
+        let mut p = good.clone();
+        change(&mut p);
+        f.treasury
+            .try_set_helper(&boss.address, &p)
+            .unwrap_err()
+            .unwrap()
+    };
+    let beyond = TreasuryError::BeyondOwnBudget;
+    assert_eq!(
+        refused(&|p| p.per_tx_usd_cap_e7 = own.per_tx_usd_cap_e7 + 1),
+        beyond
+    );
+    assert_eq!(
+        refused(&|p| p.daily_usd_cap_e7 = own.daily_usd_cap_e7 + 1),
+        beyond
+    );
+    assert_eq!(refused(&|p| p.expires_at = own.expires_at + 1), beyond);
+    let stranger = Address::generate(&f.env);
+    assert_eq!(
+        refused(&|p| p.allowlist.push_back(stranger.clone())),
+        beyond
+    );
+    assert_eq!(
+        refused(&|p| p.daily_usd_cap_e7 = -1),
+        TreasuryError::InvalidAmount
+    );
+    assert_eq!(
+        refused(&|p| p.agent = f.treasury_id.clone()),
+        TreasuryError::DelegateNotAuthorized
+    );
+    // Its own policy is the guardian's to change.
+    assert_eq!(
+        refused(&|p| p.agent = boss.address.clone()),
+        TreasuryError::NotYourHelper
+    );
+
+    f.treasury.set_helper(&boss.address, &good);
+    // A helper hires nobody, and a second agent cannot take it over.
+    let third = agent_key(&f.env, 22);
+    assert_eq!(
+        f.treasury
+            .try_set_helper(&helper.address, &helper_policy(&f, &third.address, &shop)),
+        Err(Ok(TreasuryError::DelegateNotAuthorized))
+    );
+    let mut second = agent_policy(&f.env, &third.address, &shop.address(), 2_000_000);
+    second.key_signs = true;
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &second, 1);
+    f.treasury.pq_set_agent_policy(&second, &1, &sig);
+    assert_eq!(
+        f.treasury.try_set_helper(&third.address, &good),
+        Err(Ok(TreasuryError::NotYourHelper))
+    );
+    // Only the agent itself can call this.
+    f.env.set_auths(&[]);
+    assert!(f.treasury.try_set_helper(&boss.address, &good).is_err());
+}
+
+#[test]
+fn test_many_helpers_share_one_budget() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let own = f.treasury.get_agent_policy(&boss.address).unwrap();
+    // Each helper may spend the whole day of its agent, and all of them together no more than that.
+    let amount = own.per_tx_usd_cap_e7 * 4; // XLM stroops at $0.25
+    deposit_for_agent(&f, amount * 60, 4_100);
+    let mut paid = 0;
+    for seed in 30..60u8 {
+        let k = agent_key(&f.env, seed);
+        let mut p = own.clone();
+        p.agent = k.address.clone();
+        f.treasury.set_helper(&boss.address, &p);
+        if key_pays(&f, &k, &shop, amount).is_ok() {
+            paid += own.per_tx_usd_cap_e7;
+        }
+    }
+    assert!(paid > 0 && paid <= own.daily_usd_cap_e7);
+    assert_eq!(f.treasury.get_agent_daily_spend(&boss.address), paid);
+}
+
+#[test]
+fn test_a_helper_stops_with_its_agent_and_never_comes_back_without_the_guardian() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let helper = agent_key(&f.env, 21);
+    let policy = helper_policy(&f, &helper.address, &shop);
+    let stopped = Err(Ok(TreasuryError::AgentRevokedOrExpired));
+
+    // The agent takes the budget back and gives it again.
+    f.treasury.set_helper(&boss.address, &policy);
+    let mut off = policy.clone();
+    off.revoked = true;
+    f.treasury.set_helper(&boss.address, &off);
+    assert!(key_pays(&f, &helper, &shop, 1_000).is_err());
+    f.treasury.set_helper(&boss.address, &policy);
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000), Ok(()));
+
+    // A helper whose key was reported stays out, whatever its agent wants.
+    let finder = Address::generate(&f.env);
+    f.treasury.report_leaked_key(
+        &public_key(&f, &helper),
+        &finder,
+        &leak_signature(&f, &helper, &finder),
+    );
+    assert_eq!(
+        f.treasury.try_set_helper(&boss.address, &policy),
+        Err(Ok(TreasuryError::NotYourHelper))
+    );
+
+    // The key of the agent itself is reported: the next helper stops in the same moment.
+    let next = agent_key(&f.env, 23);
+    let mut p = policy.clone();
+    p.agent = next.address.clone();
+    f.treasury.set_helper(&boss.address, &p);
+    assert_eq!(key_pays(&f, &next, &shop, 1_000), Ok(()));
+    f.treasury.report_leaked_key(
+        &public_key(&f, &boss),
+        &finder,
+        &leak_signature(&f, &boss, &finder),
+    );
+    assert_eq!(key_pays(&f, &next, &shop, 1_000), stopped);
+}
+
+#[test]
+fn test_a_helper_keeps_to_the_customer_numbers_of_its_agent() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let helper = agent_key(&f.env, 21);
+    f.treasury
+        .set_helper(&boss.address, &helper_policy(&f, &helper.address, &shop));
+    let ids = vec![&f.env, 77u64];
+    let mut raw = boss.address.clone().to_xdr(&f.env);
+    raw.append(&shop.address().to_xdr(&f.env));
+    raw.append(&ids.clone().to_xdr(&f.env));
+    let sig = sign_action(&f, b"payee_ids", &raw, 1);
+    f.treasury
+        .pq_set_payee_ids(&boss.address, &shop.address(), &ids, &1, &sig);
+    let customer = |id: u64| MuxedAddress::new(shop.address(), id);
+    assert_eq!(key_pays(&f, &helper, &customer(77), 1_000), Ok(()));
+    for wrong in [shop.clone(), customer(78)] {
+        assert_eq!(
+            key_pays(&f, &helper, &wrong, 1_000),
+            Err(Ok(TreasuryError::PayeeIdNotAllowed))
+        );
+    }
+}

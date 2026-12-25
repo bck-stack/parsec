@@ -31,7 +31,7 @@ afterEach(() => {
 describe("Mission Control landing order", () => {
   it("leads with the agent spend firewall, then the fleet freeze, self-service and proofs", () => {
     expect(MISSION_TABS).toEqual(["redteam", "qday", "deploy", "stream"]);
-    for (const mode of ["plain", "technical"] as const) expect(COPY[mode].heroTitle).toMatch(/^Stop every AI agent you run with one /);
+    for (const mode of ["plain", "technical"] as const) expect(COPY[mode].heroTitle.length).toBeLessThanOrEqual(60);
     expect(COPY.technical.tabs.qday[0]).toContain("25-Vault");
   });
 });

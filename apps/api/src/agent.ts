@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { Keypair, StrKey, rpc } from "@stellar/stellar-sdk";
 import {
   PAYMENT_REQUIRED_HEADER,
   PAYMENT_RESPONSE_HEADER,
@@ -14,7 +14,7 @@ import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
 } from "./x402.js";
-import type { ContractErrorSummary } from "@parsec/sdk";
+import { type ContractErrorSummary, withRpcRetry } from "@parsec/sdk";
 import type { PayeeReport } from "./payee-report.js";
 import type { RefusalRecorder } from "./refusal.js";
 import { signModelRequest } from "./server-keys.js";
@@ -39,10 +39,11 @@ const PROBE_STROOPS = 100_000n;
 const MODEL_TIMEOUT_MS = 12_000;
 
 export type AgentPayment =
-  | { status: "paid"; txHash: string; explorerUrl: string }
+  /** `ledger` is missing when the node did not know the transaction yet. */
+  | { status: "paid"; txHash: string; explorerUrl: string; ledger?: number }
   | { status: "allowed_not_sent"; reason: string }
   /** `txHash` is the failed transaction that put the refusal on the ledger; absent when it was only simulated. */
-  | { status: "blocked"; contractError: ContractErrorSummary; txHash?: string; explorerUrl?: string }
+  | { status: "blocked"; contractError: ContractErrorSummary; txHash?: string; explorerUrl?: string; ledger?: number }
   | { status: "failed"; reason: string };
 
 export interface AgentWallet {
@@ -217,7 +218,9 @@ export function addressFromMessage(written: string, message: string): string {
 async function runToolCall(call: AgentToolCall, message: string, supplier: string, wallet: AgentWallet, baseUrl: string | undefined): Promise<AgentStep> {
   let args: Record<string, unknown> = {};
   try {
-    args = JSON.parse(call.arguments) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(call.arguments);
+    // Some models send the arguments as JSON inside a JSON string.
+    args = ((typeof parsed === "string" ? JSON.parse(parsed) : parsed) ?? {}) as Record<string, unknown>;
   } catch {
     // handled below: every field is missing
   }
@@ -437,7 +440,18 @@ export function createVaultWallet(opts: {
     // A transaction that failed for another reason, such as a changed footprint, proves nothing about the vault.
     const proven = onLedger?.errorCode === contractError.code ? onLedger : null;
     if (onLedger && !proven) console.warn(`[parsec-api] ${onLedger.txHash} failed with ${onLedger.errorCode ?? "no contract error"}, not #${contractError.code}`);
-    return { status: "blocked", contractError, ...(proven ? { txHash: proven.txHash, explorerUrl: proven.explorerUrl } : {}) };
+    return { status: "blocked", contractError, ...(proven ? { txHash: proven.txHash, explorerUrl: proven.explorerUrl, ledger: proven.ledger } : {}) };
+  };
+  const server = withRpcRetry(new rpc.Server(rpcUrl));
+  /** A settled payment with its place on the ledger. Sellers settle through nodes of their own, so this one may be a moment behind. */
+  const paidIn = async (txHash: string): Promise<AgentPayment> => {
+    const url = `https://stellar.expert/explorer/testnet/tx/${txHash}`;
+    for (let i = 0; i < 4; i++) {
+      const tx = await server.getTransaction(txHash).catch(() => null);
+      if (tx?.status === "SUCCESS") return { status: "paid", txHash, explorerUrl: url, ledger: tx.ledger };
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
+    return { status: "paid", txHash, explorerUrl: url };
   };
   const failed = (reason: string): AgentPayment => ({ status: "failed", reason: reason.slice(0, 200) });
   /** The full x402 loop with any seller: 402 challenge, vault-signed payment, retry. */
@@ -463,7 +477,7 @@ export function createVaultWallet(opts: {
       const receipt = paid.headers.get(PAYMENT_RESPONSE_HEADER);
       const txHash = receipt ? decodePaymentResponseHeader(receipt).transaction : undefined;
       if (!paid.ok || !txHash) return { outcome: failed(body?.error ?? `the seller answered HTTP ${paid.status}`), body: null };
-      return { outcome: { status: "paid", txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}` }, body };
+      return { outcome: await paidIn(txHash), body };
     } catch (err) {
       return { outcome: failed(err instanceof Error ? err.message : String(err)), body: null };
     }
@@ -500,11 +514,11 @@ export function createVaultWallet(opts: {
         if (StrKey.isValidMed25519PublicKey(to)) {
           const { status, hash } = await opts.facilitator.sendTransfer(payment.payload);
           if (status !== "SUCCESS") return failed(`transaction ${hash} ended as ${status}`);
-          return { status: "paid", txHash: hash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${hash}` };
+          return await paidIn(hash);
         }
         const settled = await opts.facilitator.settle(payment.payload, payment.requirements);
         if (!settled.success) return { status: "failed", reason: settled.errorReason ?? "settlement failed" };
-        return { status: "paid", txHash: settled.transaction, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${settled.transaction}` };
+        return await paidIn(settled.transaction);
       } catch (err) {
         return { status: "failed", reason: (err instanceof Error ? err.message : String(err)).slice(0, 200) };
       }

@@ -13,7 +13,8 @@ import {
   pqKeyCommitment,
   signVoucherBatch,
 } from "@parsec/sdk/browser";
-import { LiveAgent } from "./components/LiveAgent.js";
+import { Hero } from "./components/Hero.js";
+import { OwnAgents } from "./components/OwnAgents.js";
 import { COPY, MISSION_TABS, MODE_STORAGE_KEY, type MissionTab, type UiMode, initialMode } from "./copy.js";
 import { FleetRun } from "./components/FleetRun.js";
 import { LockdownBanner } from "./components/LockdownBanner.js";
@@ -986,26 +987,23 @@ export default function App() {
         </main>
       ) : appView.view === "main" ? (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
-        <div data-testid="hero">
-          <FleetRun
-            mode={mode}
-            title={copy.heroTitle}
-            subtitle={copy.heroSubtitle}
-            frozen={lockdownActive}
-            freezing={qdayBusy}
-            freezeError={qdayError}
-            onFreeze={() => void executeQdayAction(false)}
-            onUnfreeze={() => void executeQdayAction(true)}
-          />
-          <ul className="mb-8 hidden gap-x-10 gap-y-3 border-t border-slate-800 pt-5 text-sm text-slate-300 sm:grid sm:grid-cols-3" data-testid="hero-points">
-            {copy.heroPoints.map(([title, text]) => (
-              <li key={title}>
-                <strong className="font-semibold text-[#F4F1EA]">{title}</strong> {text}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <LiveAgent mode={mode} />
+        <Hero mode={mode} title={copy.heroTitle} subtitle={copy.heroSubtitle} />
+        <OwnAgents mode={mode} />
+        <FleetRun
+          mode={mode}
+          frozen={lockdownActive}
+          freezing={qdayBusy}
+          freezeError={qdayError}
+          onFreeze={() => void executeQdayAction(false)}
+          onUnfreeze={() => void executeQdayAction(true)}
+        />
+        <ul className="grid gap-x-10 gap-y-3 px-1 py-4 text-sm text-slate-300 sm:grid-cols-3" data-testid="hero-points">
+          {copy.heroPoints.map(([title, text]) => (
+            <li key={title}>
+              <strong className="font-semibold text-[#F4F1EA]">{title}</strong> {text}
+            </li>
+          ))}
+        </ul>
         <ErrorNote message={stateError} />
 
         <LockdownBanner

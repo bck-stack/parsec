@@ -36,9 +36,6 @@ const RECORDED_FIRST = Math.min(...RECORDED_MARKS.map((m) => m.ledger));
 const RECORDED_LAST = Math.max(RECORDED_ORDER.ledger, ...RECORDED_MARKS.map((m) => m.ledger));
 export const RECORDED_PAYMENTS = RECORDED_MARKS.filter((m) => m.paid).length;
 
-/** Words with a hyphen stay on one line. */
-const keepTogether = (text: string) => text.split(/(\w+(?:-\w+)+)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part));
-
 const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** A real run from the ledger, so that the first screen shows a stop before anyone presses a button. */
@@ -53,7 +50,7 @@ function RecordedRun() {
   const stopped = upTo >= RECORDED_ORDER.ledger;
   const rows = RECORDED.wallets.map((w, i) => {
     const seen = w.marks.filter((m) => m.ledger <= upTo);
-    return { name: String(i + 1), marks: w.marks, result: stopped ? "stopped" : `${seen.filter((m) => m.paid).length} paid`, refused: stopped };
+    return { name: `Wallet ${i + 1}`, marks: w.marks, result: stopped ? "stopped" : `${seen.filter((m) => m.paid).length} paid`, refused: stopped };
   });
   return (
     <div data-testid="fleet-recorded">
@@ -73,14 +70,12 @@ function RecordedRun() {
 }
 
 /**
- * First scene of the page. Before a run it replays one from the ledger. Then several agent keys pay at the
- * same moment from their own fleet vaults, and one signed order stops them all. An API that does not hold
- * the agents' keys keeps the replay and links to the site that does.
+ * One order for many wallets. Before a run it replays one from the ledger. Then several keys pay at the
+ * same moment from their own fleet vaults, and one signed order stops the whole fleet. An API that does not
+ * hold those keys keeps the replay and links to the site that does.
  */
 export function FleetRun({
   mode,
-  title,
-  subtitle,
   frozen,
   freezing,
   freezeError,
@@ -88,8 +83,6 @@ export function FleetRun({
   onUnfreeze,
 }: {
   mode: UiMode;
-  title: string;
-  subtitle: string;
   frozen: boolean;
   freezing: boolean;
   freezeError: string | null;
@@ -163,16 +156,18 @@ export function FleetRun({
   const button = "inline-flex min-h-12 w-full items-center justify-center rounded-lg px-7 py-3 text-base font-semibold disabled:opacity-60 sm:w-auto";
 
   return (
-    <section className="pb-6 pt-3 sm:pt-10" data-testid="fleet-run">
-      <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-        <h1 className="hero-title text-balance" data-testid="hero-title">
-          {keepTogether(title)}
-        </h1>
-        <div className="min-w-0 lg:pb-1.5">
-          <p className="max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
-            {keepTogether(subtitle)}
+    <section className="rounded-2xl border border-slate-800 bg-[#0D111A] p-4 sm:p-6" data-testid="fleet-run">
+      <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
+        <div className="min-w-0 max-w-2xl flex-1 basis-80">
+          <h2 className="text-xl font-semibold text-[#F4F1EA] sm:text-2xl">{fleet} wallets, one signature</h2>
+          <p className="mt-1.5 text-sm leading-relaxed text-slate-300 sm:text-base" data-testid="fleet-intro">
+            {plain
+              ? `The order costs the same for one wallet or for ${fleet}, because every wallet reads the same entry on the ledger. Here ${count} of them pay in a plain loop, without a model, and the demo's own key signs the stop.`
+              : `activate_fleet_lockdown (ML-DSA-65) moves one CAP-85 ExternalRef that all ${fleet} vaults run their code through. ${count} of them pay in a scripted loop here; the API's demo guardian signs.`}
           </p>
-          <div className="mt-4">
+        </div>
+        <div className="shrink-0">
+          <div>
             {view && !view.enabled ? (
               <a className={`${button} bg-[#F59E0B] text-[#090C12] hover:bg-[#FBBF24]`} href={LIVE_SITE} target="_blank" rel="noreferrer" data-testid="fleet-elsewhere">
                 Run it on the live site
@@ -194,7 +189,7 @@ export function FleetRun({
         </div>
       </div>
 
-      <div className="mt-6 border-t border-slate-800 pt-4 sm:mt-10">
+      <div className="mt-5 border-t border-slate-800 pt-4">
         <div aria-live="polite" className="mb-1 min-h-6 text-sm text-slate-300 sm:text-base" data-testid="fleet-status">
           {freeze && shown ? (
             <>
@@ -226,7 +221,7 @@ export function FleetRun({
         {shown ? (
           <>
             <LedgerGrid
-              rows={shown.agents.map((a, i) => ({ name: String(i + 1), marks: a.marks, result: a.refusal ? `Refused #${a.refusal.code}` : `${a.paid} paid`, refused: Boolean(a.refusal) }))}
+              rows={shown.agents.map((a, i) => ({ name: `Wallet ${i + 1}`, marks: a.marks, result: a.refusal ? `Refused #${a.refusal.code}` : `${a.paid} paid`, refused: Boolean(a.refusal) }))}
               orders={orders}
               label={`${shown.payments} payments by ${count} wallets in this run`}
             />

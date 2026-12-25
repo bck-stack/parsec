@@ -18,7 +18,7 @@ const refused: FleetView = {
 function show(view: FleetView, over: Partial<Parameters<typeof FleetRun>[0]> = {}, start: () => Response = () => new Response(JSON.stringify(paying))) {
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => (init?.method === "POST" ? start() : new Response(JSON.stringify(view)))));
   const onFreeze = vi.fn();
-  render(<FleetRun mode="plain" title="Stop every agent" subtitle="One signature." frozen={false} freezing={false} freezeError={null} onFreeze={onFreeze} onUnfreeze={vi.fn()} {...over} />);
+  render(<FleetRun mode="plain" frozen={false} freezing={false} freezeError={null} onFreeze={onFreeze} onUnfreeze={vi.fn()} {...over} />);
   return { onFreeze };
 }
 
@@ -55,7 +55,7 @@ describe("FleetRun", () => {
     const released: FleetView = { ...live, lastOrder: { type: "unfreeze", txHash: "12".repeat(32), ledger: 104, at: "2026-12-24T10:00:30.000Z" } };
     let view: FleetView = live;
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(view))));
-    render(<FleetRun mode="plain" title="" subtitle="" frozen={false} freezing={false} freezeError={null} onFreeze={vi.fn()} onUnfreeze={vi.fn()} />);
+    render(<FleetRun mode="plain" frozen={false} freezing={false} freezeError={null} onFreeze={vi.fn()} onUnfreeze={vi.fn()} />);
     await screen.findByTestId("signature-line");
     view = released;
     await waitFor(() => expect(screen.getAllByTestId("signature-flag").map((f) => f.textContent)).toEqual(["One signature", "Released"]), { timeout: 4_000 });

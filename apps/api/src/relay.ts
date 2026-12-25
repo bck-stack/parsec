@@ -7,6 +7,7 @@ import {
   Keypair,
   Networks,
   Operation,
+  StrKey,
   TransactionBuilder,
   hash as sha256,
   nativeToScVal,
@@ -407,15 +408,23 @@ export interface ParsecRelay {
   /** Runs `job` in the fee payer's submission queue: the network takes one pending transaction per account. */
   withFeePayer?<T>(job: () => Promise<T>): Promise<T>;
   /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */
-  getVaultBuckets?(vaultId: string): Promise<BucketSnapshot | null>;
+  getVaultBuckets?(vaultId: string, tokenId?: string): Promise<BucketSnapshot | null>;
   /** Deposits 10 XLM into a shared demo vault whose `AgentHot` fell below 1 XLM; null when it still has enough. */
   refillSharedVault?(vaultId: string): Promise<AgentHotTopUp | null>;
   /** Policy of `agent` on a vault that runs this deployment's treasury code; null for anything else. */
   readAgentVault?(contractId: string, agent: string): Promise<{ allowlist: string[] } | null>;
+  /** Several guardian-signed orders to one vault in one transaction. */
+  submitVaultOrders?(params: VaultOrders): Promise<{ txHash: string; explorerUrl: string }>;
+  /** Whether a key still works on a vault, and what reporting it as leaked pays; null when the vault does not know it. */
+  readAgentKey?(contractId: string, agent: string): Promise<AgentKeyState | null>;
+  /** Hands in a leaked agent key: the vault never accepts it again and pays the finder. */
+  reportLeakedKey?(params: LeakReport): Promise<{ txHash: string; explorerUrl: string }>;
+  /** Asks Friendbot for test XLM for a new account. */
+  fundWithFriendbot?(publicKey: string): Promise<void>;
   /** Guardian commitment and next nonce of a vault that runs this deployment's treasury code; null for anything else. */
   readVaultGuardian?(contractId: string): Promise<{ pkHashHex: string; nonce: string } | null>;
   /** Submits one guardian-signed order to a self-service vault. The sponsor pays the fee and cannot change the order. */
-  submitVaultAction?(params: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }>;
+  submitVaultAction?(params: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }>;
   /** Guardian commitment, next nonce and position of a kill switch that runs this deployment's code; null for anything else. */
   readSwitch?(contractId: string): Promise<KillSwitchState | null>;
   /** The stop card of any contract or account, on this deployment's card contract; null when it has none. */
@@ -462,6 +471,29 @@ export interface VaultActionParams {
   signature: Uint8Array;
   /** Stopped wallets whose approved but unmade payments end in the same transaction, before a resume and after a stop. */
   cancelPendingOn?: string[];
+}
+
+export interface VaultOrders {
+  contractId: string;
+  publicKey: Uint8Array;
+  /** Each signed for the nonce it runs at. */
+  orders: Array<{ call: VaultActionCall; nonce: bigint; signature: Uint8Array }>;
+  label: string;
+}
+
+export interface AgentKeyState {
+  revoked: boolean;
+  /** Set aside in the vault for whoever hands the key in. */
+  reward: { tokenId: string; amountStroops: string } | null;
+}
+
+export interface LeakReport {
+  contractId: string;
+  /** `G...` of the leaked key. */
+  agent: string;
+  finder: string;
+  /** Ed25519 signature of the leaked key over `buildLeakReportMessage`. */
+  signatureHex: string;
 }
 
 export interface KillSwitchState {
@@ -2099,11 +2131,46 @@ export class LiveStellarRelay implements ParsecRelay {
     }
   }
 
-  public async submitVaultAction(p: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }> {
+  public async submitVaultAction(p: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }> {
     const args = [...p.call.args, nativeToScVal(p.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, p.signature)];
     const label = `Self-service ${p.call.method} (visitor ML-DSA-65)`;
-    const { txHash, cpuInstructions } = await this.withPendingCancelled(p, args, label);
-    return { txHash, explorerUrl: explorerTxUrl(txHash), cpuInstructions };
+    const { txHash, ledger, cpuInstructions } = await this.withPendingCancelled(p, args, label);
+    return { txHash, explorerUrl: explorerTxUrl(txHash), ledger, cpuInstructions };
+  }
+
+  public async submitVaultOrders(p: VaultOrders): Promise<{ txHash: string; explorerUrl: string }> {
+    const { batchId } = this.cfg.deployment.contracts;
+    if (!batchId) throw new Error("This deployment has no batch contract");
+    const payer = (await this.getSponsorKeypair()).publicKey();
+    const calls = p.orders.map((o) =>
+      batchedCall(p.contractId, o.call.method, [...o.call.args, nativeToScVal(o.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, o.signature)])
+    );
+    const { txHash } = await this.submitContractTx(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], p.label);
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  public async readAgentKey(contractId: string, agent: string): Promise<AgentKeyState | null> {
+    if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.treasury))) return null;
+    const who = [Address.fromString(agent).toScVal()];
+    const [policy, reward] = await Promise.all([
+      this.rpcClient.readContractView<{ revoked: boolean } | null>(contractId, "get_agent_policy", who),
+      this.rpcClient.readContractView<{ token: string; amount: bigint } | null>(contractId, "get_leak_reward", who),
+    ]);
+    return policy ? { revoked: policy.revoked, reward: reward ? { tokenId: String(reward.token), amountStroops: String(reward.amount) } : null } : null;
+  }
+
+  public async reportLeakedKey(p: LeakReport): Promise<{ txHash: string; explorerUrl: string }> {
+    const { txHash } = await this.submitContractTx(
+      p.contractId,
+      "report_leaked_key",
+      [
+        xdr.ScVal.scvBytes(Buffer.from(StrKey.decodeEd25519PublicKey(p.agent))),
+        Address.fromString(p.finder).toScVal(),
+        xdr.ScVal.scvBytes(Buffer.from(p.signatureHex, "hex")),
+      ],
+      `Leaked agent key ${p.agent} handed in`
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
   }
 
   public async inspectCustomVault(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection> {

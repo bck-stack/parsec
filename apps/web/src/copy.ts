@@ -58,9 +58,9 @@ interface ModeCopy {
 
 export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
-    heroTitle: "Stop every AI agent you run with one signature.",
+    heroTitle: "Fool the agent. Steal its key. The money stays.",
     heroSubtitle:
-      "Your agents pay on their own, each from its own wallet on Stellar. When something goes wrong, you sign once and every wallet refuses the next payment. The signature is quantum-safe.",
+      "Parsec is a wallet for AI agents on Stellar. The contract keeps your limits, so they hold when the model is fooled and when its key is gone. One quantum-safe signature stops every wallet you own.",
     heroPoints: [
       ["Limits in dollars.", "A wallet refuses what goes over them, whatever the agent was told."],
       ["Any shop that takes x402.", "Agents pay with the standard client. The seller changes nothing."],
@@ -101,9 +101,9 @@ export const COPY: Record<UiMode, ModeCopy> = {
     },
   },
   technical: {
-    heroTitle: "Stop every AI agent you run with one ML-DSA-65 signature.",
+    heroTitle: "Inject it. Take its seed. __check_auth still says no.",
     heroSubtitle:
-      "activate_fleet_lockdown moves one CAP-85 ExternalRef and 25 vaults refuse in the same ledger. pq_freeze_all does the same for the wallets you open here, through a kill switch contract each account asks in __check_auth.",
+      "Dollar caps, payees and the freeze live in the vault contract. The agent signs as an ordinary Ed25519 account or a CAP-71 delegate; the owner signs with ML-DSA-65 and stops every vault through one contract each of them asks before it pays.",
     heroPoints: [
       ["USD caps in __check_auth.", "#13 per payment, #14 per 24 hours, priced by a Reflector + RedStone quorum of 2."],
       ["Unmodified @x402/stellar.", "The agent signs as an ordinary Stellar account or CAP-71 delegate, any facilitator settles."],

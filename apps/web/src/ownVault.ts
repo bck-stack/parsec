@@ -26,6 +26,8 @@ export interface OwnVault {
   ownAgentSecret?: string;
   /** `G...` or `C...`, or `M...` for one customer number of an account. */
   payees: string[];
+  /** What its agent does on the first page (`team.ts`). */
+  job?: "buyer" | "prices" | "invoices";
   perTxUsd: number;
   dailyUsd: number;
   nonce: string;
@@ -60,6 +62,8 @@ export interface Owner {
   selected: string;
   /** Newest first: what this key ordered, each with its transaction. */
   log: Array<{ label: string; txHash: string; explorerUrl: string }>;
+  /** The latest order to the switch, with its place on the ledger. */
+  lastOrder?: { type: "freeze" | "unfreeze"; ledger: number; txHash: string };
 }
 
 export interface DeployParams {
@@ -68,6 +72,8 @@ export interface DeployParams {
   xlmSacId: string;
   usdcSacId: string;
   stopCardId?: string | null;
+  /** Dollars per XLM, from the price guard. */
+  xlmUsd?: number | null;
   limits: { maxPerTxUsd: number; maxDailyUsd: number; maxAllowlist: number; perIpPerHour: number; globalPerDay: number };
   enabled: boolean;
 }
@@ -120,6 +126,9 @@ function update(patch: Partial<Omit<Store, "vault">>) {
   for (const l of listeners) l();
 }
 
+/** The owner of this browser, outside a component. */
+export const currentOwner = () => store.owner;
+
 const patchOwner = (patch: Partial<Owner>) => store.owner && update({ owner: { ...store.owner, ...patch } });
 const patchVault = (contractId: string, patch: Partial<OwnVault>) =>
   store.owner && patchOwner({ vaults: store.owner.vaults.map((v) => (v.contractId === contractId ? { ...v, ...patch } : v)) });
@@ -163,20 +172,23 @@ function checkPayees(payees: string[], max: number) {
   payeeOrders("", payees); // throws on an address that cannot be approved
 }
 
-async function run(busy: Exclude<Busy, null>, job: () => Promise<void>) {
-  if (store.busy) return;
+/** Runs one job at a time. True when it went through; the reason for a failure is in the store. */
+async function run(busy: Exclude<Busy, null>, job: () => Promise<void>): Promise<boolean> {
+  if (store.busy) return false;
   update({ busy, error: null });
   try {
     await job();
+    return true;
   } catch (err) {
     update({ error: err instanceof Error ? err.message : "That did not work" });
+    return false;
   } finally {
     update({ busy: null });
   }
 }
 
 /** Opens a wallet. The first one makes the owner key and its kill switch; later ones reuse both. */
-export function createVault(input: { perTxUsd: number; dailyUsd: number; payees: string[] }) {
+export function createVault({ job, ...input }: { perTxUsd: number; dailyUsd: number; payees: string[]; job?: OwnVault["job"] }) {
   return run("create", async () => {
     const { params, owner } = store;
     if (!params?.deployer) throw new Error("This API cannot open wallets");
@@ -235,7 +247,7 @@ export function createVault(input: { perTxUsd: number; dailyUsd: number; payees:
     let { res, body } = await send(owner?.killSwitch.nonce ?? "0");
     if (cap && res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
     if (!res.ok) throw new Error(body.error ?? `The wallet could not be opened (HTTP ${res.status})`);
-    const vault: OwnVault = { ...input, agent, contractId: wallet.contractId, nonce: body.nextNonce, frozen: false, buckets: null, usdcBuckets: null };
+    const vault: OwnVault = { ...input, ...(job ? { job } : {}), agent, contractId: wallet.contractId, nonce: body.nextNonce, frozen: false, buckets: null, usdcBuckets: null };
     update({
       owner: {
         seedHex: bytesToHex(seed),
@@ -284,11 +296,11 @@ export async function refreshVault() {
 }
 
 /** Signs an order for the nonce a contract is at and hands it to the API to submit. */
-async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => Uint8Array, action: unknown, label: string, more: object = {}): Promise<{ nextNonce: string }> {
+async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => Uint8Array, action: unknown, label: string, more: object = {}): Promise<{ nextNonce: string; txHash: string; ledger?: number }> {
   const { generatePqKeypair, signPqAction } = await loadPqSigning();
   const guardian = generatePqKeypair(ALG, hexToBytes(store.owner!.seedHex));
   const send = (at: string) =>
-    postJson<{ txHash: string; explorerUrl: string; nextNonce: string; nonce?: string }>(url, {
+    postJson<{ txHash: string; explorerUrl: string; ledger?: number; nextNonce: string; nonce?: string }>(url, {
       nonce: at,
       guardianPublicKeyHex: bytesToHex(guardian.publicKey),
       signatureHex: bytesToHex(signPqAction(guardian.secretKey, ALG, messageAt(BigInt(at))).signature),
@@ -300,7 +312,7 @@ async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => 
   if (res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
   if (!res.ok) throw new Error(body.error ?? `The contract refused (HTTP ${res.status})`);
   addLog({ label, txHash: body.txHash, explorerUrl: body.explorerUrl });
-  return { nextNonce: body.nextNonce };
+  return body;
 }
 
 function current(): { vault: OwnVault; params: DeployParams } {
@@ -330,8 +342,9 @@ async function orderSwitch(action: SwitchAction, sent: unknown, label: string, p
   const { networkPassphrase } = current().params;
   const { killSwitch } = store.owner!;
   const at = (nonce: bigint) => buildSwitchAction({ networkPassphrase, contractId: killSwitch.contractId, nonce, action }).message;
-  const { nextNonce } = await signed(`/api/switches/${killSwitch.contractId}/actions`, killSwitch.nonce, at, sent, label, more);
-  patchOwner({ killSwitch: { ...store.owner!.killSwitch, nonce: nextNonce, ...patch } });
+  const { nextNonce, txHash, ledger } = await signed(`/api/switches/${killSwitch.contractId}/actions`, killSwitch.nonce, at, sent, label, more);
+  const turned = action.type === "freeze_all" ? "freeze" : action.type === "resume_all" ? "unfreeze" : null;
+  patchOwner({ killSwitch: { ...store.owner!.killSwitch, nonce: nextNonce, ...patch }, ...(turned && ledger ? { lastOrder: { type: turned, ledger, txHash } } : {}) });
 }
 
 const walletIds = () => store.owner!.vaults.map((v) => v.contractId).slice(-MAX_WALLETS);
@@ -490,7 +503,7 @@ interface KeyFile {
   guardianPkHashHex: string;
   killSwitch: string;
   stopCardSecretHex?: string;
-  wallets: Array<Pick<OwnVault, "contractId" | "agent" | "payees" | "ownAgentSecret"> & { nextPqNonce: number }>;
+  wallets: Array<Pick<OwnVault, "contractId" | "agent" | "payees" | "ownAgentSecret" | "job"> & { nextPqNonce: number }>;
 }
 
 /** The owner key and what it owns, as a file. `recovery/parsec-recovery.html` signs with the same seed, offline. */
@@ -501,7 +514,7 @@ export function keyFileOf(owner: Owner): KeyFile {
     guardianPkHashHex: owner.pkHashHex,
     killSwitch: owner.killSwitch.contractId,
     ...(owner.cardSecretHex ? { stopCardSecretHex: owner.cardSecretHex } : {}),
-    wallets: owner.vaults.map(({ contractId, agent, payees, ownAgentSecret, nonce }) => ({ contractId, agent, payees, ownAgentSecret, nextPqNonce: Number(nonce) })),
+    wallets: owner.vaults.map(({ contractId, agent, payees, ownAgentSecret, job, nonce }) => ({ contractId, agent, payees, ownAgentSecret, job, nextPqNonce: Number(nonce) })),
   };
 }
 
@@ -536,6 +549,7 @@ export function restoreKey(text: string) {
         contractId: w.contractId,
         agent: w.agent,
         ...(w.ownAgentSecret ? { ownAgentSecret: w.ownAgentSecret } : {}),
+        ...(w.job ? { job: w.job } : {}),
         payees: w.payees?.length ? w.payees : (seen.policy.allowlist ?? []),
         perTxUsd: seen.policy.perTxUsd,
         dailyUsd: seen.policy.dailyUsd,

@@ -39,8 +39,9 @@ export interface AgentRouteDeps {
 
 /** Limits of the live agent: per visitor, per day, and at the same time. */
 const WINDOW_MS = 10 * 60_000;
-const RUNS_PER_WINDOW = 12;
-const RUNS_PER_DAY = 300;
+/** Three agents of one visitor, three rounds each, and room for messages by hand. */
+const RUNS_PER_WINDOW = 30;
+const RUNS_PER_DAY = 600;
 /** Payments settle one after another, about 8 seconds each: the last of 8 answers within a proxy's request timeout. */
 const MAX_AT_ONCE = 8;
 const RETRY_SECS = 15;
@@ -139,11 +140,14 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   const hits = new Map<string, number[]>();
   const today: number[] = [];
   let atOnce = 0;
-  let walletQueue: Promise<unknown> = Promise.resolve();
-  /** One wallet call at a time: two payments signed in the same ledger would race for the same AgentHot balance. */
-  const withWallet = <T>(job: () => Promise<T>): Promise<T> => {
-    const run = walletQueue.then(job);
-    walletQueue = run.catch(() => undefined);
+  const walletQueues = new Map<string, Promise<unknown>>();
+  /** One call per vault at a time: two payments signed in the same ledger would race for the same AgentHot balance. */
+  const withWallet = <T>(id: string, job: () => Promise<T>): Promise<T> => {
+    const run = (walletQueues.get(id) ?? Promise.resolve()).then(job);
+    const settled = run.catch(() => undefined).then(() => {
+      if (walletQueues.get(id) === settled) walletQueues.delete(id);
+    });
+    walletQueues.set(id, settled);
     return run;
   };
 
@@ -207,7 +211,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       let before: Awaited<ReturnType<typeof buckets>> | undefined;
       let after: typeof before;
       const pays = <T>(job: () => Promise<T>) =>
-        withWallet(async () => {
+        withWallet(vaultId ?? "", async () => {
           before ??= await buckets();
           const outcome = await job();
           after = await buckets();

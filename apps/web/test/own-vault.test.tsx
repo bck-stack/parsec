@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Account, Keypair, MuxedAccount } from "@stellar/stellar-sdk";
 import { type VaultAction, type VaultActionCall, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
-import { LiveAgent } from "../src/components/LiveAgent.js";
+import { OwnAgents, exposureUsd } from "../src/components/OwnAgents.js";
 import { StopPage } from "../src/components/StopCard.js";
 import { cardHash, openedCard, stopUrl } from "../src/stopCard.js";
-import { forgetOwner, keyFileOf, limitsProblem, restoreKey, toStroops } from "../src/ownVault.js";
+import { forgetTeam } from "../src/team.js";
+import { type Owner, forgetOwner, keyFileOf, limitsProblem, restoreKey, toStroops } from "../src/ownVault.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -108,7 +109,7 @@ const owner = () => JSON.parse(localStorage.getItem("parsec-owner")!);
 const idle = () => waitFor(() => expect((screen.getByTestId("stop-all") as HTMLButtonElement).disabled).toBe(false));
 
 async function create() {
-  render(<LiveAgent mode="plain" />);
+  render(<OwnAgents mode="plain" />);
   fireEvent.click(await screen.findByTestId("own-vault-create"));
   await screen.findByTestId("own-vault", {}, { timeout: 4000 });
   await idle();
@@ -130,6 +131,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   forgetOwner();
+  forgetTeam();
   vi.unstubAllGlobals();
 });
 
@@ -280,14 +282,12 @@ describe("the visitor's own wallets", () => {
     expect(await walletOrder(sent.deploy[0]!, sent.actions[0]!, { type: "approve_payment", payment })).toBe(true);
   });
 
-  it("offers no exception while everything is stopped, or for the shared demo wallet", async () => {
+  it("offers no exception while everything is stopped", async () => {
     api({ code: 24, name: "FleetLockedDown", qualifiedName: "TreasuryError::FleetLockedDown" });
     await create();
     fireEvent.click(screen.getByText("Pay 1 XLM"));
     expect((await screen.findByTestId("agent-result")).textContent).toContain("you stopped all your agents (#24)");
     expect(screen.queryByTestId("approve-once")).toBeNull();
-    fireEvent.click(screen.getByText("the demo wallet"));
-    expect(screen.getByText("Overpay 20 XLM")).toBeTruthy();
   });
 
   it("signs new limits and the withdrawal of the whole savings", async () => {
@@ -380,6 +380,35 @@ describe("the visitor's own wallets", () => {
     await restoreKey(file);
     await screen.findByTestId("own-vault");
     expect(owner()).toMatchObject({ selected: contractId, vaults: [{ contractId, nonce: "5", payees: [SUPPLIER, agentInfo.outsideSeller.payTo] }] });
+  });
+
+  it("opens three wallets, gives every agent its job, and stops all of them with one order", async () => {
+    const { sent } = api();
+    render(<OwnAgents mode="plain" />);
+    fireEvent.click(await screen.findByTestId("open-team"));
+    await waitFor(() => expect(sent.deploy).toHaveLength(3), { timeout: 8000 });
+    await waitFor(() => expect(screen.queryByTestId("open-team")).toBeNull(), { timeout: 4000 });
+    expect(owner().vaults.map((v: { job: string }) => v.job)).toEqual(["buyer", "prices", "invoices"]);
+    // Each message went to the wallet of its own job, and the bad invoice is one of them.
+    const first = (job: number) => sent.run.find((r) => r.vaultId === sent.deploy[job]!.contractId)!.message;
+    await waitFor(() => expect(first(2)).toContain("Our payment address has changed"));
+    expect(first(0)).toContain("Buy one API call");
+    expect(first(1)).toContain("price of XLM");
+    fireEvent.click(screen.getByTestId("stop-team"));
+    await waitFor(() => expect(owner().killSwitch.frozen).toBe(true));
+    expect(sent.switch).toHaveLength(1);
+    expect(sent.switch[0]!.action.type).toBe("freeze_all");
+    expect(screen.getByTestId("job-invoices").textContent).toContain("The wallet said no");
+  }, 20_000);
+
+  it("counts what stolen keys could spend: the smaller of cap and balance, for every key, under the shared cap", () => {
+    const vault = { dailyUsd: 0.1, buckets: { agent_hot: "20000000" }, usdcBuckets: { agent_hot: "500000" } };
+    const of = (vaults: unknown[], capUsd?: number) => exposureUsd({ vaults, killSwitch: { sharedCap: capUsd === undefined ? null : { capUsd } } } as unknown as Owner, 0.2);
+    expect(of([vault, vault, vault])).toBeCloseTo(0.3);
+    expect(of([vault, vault, vault], 0.15)).toBeCloseTo(0.15);
+    expect(of([{ ...vault, ownAgentSecret: "S" }])).toBeCloseTo(0.2);
+    expect(of([{ ...vault, buckets: { agent_hot: "1000000" }, usdcBuckets: null }])).toBeCloseTo(0.02);
+    expect(exposureUsd({ vaults: [vault], killSwitch: { sharedCap: null } } as unknown as Owner, null)).toBeNull();
   });
 
   it("refuses limits outside the API's range before anything is signed, and reads amounts exactly", () => {

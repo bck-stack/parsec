@@ -17,6 +17,7 @@ import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 export interface LedgerRefusal {
   txHash: string;
   explorerUrl: string;
+  ledger: number;
   /** Contract error found in the diagnostic events of the failed transaction, when the node kept them. */
   errorCode: number | null;
 }
@@ -98,6 +99,7 @@ export function createRefusalRecorder(opts: {
         const events = (final as { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }).diagnosticEventsXdr ?? [];
         return {
           txHash: hash,
+          ledger: final.ledger,
           explorerUrl: `https://stellar.expert/explorer/${network}/tx/${hash}`,
           errorCode: readRefusal(events, vaultId).vaultErrorCode,
         };

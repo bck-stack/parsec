@@ -8,6 +8,7 @@ import {
   Networks,
   Operation,
   StrKey,
+  type Transaction,
   TransactionBuilder,
   hash as sha256,
   nativeToScVal,
@@ -29,6 +30,7 @@ import {
   generatePqKeypair,
   hexToBytes,
   parseContractErrorCode,
+  confirmSigned,
   sendSigned,
   withFreshSequence,
   signPqAction,
@@ -758,7 +760,7 @@ export class LiveStellarRelay implements ParsecRelay {
     target?: { contractId: string; args: xdr.ScVal[] }
   ): Promise<SubmittedTx> {
     const sponsor = await this.getSponsorKeypair();
-    const { cpuInstructions, ...sent } = await withFreshSequence(async () => {
+    const { cpuInstructions, envelope, ...sent } = await withFreshSequence(async () => {
       const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
       const tx = new TransactionBuilder(account, {
         fee: "100000",
@@ -777,9 +779,9 @@ export class LiveStellarRelay implements ParsecRelay {
       const assembled = rpc.assembleTransaction(tx, sim).build();
       assembled.sign(sponsor);
 
-      return { ...(await sendSigned(this.rpcClient.server, assembled)), cpuInstructions };
+      return { ...(await sendSigned(this.rpcClient.server, assembled)), cpuInstructions, envelope: assembled };
     });
-    const final = await this.confirm(sent.hash);
+    const final = await this.confirm(sent.hash, envelope);
 
     this.recentTxs.unshift({
       label,
@@ -795,12 +797,8 @@ export class LiveStellarRelay implements ParsecRelay {
   }
 
   /** Waits for a submitted transaction and throws unless it succeeded. */
-  private async confirm(txHash: string): Promise<rpc.Api.GetSuccessfulTransactionResponse> {
-    let final = await this.rpcClient.server.getTransaction(txHash);
-    for (let i = 0; i < 30 && final.status === "NOT_FOUND"; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      final = await this.rpcClient.server.getTransaction(txHash);
-    }
+  private async confirm(txHash: string, envelope: Transaction): Promise<rpc.Api.GetSuccessfulTransactionResponse> {
+    const final = await confirmSigned(this.rpcClient.server, envelope);
     if (final.status !== "SUCCESS") throw new Error(`Transaction ${txHash} ended with status ${final.status}`);
     return final;
   }
@@ -1934,7 +1932,7 @@ export class LiveStellarRelay implements ParsecRelay {
           .readContractView<bigint>(this.cfg.deployment.contracts.usdcSacId, "balance", [Address.fromString(sponsor.publicKey()).toScVal()])
           .catch(() => null);
         if (held !== null && held >= CUSTOM_VAULT_USDC_STROOPS) return true;
-        const { hash } = await withFreshSequence(async () => {
+        const { hash, built } = await withFreshSequence(async () => {
           const tx = new TransactionBuilder(await server.getAccount(sponsor.publicKey()), { fee: "100000", networkPassphrase: this.cfg.networkPassphrase });
           if (held === null) tx.addOperation(Operation.changeTrust({ asset: TESTNET_USDC }));
           tx.addOperation(
@@ -1948,9 +1946,9 @@ export class LiveStellarRelay implements ParsecRelay {
           );
           const built = tx.setTimeout(60).build();
           built.sign(sponsor);
-          return sendSigned(server, built);
+          return { ...(await sendSigned(server, built)), built };
         });
-        await this.confirm(hash);
+        await this.confirm(hash, built);
         return true;
       });
     } catch (e) {

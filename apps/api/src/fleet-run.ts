@@ -1,6 +1,6 @@
 import { type Express, type RequestHandler } from "express";
-import { Address, Contract, type Keypair, SorobanDataBuilder, TransactionBuilder, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
-import { contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, sendSigned, withFreshSequence, withRpcRetry } from "@parsec/sdk";
+import { Address, Contract, type Keypair, SorobanDataBuilder, type Transaction, TransactionBuilder, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { confirmSigned, contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, sendSigned, withFreshSequence, withRpcRetry } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
 import type { ParsecRelay } from "./relay.js";
@@ -145,8 +145,8 @@ export function createFleetPayer(opts: {
     const { name } = decodeContractError(code, "TreasuryError");
     return { status: "refused", code, name, ledger, ...(txHash ? { txHash } : {}) };
   };
-  /** Builds, simulates and sends one payment. Returns its hash, or the vault's answer when it refuses. */
-  const send = async (index: number): Promise<string | FleetPayment> => {
+  /** Builds, simulates and sends one payment. Returns it, or the vault's answer when it refuses. */
+  const send = async (index: number): Promise<Transaction | FleetPayment> => {
     const { vaultId, key } = opts.agents[index]!;
     const tx = new TransactionBuilder(await server.getAccount(key.publicKey()), { fee: "100000", networkPassphrase: opts.networkPassphrase })
       .addOperation(
@@ -168,17 +168,15 @@ export function createFleetPayer(opts: {
     if (opts.lockdownWasmHash) sim.transactionData = alsoReadCode(sim.transactionData, opts.lockdownWasmHash);
     const assembled = rpc.assembleTransaction(tx, sim).build();
     assembled.sign(key);
-    return (await sendSigned(server, assembled)).hash;
+    await sendSigned(server, assembled);
+    return assembled;
   };
   return async (index) => {
-    const hash = await withFreshSequence(() => send(index));
-    if (typeof hash !== "string") return hash;
+    const sent = await withFreshSequence(() => send(index));
+    if ("status" in sent) return sent;
+    const hash = Buffer.from(sent.hash()).toString("hex");
     await sleep(3_000);
-    let final = await server.getTransaction(hash);
-    for (let i = 0; i < 25 && final.status === "NOT_FOUND"; i++) {
-      await sleep(1_000);
-      final = await server.getTransaction(hash);
-    }
+    const final = await confirmSigned(server, sent, { forMs: 25_000, everyMs: 1_000 });
     if (final.status === "SUCCESS") return { status: "paid", txHash: hash, ledger: final.ledger };
     if (final.status === "NOT_FOUND") return { status: "failed", reason: `${hash} did not reach the ledger` };
     const events = (final as { diagnosticEventsXdr?: unknown[] }).diagnosticEventsXdr;

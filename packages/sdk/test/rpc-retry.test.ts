@@ -2,7 +2,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { RPC_BUSY_CODE, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
+import { confirmSigned, RPC_BUSY_CODE, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
   .addOperation(Operation.bumpSequence({ bumpTo: "1" }))
@@ -159,5 +159,33 @@ describe("withFreshSequence", () => {
     built = 0;
     await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -9 });
     expect(built).toBe(1);
+  });
+});
+
+describe("confirmSigned", () => {
+  const missing = { result: { status: "NOT_FOUND", latestLedger: 7 } };
+  /** The ledger has the envelope only after it was sent `needed` times. */
+  const server = (needed: number, sent: string[]) =>
+    ({
+      getTransaction: async () => ({ status: sent.length >= needed ? "SUCCESS" : missing.result.status }),
+      sendTransaction: async (t: typeof tx) => {
+        sent.push(Buffer.from(t.hash()).toString("hex"));
+        throw new Error("DUPLICATE");
+      },
+    }) as unknown as rpc.Server;
+
+  it("sends the same envelope again while no ledger has it", async () => {
+    const sent: string[] = [];
+    const final = await confirmSigned(server(2, sent), tx, { forMs: 2_000, everyMs: 1, resendMs: 5 });
+    expect(final.status).toBe("SUCCESS");
+    expect(sent).toEqual([Buffer.from(tx.hash()).toString("hex"), Buffer.from(tx.hash()).toString("hex")]);
+  });
+
+  it("sends nothing again once the ledger has it, and stops when the time is over", async () => {
+    const sent: string[] = [];
+    expect((await confirmSigned(server(0, sent), tx, { resendMs: 0 })).status).toBe("SUCCESS");
+    expect(sent).toEqual([]);
+    expect((await confirmSigned(server(99, sent), tx, { forMs: 20, everyMs: 5, resendMs: 1_000 })).status).toBe("NOT_FOUND");
+    expect(sent).toEqual([]);
   });
 });

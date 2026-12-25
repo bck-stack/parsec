@@ -56,6 +56,8 @@ export async function withFreshSequence<T>(job: () => Promise<T>, delaysMs: read
   }
 }
 
+const hashOf = (envelope: Transaction | FeeBumpTransaction): string => Array.from(envelope.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
+
 /**
  * Submits a signed envelope. When no answer comes back, the node may still have it, so the ledger is
  * asked first and the same envelope is sent again only while it is not there. One envelope has one
@@ -66,7 +68,7 @@ export async function sendSigned(
   envelope: Transaction | FeeBumpTransaction,
   delaysMs: readonly number[] = RETRY_DELAYS_MS,
 ): Promise<{ hash: string }> {
-  const hash = Array.from(envelope.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
+  const hash = hashOf(envelope);
   const onLedger = async () => (await server.getTransaction(hash)).status !== rpc.Api.GetTransactionStatus.NOT_FOUND;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -84,6 +86,34 @@ export async function sendSigned(
       await pause(delaysMs[attempt]!);
       if (await onLedger()) return { hash };
     }
+  }
+}
+
+/** A transaction that is missing after this time, two ledgers, was dropped on the way. */
+const RESEND_AFTER_MS = 10_000;
+
+/**
+ * Waits until the ledger has a submitted envelope. A node can accept a transaction that then never
+ * reaches a ledger; so while it is missing the same envelope is sent again. It has one hash and one
+ * sequence number, so it can be applied once at most. The answer is `NOT_FOUND` when the time is over.
+ */
+export async function confirmSigned(
+  server: rpc.Server,
+  envelope: Transaction | FeeBumpTransaction,
+  { forMs = 60_000, everyMs = 500, resendMs = RESEND_AFTER_MS }: { forMs?: number; everyMs?: number; resendMs?: number } = {},
+): Promise<rpc.Api.GetTransactionResponse> {
+  const hash = hashOf(envelope);
+  const start = Date.now();
+  let sentAt = start;
+  for (;;) {
+    const found = await server.getTransaction(hash);
+    if (found.status !== rpc.Api.GetTransactionStatus.NOT_FOUND || Date.now() - start >= forMs) return found;
+    if (Date.now() - sentAt >= resendMs) {
+      sentAt = Date.now();
+      // The ledger has the last word, so an answer such as "already known" needs no handling.
+      await server.sendTransaction(envelope).catch(() => undefined);
+    }
+    await new Promise((r) => setTimeout(r, everyMs));
   }
 }
 

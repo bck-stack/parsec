@@ -1,12 +1,14 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use parsec_kill_switch::{CardOrder, ParsecKillSwitch, ParsecKillSwitchClient, SwitchError};
 use parsec_price_guard::{OracleConfig, ParsecPriceGuard};
-use parsec_stop_card::{CardError, ParsecStopCard, ParsecStopCardClient};
+use parsec_stop_card::{
+    AlarmProof, AlarmTerms, CardError, CardTerms, ParsecStopCard, ParsecStopCardClient,
+};
 use parsec_treasury::{ParsecTreasury, ParsecTreasuryClient, TreasuryError};
 use parsec_types::{
-    build_leak_report_message, build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy,
-    Asset, PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
-    PARSEC_MLDSA_CONTEXT,
+    build_alarm_message, build_leak_report_message, build_pq_action_message, compute_pk_hash,
+    hash_bytes, AgentPolicy, Asset, HiddenLimits, PqKeyCommitment, PqParamSet, PqSignaturePayload,
+    PriceData, SplitRule, NOBODYS_ED25519, NOBODYS_P256, PARSEC_MLDSA_CONTEXT,
 };
 use soroban_sdk::{
     auth::{Context, ContractContext, CustomAccountInterface},
@@ -17,7 +19,7 @@ use soroban_sdk::{
     token::{Client as TokenClient, StellarAssetClient},
     vec,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, String, Val, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, String, Symbol, Val, Vec,
 };
 use stellar_accounts::smart_account::{
     self, AuthPayload, ContextRuleType, Signer, SmartAccountError,
@@ -25,6 +27,15 @@ use stellar_accounts::smart_account::{
 
 const OWNER: [u8; 32] = [7; 32];
 const NEW_OWNER: [u8; 32] = [8; 32];
+
+/// The alarm with the keys nobody has.
+fn alarm(env: &Env) -> AlarmTerms {
+    AlarmTerms {
+        ed25519: BytesN::from_array(env, &NOBODYS_ED25519),
+        p256: BytesN::from_array(env, &NOBODYS_P256),
+        drill_ledgers: None,
+    }
+}
 
 fn commitment(env: &Env, seed: [u8; 32]) -> PqKeyCommitment {
     let sk = ExpandedSigningKey::<MlDsa65>::from_seed(&seed.into());
@@ -295,6 +306,73 @@ impl AnySigner {
     pub fn uninstall(_e: Env, _r: Val, _a: Address) {}
 }
 
+/// Does the account let its agents call `fn_name` of `contract`?
+fn may_call(env: &Env, oz: &Oz, contract: &Address, fn_name: &str) -> bool {
+    let mut signers: Map<Signer, Bytes> = Map::new(env);
+    for s in &oz.signers {
+        signers.set(s.clone(), Bytes::from_slice(env, b"ok"));
+    }
+    let call = Context::Contract(ContractContext {
+        contract: contract.clone(),
+        fn_name: Symbol::new(env, fn_name),
+        args: Vec::new(env),
+    });
+    env.try_invoke_contract_check_auth::<SmartAccountError>(
+        &oz.account,
+        &BytesN::from_array(env, &[1; 32]),
+        AuthPayload {
+            signers,
+            context_rule_ids: vec![env, 0u32],
+        }
+        .into_val(env),
+        &vec![env, call],
+    )
+    .is_ok()
+}
+
+/// An agent with a rule for everything must not take the switch off its own account.
+#[test]
+fn a_guarded_rule_cannot_take_the_switch_off() {
+    let env = Env::default();
+    let s = switch(&env);
+    let oz = oz_account(&env, 1, &[&s.address]);
+    assert!(may_call(&env, &oz, &Address::generate(&env), "transfer"));
+    assert!(!may_call(&env, &oz, &Address::generate(&env), "approve"));
+    assert!(!may_call(&env, &oz, &oz.account, "remove_policy"));
+    assert!(!may_call(&env, &oz, &s.address, "uninstall"));
+}
+
+/// Two of three agents are enough when the owner says so, next to a policy that decides about M-of-N.
+#[test]
+fn an_m_of_n_rule_keeps_its_number_of_signers() {
+    let env = Env::default();
+    let s = switch(&env);
+    let verifier = env.register(WordVerifier, ());
+    let signers: std::vec::Vec<Signer> = (0..3u8)
+        .map(|i| Signer::External(verifier.clone(), Bytes::from_array(&env, &[i; 32])))
+        .collect();
+    let make = |min: Option<u32>| {
+        let mut attached: Map<Address, Val> = Map::new(&env);
+        attached.set(s.address.clone(), min.into_val(&env));
+        let list: Vec<Signer> = Vec::from_iter(&env, signers.iter().cloned());
+        Oz {
+            account: env.register(OzAccount, (list, attached)),
+            signers: signers.clone(),
+        }
+    };
+    let two = make(Some(2));
+    assert!(!authorizes(&env, &two, &[]));
+    assert!(!authorizes(&env, &two, &[1]));
+    assert!(authorizes(&env, &two, &[0, 2]));
+    let all = make(None);
+    assert!(!authorizes(&env, &all, &[0, 2]));
+    assert!(authorizes(&env, &all, &[0, 1, 2]));
+    for wrong in [0, 4] {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(Some(wrong))));
+        assert!(refused.is_err());
+    }
+}
+
 struct Oz {
     account: Address,
     signers: std::vec::Vec<Signer>,
@@ -431,7 +509,7 @@ fn switch_with_card<'a>(
 #[test]
 fn the_card_stops_every_vault_and_only_the_owner_with_a_new_card_opens_again() {
     let env = Env::default();
-    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, (alarm(&env),)));
     let (paper, hash) = secret(&env, 1);
     let s = switch_with_card(&env, &cards, &hash);
     let neighbour = switch_with_card(&env, &cards, &secret(&env, 9).1);
@@ -472,13 +550,17 @@ fn the_card_stops_every_vault_and_only_the_owner_with_a_new_card_opens_again() {
 fn an_account_with_the_switch_and_a_card_still_needs_its_signer() {
     let env = Env::default();
     let s = switch(&env);
-    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, (alarm(&env),)));
     let verifier = env.register(WordVerifier, ());
     let signer = Signer::External(verifier, Bytes::from_array(&env, &[0; 32]));
     let (paper, hash) = secret(&env, 9);
     let mut attached: Map<Address, Val> = Map::new(&env);
     attached.set(s.address.clone(), ().into_val(&env));
-    attached.set(cards.address.clone(), hash.into_val(&env));
+    let terms = CardTerms {
+        card_hash: hash,
+        min_signers: None,
+    };
+    attached.set(cards.address.clone(), terms.into_val(&env));
     let account = env.register(OzAccount, (vec![&env, signer.clone()], attached));
     let oz = Oz {
         account: account.clone(),
@@ -493,7 +575,7 @@ fn an_account_with_the_switch_and_a_card_still_needs_its_signer() {
 #[test]
 fn a_lost_card_is_replaced_but_not_after_it_was_used() {
     let env = Env::default();
-    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, (alarm(&env),)));
     let s = switch(&env);
     let set = |n: u8, nonce: u64| {
         let card = CardOrder {
@@ -515,7 +597,7 @@ fn a_lost_card_is_replaced_but_not_after_it_was_used() {
 #[test]
 fn a_card_contract_that_gives_no_answer_counts_as_stopped() {
     let env = Env::default();
-    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, (alarm(&env),)));
     let s = switch_with_card(&env, &cards, &secret(&env, 1).1);
     let v = vault(&env, Some(s.address.clone()));
     assert!(!v.is_frozen());
@@ -618,6 +700,7 @@ fn separate_wallets_share_one_dollar_cap() {
                 expires_at: 2_000_000,
                 revoked: false,
                 key_signs: true,
+                hidden: HiddenLimits::No,
             };
             v.pq_set_agent_policy(
                 &policy,
@@ -687,8 +770,72 @@ fn separate_wallets_share_one_dollar_cap() {
 
     env.ledger().set_timestamp(1_000_000 + 25 * 3_600);
     assert_eq!(pay(&wallets[1], 40), Ok(()));
-    shared_cap(&env, &s, None, vec![&env], 2);
+    // A wallet the owner no longer has does not use up the cap of the others.
+    let gone = vec![&env, wallets[0].address.clone()];
+    let sig = sign(
+        &env,
+        &s.address,
+        OWNER,
+        b"rm_wallets",
+        &gone.clone().to_xdr(&env),
+        2,
+    );
+    s.pq_remove_wallets(&gone, &2, &sig);
+    assert!(!s.is_wallet(&wallets[0].address) && s.is_wallet(&wallets[1].address));
+    assert_eq!(pay(&wallets[0], 1), Err(TreasuryError::SharedCapExceeded));
+    assert_eq!(s.get_shared_budget().unwrap().spent_usd_e7, 100_000_000);
+
+    // During a stop nothing is counted either.
+    assert!(turn(&env, &s, OWNER, true, 3));
+    assert_eq!(
+        s.try_charge(&wallets[1].address, &1),
+        Err(Ok(SwitchError::Frozen))
+    );
+    assert_eq!(s.stop_epoch(), 0);
+    assert!(turn(&env, &s, OWNER, false, 4));
+    assert_eq!(s.stop_epoch(), 1);
+    // Opening what is open is not another stop.
+    assert!(turn(&env, &s, OWNER, false, 5));
+    assert_eq!(s.stop_epoch(), 1);
+
+    shared_cap(&env, &s, None, vec![&env], 6);
     assert_eq!(pay(&wallets[0], 40), Ok(()));
+}
+
+/// Whoever forges one agent signature stops every vault whose switch has a card, in that call.
+#[test]
+fn the_alarm_reaches_every_vault_through_its_card() {
+    use ed25519_dalek::Signer as _;
+    let env = Env::default();
+    let broken = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let mut terms = alarm(&env);
+    terms.ed25519 = BytesN::from_array(&env, broken.verifying_key().as_bytes());
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, (terms,)));
+    let owners = [1u8, 2].map(|n| switch_with_card(&env, &cards, &secret(&env, n).1));
+    let vaults = owners
+        .each_ref()
+        .map(|s| vault(&env, Some(s.address.clone())));
+    let without_a_card = vault(&env, Some(switch(&env).address));
+    assert!(vaults.iter().all(|v| !v.is_frozen()));
+
+    let finder = Address::generate(&env);
+    let msg: std::vec::Vec<u8> = build_alarm_message(&env, &cards.address, &finder)
+        .iter()
+        .collect();
+    let sig = BytesN::from_array(&env, &broken.sign(&msg).to_bytes());
+    cards.raise_alarm(&AlarmProof::Ed25519(sig), &finder, &vec![&env]);
+    assert!(vaults.iter().all(|v| v.is_frozen()));
+    assert!(!without_a_card.is_frozen());
+
+    // The ML-DSA owner opens again with a new card, knowing what happened.
+    env.ledger().with_mut(|l| l.sequence_number += 1);
+    assert_eq!(
+        resume(&env, &owners[0], OWNER, None, 0),
+        Err(SwitchError::CardNeeded)
+    );
+    resume(&env, &owners[0], OWNER, Some(secret(&env, 5).1), 0).unwrap();
+    assert!(!vaults[0].is_frozen() && vaults[1].is_frozen());
+    assert_eq!(owners[0].stop_epoch(), 1);
 }
 
 /// Same inputs as packages/sdk/test/vault-actions.test.ts.

@@ -17,3 +17,4 @@ ml-dsa = { workspace = true }
 parsec-price-guard = { path = "../parsec-price-guard" }
 parsec-treasury = { path = "../parsec-treasury" }
 parsec-lockdown-wasm = { path = "../parsec-lockdown-wasm" }
+parsec-vault = { workspace = true }

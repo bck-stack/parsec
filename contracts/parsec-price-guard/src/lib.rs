@@ -102,6 +102,12 @@ pub enum GuardError {
 #[contract]
 pub struct ParsecPriceGuard;
 
+/// `a / b`, rounded up. The guard prices what an agent spends, and a spend must never count for less
+/// than it is worth.
+fn div_up(a: i128, b: i128) -> Option<i128> {
+    a.checked_add(b.checked_sub(1)?)?.checked_div(b)
+}
+
 fn normalize_to_e7(price: i128, decimals: u32) -> Option<i128> {
     if price <= 0 {
         return None;
@@ -111,12 +117,7 @@ fn normalize_to_e7(price: i128, decimals: u32) -> Option<i128> {
     } else if decimals > 7 {
         let diff = decimals - 7;
         let factor = 10_i128.checked_pow(diff)?;
-        let normalized = price.checked_div(factor)?;
-        if normalized <= 0 {
-            None
-        } else {
-            Some(normalized)
-        }
+        div_up(price, factor)
     } else {
         let diff = 7 - decimals;
         let factor = 10_i128.checked_pow(diff)?;
@@ -124,22 +125,46 @@ fn normalize_to_e7(price: i128, decimals: u32) -> Option<i128> {
     }
 }
 
-fn sort_i128(vals: &mut Vec<i128>) {
-    let n = vals.len();
-    for i in 1..n {
-        let key = vals.get(i).unwrap();
-        let mut j = i;
-        while j > 0 {
-            let prev = vals.get(j - 1).unwrap();
-            if prev > key {
-                vals.set(j, prev);
-                j -= 1;
-            } else {
-                break;
+/// The middle price of a sorted group; of two middle ones their mean, rounded up.
+fn median_price(sorted: &Vec<(i128, u64)>) -> Result<i128, GuardError> {
+    let mid = sorted.len() / 2;
+    let (upper, _) = sorted.get(mid).unwrap();
+    if sorted.len() % 2 == 1 {
+        return Ok(upper);
+    }
+    let (lower, _) = sorted.get(mid - 1).unwrap();
+    lower
+        .checked_add(upper)
+        .and_then(|sum| div_up(sum, 2))
+        .ok_or(GuardError::ArithmeticOverflow)
+}
+
+/// Distance of the outer prices of a sorted group, relative to its median.
+fn spread_bps(sorted: &Vec<(i128, u64)>) -> Result<u32, GuardError> {
+    let (lowest, _) = sorted.first().unwrap();
+    let (highest, _) = sorted.last().unwrap();
+    let bps = highest
+        .checked_sub(lowest)
+        .and_then(|spread| spread.checked_mul(10_000))
+        .and_then(|v| div_up(v, median_price(sorted).ok()?))
+        .ok_or(GuardError::ArithmeticOverflow)?;
+    Ok(u32::try_from(bps).unwrap_or(u32::MAX))
+}
+
+/// Start and length of the largest run of neighbouring prices within `max_bps` of each other. Of two
+/// equally large runs the tighter one counts.
+fn largest_agreeing(sorted: &Vec<(i128, u64)>, max_bps: u32) -> Result<(u32, u32), GuardError> {
+    let mut best = (0, 0, u32::MAX);
+    for first in 0..sorted.len() {
+        for end in first + 1..=sorted.len() {
+            let spread = spread_bps(&sorted.slice(first..end))?;
+            let len = end - first;
+            if spread <= max_bps && (len > best.1 || (len == best.1 && spread < best.2)) {
+                best = (first, len, spread);
             }
         }
-        vals.set(j, key);
     }
+    Ok((best.0, best.1))
 }
 
 fn sort_u64(vals: &mut Vec<u64>) {
@@ -380,8 +405,8 @@ impl ParsecPriceGuard {
             .unwrap();
 
         let now = env.ledger().timestamp();
-        let mut prices = Vec::new(&env);
-        let mut timestamps = Vec::new(&env);
+        // Sorted by price.
+        let mut quotes: Vec<(i128, u64)> = Vec::new(&env);
 
         for cfg in oracles.iter() {
             let client = Sep40OracleClient::new(&env, &cfg.oracle);
@@ -403,59 +428,46 @@ impl ParsecPriceGuard {
                 continue;
             }
             if let Some(norm) = normalize_to_e7(price_data.price, decimals) {
-                prices.push_back(norm);
-                timestamps.push_back(price_data.timestamp);
+                let place = quotes
+                    .iter()
+                    .position(|(price, _)| price > norm)
+                    .map_or(quotes.len(), |at| at as u32);
+                quotes.insert(place, (norm, price_data.timestamp));
             }
         }
 
-        let count = prices.len();
-        if count < min_quorum {
+        if quotes.len() < min_quorum {
             return Err(GuardError::InsufficientQuorum);
         }
-
-        sort_i128(&mut prices);
-        sort_u64(&mut timestamps);
-
-        let mid = count / 2;
-        let median_price = if count % 2 == 1 {
-            prices.get(mid).unwrap()
-        } else {
-            let a = prices.get(mid - 1).unwrap();
-            let b = prices.get(mid).unwrap();
-            a.checked_add(b)
-                .ok_or(GuardError::ArithmeticOverflow)?
-                .checked_div(2)
-                .ok_or(GuardError::ArithmeticOverflow)?
-        };
-
-        let timestamp_median = if count % 2 == 1 {
-            timestamps.get(mid).unwrap()
-        } else {
-            let a = timestamps.get(mid - 1).unwrap();
-            let b = timestamps.get(mid).unwrap();
-            a.saturating_add(b) / 2
-        };
-
-        let min_price = prices.get(0).unwrap();
-        let max_price = prices.get(count - 1).unwrap();
-        let spread = max_price
-            .checked_sub(min_price)
-            .ok_or(GuardError::ArithmeticOverflow)?;
-        let spread_bps_i128 = spread
-            .checked_mul(10_000)
-            .ok_or(GuardError::ArithmeticOverflow)?
-            .checked_div(median_price)
-            .ok_or(GuardError::ArithmeticOverflow)?;
-
-        if spread_bps_i128 > max_deviation_bps as i128 {
+        // One broken source must not stop every payment, and must not set the price either. So the
+        // price comes from the largest group that agrees, and that group has to be a majority of
+        // the sources that answered.
+        let needed = min_quorum.max(quotes.len() / 2 + 1);
+        let (first, len) = largest_agreeing(&quotes, max_deviation_bps)?;
+        if len < needed {
             return Err(GuardError::OracleDivergence);
         }
-
+        let group = quotes.slice(first..first + len);
+        let mut timestamps = Vec::new(&env);
+        for (_, at) in group.iter() {
+            timestamps.push_back(at);
+        }
+        sort_u64(&mut timestamps);
+        let mid = len / 2;
+        let timestamp_median = if len % 2 == 1 {
+            timestamps.get(mid).unwrap()
+        } else {
+            timestamps
+                .get(mid - 1)
+                .unwrap()
+                .saturating_add(timestamps.get(mid).unwrap())
+                / 2
+        };
         Ok(GuardedPrice {
-            price_e7: median_price,
+            price_e7: median_price(&group)?,
             timestamp_median,
-            sources_used: count,
-            spread_bps: spread_bps_i128 as u32,
+            sources_used: len,
+            spread_bps: spread_bps(&group)?,
         })
     }
 
@@ -475,8 +487,7 @@ impl ParsecPriceGuard {
         }
         token_amount_e7
             .checked_mul(guarded.price_e7)
-            .ok_or(GuardError::ArithmeticOverflow)?
-            .checked_div(USD_E7_SCALE)
+            .and_then(|v| div_up(v, USD_E7_SCALE))
             .ok_or(GuardError::ArithmeticOverflow)
     }
 
@@ -505,6 +516,7 @@ impl ParsecPriceGuard {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     use ml_dsa::{ExpandedSigningKey, MlDsa65};
     use parsec_types::{compute_pk_hash, PqParamSet, PriceData};
@@ -693,7 +705,8 @@ mod tests {
         let (_, guard) = setup_guard(&env, oracles, 2, 500);
         let res = guard.get_guarded_price_e7(&xlm());
         assert_eq!(res.sources_used, 2);
-        assert_eq!(res.price_e7, (1_138_103 + 1_136_762) / 2);
+        // Every step rounds up: 1_138_104 and 1_136_763, and their mean.
+        assert_eq!(res.price_e7, 1_137_434);
         assert!(res.spread_bps < 20);
 
         // The same 20-hour-old RedStone price would be stale under Reflector's 1 h window:
@@ -783,15 +796,52 @@ mod tests {
     }
 
     #[test]
-    fn test_divergence_attack_rejected() {
+    fn one_broken_source_neither_sets_the_price_nor_stops_it() {
         let env = Env::default();
         env.ledger().set_timestamp(1_000_000);
-        let o1 = deploy_mock(&env, 7, 2_500_000, 999_990);
-        let o2 = deploy_mock(&env, 7, 2_500_000, 999_990);
-        let o3 = deploy_mock(&env, 7, 2_900_000, 999_990); // +16% spike > 5% max_deviation_bps
-        let (_, guard) = setup_guard(&env, cfgs(&env, &[o1, o2, o3], 300), 2, 500);
-        let err = guard.try_get_guarded_price_e7(&xlm());
-        assert_eq!(err, Err(Ok(GuardError::OracleDivergence)));
+        for wrong in [2_900_000, 1, 25_000_000_000] {
+            let good = [2_500_000, 2_510_000].map(|p| deploy_mock(&env, 7, p, 999_990));
+            let bad = deploy_mock(&env, 7, wrong, 999_990);
+            let [a, b] = good;
+            let (_, guard) = setup_guard(&env, cfgs(&env, &[a, bad, b], 300), 2, 500);
+            let res = guard.get_guarded_price_e7(&xlm());
+            assert_eq!((res.price_e7, res.sources_used), (2_505_000, 2));
+        }
+    }
+
+    #[test]
+    fn sources_that_do_not_agree_give_no_price() {
+        let env = Env::default();
+        env.ledger().set_timestamp(1_000_000);
+        // One against one, all three apart, and two against two: no majority anywhere.
+        for prices in [
+            &[2_500_000, 2_900_000][..],
+            &[2_500_000, 2_900_000, 3_400_000],
+            &[2_500_000, 2_500_000, 2_900_000, 2_900_000],
+        ] {
+            let oracles: std::vec::Vec<Address> = prices
+                .iter()
+                .map(|p| deploy_mock(&env, 7, *p, 999_990))
+                .collect();
+            for quorum in 1..=2 {
+                let (_, guard) = setup_guard(&env, cfgs(&env, &oracles, 300), quorum, 500);
+                assert_eq!(
+                    guard.try_get_guarded_price_e7(&xlm()),
+                    Err(Ok(GuardError::OracleDivergence))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_spend_is_never_priced_below_its_worth() {
+        let env = Env::default();
+        env.ledger().set_timestamp(1_000_000);
+        let o1 = deploy_mock(&env, 14, 25_000_000_000_001, 999_990);
+        let (_, guard) = setup_guard(&env, cfgs(&env, &[o1], 300), 1, 500);
+        assert_eq!(guard.get_guarded_price_e7(&xlm()).price_e7, 2_500_001);
+        assert_eq!(guard.convert_to_usd_e7(&xlm(), &1), 1);
+        assert_eq!(guard.convert_to_usd_e7(&xlm(), &0), 0);
     }
 
     #[test]

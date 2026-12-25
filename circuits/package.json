@@ -1,0 +1,17 @@
+{
+  "name": "@parsec/limits-circuit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Circuit behind hidden limits: this recipient is allowed, without the list and the limits.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build:circuit": "node build.mjs",
+    "test": "node --test --test-reporter=spec"
+  },
+  "devDependencies": {
+    "@parsec/sdk": "workspace:*",
+    "circomlib": "2.0.5",
+    "snarkjs": "0.8.1"
+  }
+}

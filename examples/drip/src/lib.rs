@@ -75,7 +75,7 @@ impl Drip {
 mod test {
     extern crate std;
     use super::*;
-    use parsec_stop_card::{ParsecStopCard, ParsecStopCardClient};
+    use parsec_stop_card::{AlarmTerms, ParsecStopCard, ParsecStopCardClient};
     use soroban_sdk::{
         testutils::{Address as _, Ledger as _},
         token::StellarAssetClient,
@@ -87,7 +87,12 @@ mod test {
         let env = Env::default();
         env.mock_all_auths();
         env.ledger().set_timestamp(100_000);
-        let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+        let alarm = AlarmTerms {
+            ed25519: BytesN::from_array(&env, &[1; 32]),
+            p256: BytesN::from_array(&env, &[4; 65]),
+            drill_ledgers: None,
+        };
+        let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, (alarm,)));
         let token = env
             .register_stellar_asset_contract_v2(Address::generate(&env))
             .address();

@@ -8,6 +8,7 @@ export * from "./vault-actions.js";
 export * from "./vault-payment.js";
 export * from "./exposure.js";
 export * from "./helper.js";
+export * from "./hidden-limits.js";
 export * from "./policy.js";
 export * from "./policy-export.js";
 export * from "./waterfall.js";

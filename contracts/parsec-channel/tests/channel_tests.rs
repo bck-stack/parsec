@@ -907,7 +907,10 @@ fn test_constructor_config_and_pq_guardian_token_registry() {
     assert_eq!(f.client.get_token_symbol(&Address::generate(&f.env)), None);
 
     // pq_register_token needs no classical signer: the ML-DSA-65 signature is the authorization.
-    let usdc = Address::generate(&f.env);
+    let usdc = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
     let usdc_sym = symbol_short!("USDC");
     let s1 = sign_register_token(
         &f.env,
@@ -996,6 +999,68 @@ fn test_channel_register_token_payload_matches_treasury_and_sdk_vector() {
     ];
     assert_eq!(hash_bytes(&env, &raw).to_array(), expected);
 }
+/// A token that counts in `decimals` and moves nothing.
+#[contract]
+pub struct OtherDecimals;
+
+#[contractimpl]
+impl OtherDecimals {
+    pub fn __constructor(env: Env, decimals: u32) {
+        env.storage().instance().set(&symbol_short!("d"), &decimals);
+    }
+    pub fn decimals(env: Env) -> u32 {
+        env.storage().instance().get(&symbol_short!("d")).unwrap()
+    }
+    pub fn transfer(_env: Env, _from: Address, _to: MuxedAddress, _amount: i128) {}
+}
+
+#[test]
+fn the_dollar_cap_means_dollars_for_a_token_with_other_decimals() {
+    let f = setup_chan();
+    let open = |decimals: u32, deposit: i128| {
+        let token = f.env.register(OtherDecimals, (decimals,));
+        register_token(&f, &token, &symbol_short!("XLM"));
+        f.client
+            .try_open_channel(
+                &Address::generate(&f.env),
+                MuxedAddress::from(Address::generate(&f.env)),
+                &token,
+                &BytesN::from_array(&f.env, &[1; 32]),
+                &f.registry_guardian,
+                &10_000_000, // $1
+                &symbol_short!("XLM"),
+                &deposit,
+                &10,
+            )
+            .map(|_| ())
+            .map_err(|e| e.unwrap())
+    };
+    // 4 units at $0.25 are $1, whatever a unit looks like.
+    for d in [2u32, 6, 7, 18] {
+        let four = 4 * 10i128.pow(d);
+        assert_eq!(open(d, four), Ok(()));
+        assert_eq!(open(d, four + 1), Err(ChannelError::UsdCapExceeded));
+    }
+    let strange = f.env.register(OtherDecimals, (31u32,));
+    let sig = sign_register_token(
+        &f.env,
+        &f.channel_id_addr,
+        f.registry_seed,
+        &strange,
+        &symbol_short!("XLM"),
+        f.client.get_config().registry_nonce,
+    );
+    assert_eq!(
+        f.client.try_pq_register_token(
+            &strange,
+            &symbol_short!("XLM"),
+            &f.client.get_config().registry_nonce,
+            &sig
+        ),
+        Err(Ok(ChannelError::TokenDecimalsUnsupported))
+    );
+}
+
 #[test]
 fn test_open_channel_uses_configured_price_guard() {
     let f = setup_chan();

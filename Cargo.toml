@@ -2,8 +2,13 @@
 resolver = "2"
 members = [
     "contracts/parsec-types",
+    "contracts/parsec-vault",
+    "contracts/parsec-policy",
     "contracts/parsec-price-guard",
     "contracts/parsec-redstone-adapter",
+    "contracts/parsec-chainlink-adapter",
+    "contracts/parsec-hidden-limits",
+    "contracts/parsec-usd-policy",
     "contracts/parsec-treasury",
     "contracts/parsec-lockdown-wasm",
     "contracts/parsec-channel",
@@ -22,6 +27,10 @@ license = "MIT"
 [workspace.dependencies]
 soroban-sdk = "30.1.0"
 parsec-types = { path = "contracts/parsec-types" }
+parsec-vault = { path = "contracts/parsec-vault" }
+parsec-policy = { path = "contracts/parsec-policy" }
+# The policy interface of OpenZeppelin smart accounts, which any of them can attach.
+stellar-accounts = { git = "https://github.com/OpenZeppelin/stellar-contracts", rev = "bb10b0a51dd331e6cacb6adf7bf87b706e413a12" }
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
 
 [profile.release]

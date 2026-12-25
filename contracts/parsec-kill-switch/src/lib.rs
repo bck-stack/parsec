@@ -17,6 +17,7 @@
 //! The switch can only say no. It holds no funds, it cannot make an account pay, and an account
 //! leaves it with its own owner's signature.
 
+use parsec_policy::{enough_signers, reaches_past_a_stop, signer_terms};
 use parsec_types::{
     add_to_window, build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
     spent_in_window, verify_pq_commitment_and_sig, PqKeyCommitment, PqSignaturePayload,
@@ -24,7 +25,7 @@ use parsec_types::{
 };
 use soroban_sdk::{
     auth::Context, contract, contracterror, contractevent, contractimpl, contracttype,
-    panic_with_error, xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol, Vec,
+    panic_with_error, xdr::ToXdr, Address, Bytes, BytesN, Env, Vec,
 };
 use stellar_accounts::{
     policies::Policy,
@@ -37,7 +38,10 @@ pub enum DataKey {
     Guardian,
     PqNonce,
     Frozen,
-    /// The policy is attached to rule `u32` of this smart account.
+    /// How often the owner opened again after a stop.
+    StopEpoch,
+    /// The policy is attached to rule `u32` of this smart account. Holds how many of the rule's
+    /// signers have to sign; 0 means all of them.
     Attached(Address, u32),
     /// The `parsec-stop-card` contract that keeps this switch's card.
     CardContract,
@@ -80,6 +84,15 @@ pub struct SwitchState {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedCapSetEvent {
     pub cap_usd_e7: Option<i128>,
+    pub nonce: u64,
+}
+
+/// These wallets no longer count here, and pay no more until the owner takes them out of the
+/// shared budget on their own side too.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalletsRemovedEvent {
+    pub wallets: Vec<Address>,
     pub nonce: u64,
 }
 
@@ -137,8 +150,11 @@ pub enum SwitchError {
     /// The owner did not add this wallet to the shared cap.
     NotAWallet = 11,
     InvalidAmount = 12,
-    /// A signer under a guarded rule may not give an allowance.
+    /// A signer under a guarded rule may not give an allowance, change the account's own rules or
+    /// touch the switch.
     NotUnderSwitch = 13,
+    /// A rule cannot ask for more signers than it has.
+    TooManySigners = 14,
 }
 
 #[contract]
@@ -242,6 +258,11 @@ impl ParsecKillSwitch {
         payload.append(&new_card.clone().to_xdr(&env));
         verify_and_advance_nonce(&env, b"resume_all", nonce, &payload, &pq_sig)?;
         let used = stopped_by_card(&env);
+        if is_frozen(&env) {
+            let storage = env.storage().instance();
+            let epoch: u64 = storage.get(&DataKey::StopEpoch).unwrap_or(0);
+            storage.set(&DataKey::StopEpoch, &epoch.saturating_add(1));
+        }
         if let Some(hash) = new_card {
             let contract: Address = env
                 .storage()
@@ -312,12 +333,32 @@ impl ParsecKillSwitch {
         Ok(())
     }
 
+    /// Takes wallets out of the shared cap: one that was sold, lost or replaced must not use up
+    /// what the others may spend. What it spent in the last 24 hours still counts.
+    pub fn pq_remove_wallets(
+        env: Env,
+        wallets: Vec<Address>,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), SwitchError> {
+        let payload = wallets.clone().to_xdr(&env);
+        verify_and_advance_nonce(&env, b"rm_wallets", nonce, &payload, &pq_sig)?;
+        for wallet in wallets.iter() {
+            env.storage().persistent().remove(&DataKey::Wallet(wallet));
+        }
+        WalletsRemovedEvent { wallets, nonce }.publish(&env);
+        Ok(())
+    }
+
     /// A wallet of the owner counts a payment before it makes it. The payment is refused when it
-    /// does not fit in the shared cap. Without a cap there is nothing to count.
+    /// does not fit in the shared cap, and during a stop. Without a cap there is nothing to count.
     pub fn charge(env: Env, wallet: Address, usd_e7: i128) -> Result<(), SwitchError> {
         wallet.require_auth();
         if usd_e7 < 0 {
             return Err(SwitchError::InvalidAmount);
+        }
+        if is_frozen(&env) {
+            return Err(SwitchError::Frozen);
         }
         let Some(cap) = env.storage().instance().get::<_, i128>(&DataKey::SharedCap) else {
             return Ok(());
@@ -387,6 +428,15 @@ impl ParsecKillSwitch {
         is_frozen(&env)
     }
 
+    /// How often the owner opened again after a stop. A vault notes this number next to everything
+    /// its owner allows, so a stop ends all of it, also when nobody cancels anything.
+    pub fn stop_epoch(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::StopEpoch)
+            .unwrap_or(0)
+    }
+
     pub fn get_state(env: Env) -> SwitchState {
         let storage = env.storage().instance();
         SwitchState {
@@ -399,14 +449,14 @@ impl ParsecKillSwitch {
     }
 }
 
-/// The switch as a policy of an OpenZeppelin smart account. Attaching it never changes who has to
-/// sign. A rule without policies needs all of its signers, but once a rule has a policy, only its
-/// policies decide. So the switch asks for every signer itself. It does that next to other policies
-/// as well, because it cannot know whether one of them looks at the signers.
+/// The switch as a policy of an OpenZeppelin smart account. A rule without policies needs all of its
+/// signers, but once a rule has a policy, only its policies decide. So the switch counts the signers
+/// itself: all of them, or as many as the owner says when attaching it to an M-of-N rule.
 #[contractimpl]
 impl Policy for ParsecKillSwitch {
-    /// The switch needs no settings: pass void.
-    type AccountParams = ();
+    /// How many of the rule's signers have to sign, for a rule that another policy makes M-of-N.
+    /// `None` asks for all of them.
+    type AccountParams = Option<u32>;
 
     fn enforce(
         env: &Env,
@@ -419,26 +469,35 @@ impl Policy for ParsecKillSwitch {
         if is_frozen(env) {
             panic_with_error!(env, SwitchError::Frozen);
         }
-        // An allowance would outlive a freeze.
-        if matches!(&context, Context::Contract(call) if call.fn_name == Symbol::new(env, "approve"))
-        {
+        if reaches_past_a_stop(env, &context, &smart_account) {
             panic_with_error!(env, SwitchError::NotUnderSwitch);
         }
-        if authenticated_signers.is_empty()
-            || authenticated_signers.len() < context_rule.signers.len()
-        {
+        let key = DataKey::Attached(smart_account, context_rule.id);
+        let Some(terms) = env.storage().persistent().get::<_, u32>(&key) else {
+            panic_with_error!(env, SwitchError::NotAttached);
+        };
+        if !enough_signers(&authenticated_signers, &context_rule, terms) {
             panic_with_error!(env, SwitchError::SignerMissing);
         }
+        bump_persistent_ttl(env, &key);
         bump_instance_ttl(env);
     }
 
-    fn install(env: &Env, _install_params: (), context_rule: ContextRule, smart_account: Address) {
+    fn install(
+        env: &Env,
+        min_signers: Option<u32>,
+        context_rule: ContextRule,
+        smart_account: Address,
+    ) {
         smart_account.require_auth();
         let key = DataKey::Attached(smart_account.clone(), context_rule.id);
         if env.storage().persistent().has(&key) {
             panic_with_error!(env, SwitchError::AlreadyAttached);
         }
-        env.storage().persistent().set(&key, &true);
+        let Some(terms) = signer_terms(&context_rule, min_signers) else {
+            panic_with_error!(env, SwitchError::TooManySigners);
+        };
+        env.storage().persistent().set(&key, &terms);
         bump_persistent_ttl(env, &key);
         PolicyAttachedEvent {
             smart_account,

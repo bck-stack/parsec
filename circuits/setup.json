@@ -1,0 +1,20 @@
+{
+  "powersOfTau": {
+    "url": "https://circom.info/powersOfTau28_hez_final_14.ptau",
+    "blake2b": "eeefbcf7c3803b523c94112023c7ff89558f9b8e0cf5d6cdcba3ade60f168af4a181c9c21774b94fbae6c90411995f7d854d02ebd93fb66043dbb06f17a831c1"
+  },
+  "contributors": [
+    "computer",
+    "GitHub Actions run 51787850592"
+  ],
+  "lastContributionSha256": "88dc78b7120ff7f081c145a3ace9ddf28e2089224303390d44a49498a8c03f21",
+  "beacon": {
+    "network": "testnet",
+    "sequence": 6435898,
+    "hash": "16976f9341842124ef8e04444987a8e8f14528c9b33ab5f39b309d7d7d800f6e",
+    "rounds": 10
+  },
+  "circuitSha256": "635a3aa7534f5e6bce2e67f76a124cdc0efa3aa8bdf4601517cae13fe50ad67d",
+  "zkeySha256": "35615d0faf4f91df51e78411dafc78744dc2fdcdaa97c5ba17ae69c1bedb0e4c",
+  "wasmSha256": "2250a5d3fe912991a6b8b03123779c07a4e01e1e1f8ee678180326e882def056"
+}

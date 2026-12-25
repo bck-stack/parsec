@@ -21,7 +21,8 @@
   },
   "dependencies": {
     "@noble/post-quantum": "0.8.0",
-    "@stellar/stellar-sdk": "17.5.0"
+    "@stellar/stellar-sdk": "17.5.0",
+    "poseidon-lite": "0.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",

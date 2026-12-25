@@ -1,0 +1,35 @@
+# Adds one contribution to the keys of the limits circuit on a machine that is
+# thrown away afterwards. `circuits/build.mjs` explains the whole setup.
+#
+#   gh release create zk-setup --draft circuits/build/1.zkey
+#   git push origin HEAD:zk-setup
+#   gh release download zk-setup --pattern 2.zkey --dir circuits/build
+name: ZK contribution
+
+on:
+  push:
+    branches: [zk-setup]
+
+permissions:
+  contents: write
+
+jobs:
+  contribute:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @parsec/sdk build
+      - run: gh release download zk-setup --pattern 1.zkey --dir .
+      - run: sha256sum 1.zkey
+      - run: node circuits/build.mjs contribute "$PWD/1.zkey" "$PWD/2.zkey" "GitHub Actions run ${{ github.run_id }}"
+      - run: gh release upload zk-setup 2.zkey

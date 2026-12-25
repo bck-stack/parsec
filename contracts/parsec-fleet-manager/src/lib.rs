@@ -2,7 +2,7 @@
 
 use parsec_types::{
     build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
-    verify_pq_commitment_and_sig, PqKeyCommitment, PqSignaturePayload, SplitRule,
+    verify_pq_commitment_and_sig, PqKeyCommitment, PqSignaturePayload, SplitRule, StopCardClient,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, xdr::ToXdr, Address, Bytes,
@@ -32,6 +32,9 @@ pub struct FleetStatus {
     pub fleet_size: u32,
     pub pq_nonce: u64,
     pub has_pending_upgrade: bool,
+    pub has_pending_lockdown_code: bool,
+    pub stop_epoch: u64,
+    pub alarm: Option<Address>,
 }
 
 #[contracttype]
@@ -50,6 +53,14 @@ pub enum DataKey {
     /// Vault address at a 0-based deployment index (persistent storage).
     FleetVaultAt(u32),
     PendingUpgrade,
+    /// New code for the next lockdown, waiting out the same timelock.
+    PendingLockdownCode,
+    /// How often the fleet was opened again after a stop.
+    StopEpoch,
+    /// `parsec-stop-card`, whose alarm stops this fleet too.
+    Alarm,
+    /// The alarm this fleet has already answered.
+    AlarmAnswered,
 }
 
 #[contractevent]
@@ -92,6 +103,21 @@ pub struct FleetLockdownRestoredEvent {
     pub fleet_size: u32,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FleetGuardianRotatedEvent {
+    pub new_pk_hash: BytesN<32>,
+    pub nonce: u64,
+}
+
+/// `activate_after` is set when the code was proposed, and `None` when it is in place.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LockdownCodeEvent {
+    pub wasm_hash: BytesN<32>,
+    pub activate_after: Option<u64>,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -102,9 +128,11 @@ pub enum FleetError {
     TimelockNotElapsed = 4,
     InvalidSplitRule = 5,
     ArithmeticOverflow = 6,
-    /// `execute_fleet_upgrade` refuses to run while a fleet lockdown is active. Only the
-    /// guardian-signed `restore_fleet_normal` may lift a lockdown.
+    /// Nobody changes the code or adds a vault while the fleet is stopped. Only the guardian-signed
+    /// `restore_fleet_normal` ends a stop.
     LockdownActive = 7,
+    /// No alarm is on, or this fleet has answered it already.
+    NoAlarm = 8,
 }
 
 #[contract]
@@ -137,6 +165,79 @@ fn verify_and_advance_nonce(
     env.storage().instance().set(&DataKey::PqNonce, &next_nonce);
     bump_instance_ttl(env);
     Ok(())
+}
+
+fn lockdown_active(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::LockdownActive)
+        .unwrap_or(false)
+}
+
+/// Points the tag at the lockdown code. Every vault of the fleet runs it from the next call on.
+fn lock(env: &Env) {
+    let storage = env.storage().instance();
+    let tag: String = storage.get(&DataKey::Tag).unwrap();
+    let lockdown_hash: BytesN<32> = storage.get(&DataKey::LockdownWasmHash).unwrap();
+    env.executable_refs().set(&tag, &lockdown_hash);
+    storage.set(&DataKey::ActiveWasmHash, &lockdown_hash);
+    storage.set(&DataKey::LockdownActive, &true);
+    bump_instance_ttl(env);
+    FleetLockdownActivatedEvent {
+        tag,
+        lockdown_wasm_hash: lockdown_hash,
+        fleet_size: fleet_count(env),
+    }
+    .publish(env);
+}
+
+fn alarm_raised_at(env: &Env) -> Option<u32> {
+    let alarm: Address = env.storage().instance().get(&DataKey::Alarm)?;
+    match StopCardClient::new(env, &alarm).try_alarm_raised_at() {
+        Ok(Ok(at)) => at,
+        _ => None,
+    }
+}
+
+fn set_alarm(env: &Env, alarm: &Option<Address>) {
+    let storage = env.storage().instance();
+    match alarm {
+        Some(alarm) => storage.set(&DataKey::Alarm, alarm),
+        None => storage.remove(&DataKey::Alarm),
+    }
+    storage.remove(&DataKey::AlarmAnswered);
+}
+
+/// When code proposed now may take its place.
+fn after_timelock(env: &Env, wasm_hash: BytesN<32>) -> Result<PendingUpgrade, FleetError> {
+    let timelock: u64 = env
+        .storage()
+        .instance()
+        .get(&DataKey::TimelockSecs)
+        .unwrap_or(0);
+    let activate_after = env
+        .ledger()
+        .timestamp()
+        .checked_add(timelock)
+        .ok_or(FleetError::ArithmeticOverflow)?;
+    Ok(PendingUpgrade {
+        wasm_hash,
+        activate_after,
+    })
+}
+
+/// Takes the code waiting under `key` once its time has come. Never during a stop.
+fn take_pending(env: &Env, key: &DataKey) -> Result<BytesN<32>, FleetError> {
+    if lockdown_active(env) {
+        return Err(FleetError::LockdownActive);
+    }
+    let storage = env.storage().instance();
+    let pending: PendingUpgrade = storage.get(key).ok_or(FleetError::NoPendingUpgrade)?;
+    if env.ledger().timestamp() < pending.activate_after {
+        return Err(FleetError::TimelockNotElapsed);
+    }
+    storage.remove(key);
+    Ok(pending.wasm_hash)
 }
 
 fn fleet_count(env: &Env) -> u32 {
@@ -189,7 +290,9 @@ impl ParsecFleetManager {
         initial_wasm_hash: BytesN<32>,
         lockdown_wasm_hash: BytesN<32>,
         timelock_secs: u64,
+        alarm: Option<Address>,
     ) {
+        set_alarm(&env, &alarm);
         env.executable_refs().set(&tag, &initial_wasm_hash);
         env.storage().instance().set(&DataKey::Guardian, &guardian);
         env.storage().instance().set(&DataKey::PqNonce, &0u64);
@@ -228,6 +331,9 @@ impl ParsecFleetManager {
     ) -> Result<Address, FleetError> {
         if !default_split.is_valid() {
             return Err(FleetError::InvalidSplitRule);
+        }
+        if lockdown_active(&env) {
+            return Err(FleetError::LockdownActive);
         }
         let raw = deploy_vault_payload(
             &env,
@@ -289,30 +395,14 @@ impl ParsecFleetManager {
     ) -> Result<(), FleetError> {
         let payload_hash = hash_bytes(&env, &Bytes::from_array(&env, &new_wasm_hash.to_array()));
         verify_and_advance_nonce(&env, b"prop_upg", nonce, &payload_hash, &pq_sig)?;
-
-        let timelock: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::TimelockSecs)
-            .unwrap_or(0);
-        let activate_after = env
-            .ledger()
-            .timestamp()
-            .checked_add(timelock)
-            .ok_or(FleetError::ArithmeticOverflow)?;
-        let pending = PendingUpgrade {
-            wasm_hash: new_wasm_hash.clone(),
-            activate_after,
-        };
+        let pending = after_timelock(&env, new_wasm_hash.clone())?;
         env.storage()
             .instance()
             .set(&DataKey::PendingUpgrade, &pending);
-
-        let tag: String = env.storage().instance().get(&DataKey::Tag).unwrap();
         FleetUpgradeProposedEvent {
-            tag,
+            tag: env.storage().instance().get(&DataKey::Tag).unwrap(),
             new_wasm_hash,
-            activate_after,
+            activate_after: pending.activate_after,
         }
         .publish(&env);
         Ok(())
@@ -322,39 +412,14 @@ impl ParsecFleetManager {
     /// While a lockdown is active it fails with [`FleetError::LockdownActive`]; the guardian
     /// must first sign `restore_fleet_normal`.
     pub fn execute_fleet_upgrade(env: Env) -> Result<(), FleetError> {
-        let lockdown_active: bool = env
-            .storage()
-            .instance()
-            .get(&DataKey::LockdownActive)
-            .unwrap_or(false);
-        if lockdown_active {
-            return Err(FleetError::LockdownActive);
-        }
-        let pending: PendingUpgrade = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingUpgrade)
-            .ok_or(FleetError::NoPendingUpgrade)?;
-        if env.ledger().timestamp() < pending.activate_after {
-            return Err(FleetError::TimelockNotElapsed);
-        }
-
-        let tag: String = env.storage().instance().get(&DataKey::Tag).unwrap();
-        env.executable_refs().set(&tag, &pending.wasm_hash);
-        env.storage()
-            .instance()
-            .set(&DataKey::NormalWasmHash, &pending.wasm_hash);
-        env.storage()
-            .instance()
-            .set(&DataKey::ActiveWasmHash, &pending.wasm_hash);
-        env.storage().instance().remove(&DataKey::PendingUpgrade);
+        let wasm_hash = take_pending(&env, &DataKey::PendingUpgrade)?;
+        let storage = env.storage().instance();
+        let tag: String = storage.get(&DataKey::Tag).unwrap();
+        env.executable_refs().set(&tag, &wasm_hash);
+        storage.set(&DataKey::NormalWasmHash, &wasm_hash);
+        storage.set(&DataKey::ActiveWasmHash, &wasm_hash);
         bump_instance_ttl(&env);
-
-        FleetUpgradeExecutedEvent {
-            tag,
-            wasm_hash: pending.wasm_hash,
-        }
-        .publish(&env);
+        FleetUpgradeExecutedEvent { tag, wasm_hash }.publish(&env);
         Ok(())
     }
 
@@ -366,7 +431,101 @@ impl ParsecFleetManager {
         let payload_hash = hash_bytes(&env, &Bytes::from_slice(&env, b"CANCEL_UPG"));
         verify_and_advance_nonce(&env, b"canc_upg", nonce, &payload_hash, &pq_sig)?;
         env.storage().instance().remove(&DataKey::PendingUpgrade);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingLockdownCode);
         Ok(())
+    }
+
+    /// Guardian-signed new code for the next lockdown. It waits out the same timelock as an upgrade
+    /// of the vaults, because whoever could change it at once could empty a stopped fleet.
+    pub fn propose_lockdown_code(
+        env: Env,
+        new_wasm_hash: BytesN<32>,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), FleetError> {
+        let payload_hash = hash_bytes(&env, &Bytes::from_array(&env, &new_wasm_hash.to_array()));
+        verify_and_advance_nonce(&env, b"prop_lock", nonce, &payload_hash, &pq_sig)?;
+        let pending = after_timelock(&env, new_wasm_hash.clone())?;
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingLockdownCode, &pending);
+        LockdownCodeEvent {
+            wasm_hash: new_wasm_hash,
+            activate_after: Some(pending.activate_after),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Permissionless once the timelock has elapsed, and refused during a stop.
+    pub fn execute_lockdown_code(env: Env) -> Result<(), FleetError> {
+        let wasm_hash = take_pending(&env, &DataKey::PendingLockdownCode)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::LockdownWasmHash, &wasm_hash);
+        bump_instance_ttl(&env);
+        LockdownCodeEvent {
+            wasm_hash,
+            activate_after: None,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn pq_rotate_guardian(
+        env: Env,
+        new_guardian: PqKeyCommitment,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), FleetError> {
+        let payload_hash = hash_bytes(&env, &new_guardian.clone().to_xdr(&env));
+        verify_and_advance_nonce(&env, b"rot_guard", nonce, &payload_hash, &pq_sig)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::Guardian, &new_guardian);
+        FleetGuardianRotatedEvent {
+            new_pk_hash: new_guardian.pk_hash,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Guardian-signed choice of the `parsec-stop-card` contract whose alarm stops this fleet.
+    pub fn pq_set_alarm(
+        env: Env,
+        alarm: Option<Address>,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), FleetError> {
+        let payload_hash = hash_bytes(&env, &alarm.clone().to_xdr(&env));
+        verify_and_advance_nonce(&env, b"set_alarm", nonce, &payload_hash, &pq_sig)?;
+        set_alarm(&env, &alarm);
+        Ok(())
+    }
+
+    /// Stops the whole fleet because the alarm is on: somebody has shown that agents' signatures can
+    /// be forged. Anybody may send this, once per alarm. The guardian opens the fleet again.
+    pub fn lock_on_alarm(env: Env) -> Result<(), FleetError> {
+        let storage = env.storage().instance();
+        let raised_at = alarm_raised_at(&env).ok_or(FleetError::NoAlarm)?;
+        if storage.get::<_, u32>(&DataKey::AlarmAnswered) == Some(raised_at) {
+            return Err(FleetError::NoAlarm);
+        }
+        storage.set(&DataKey::AlarmAnswered, &raised_at);
+        lock(&env);
+        Ok(())
+    }
+
+    /// How often the guardian opened the fleet again after a stop. Vaults note this number next to
+    /// everything their owner allows, so a stop ends all of it.
+    pub fn stop_epoch(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::StopEpoch)
+            .unwrap_or(0)
     }
 
     pub fn activate_fleet_lockdown(
@@ -376,27 +535,7 @@ impl ParsecFleetManager {
     ) -> Result<(), FleetError> {
         let payload_hash = hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_LOCKDOWN"));
         verify_and_advance_nonce(&env, b"fleet_lock", nonce, &payload_hash, &pq_sig)?;
-
-        let tag: String = env.storage().instance().get(&DataKey::Tag).unwrap();
-        let lockdown_hash: BytesN<32> = env
-            .storage()
-            .instance()
-            .get(&DataKey::LockdownWasmHash)
-            .unwrap();
-        env.executable_refs().set(&tag, &lockdown_hash);
-        env.storage()
-            .instance()
-            .set(&DataKey::ActiveWasmHash, &lockdown_hash);
-        env.storage()
-            .instance()
-            .set(&DataKey::LockdownActive, &true);
-
-        FleetLockdownActivatedEvent {
-            tag,
-            lockdown_wasm_hash: lockdown_hash,
-            fleet_size: fleet_count(&env),
-        }
-        .publish(&env);
+        lock(&env);
         Ok(())
     }
 
@@ -408,6 +547,10 @@ impl ParsecFleetManager {
         let payload_hash = hash_bytes(&env, &Bytes::from_slice(&env, b"FLEET_RESTORE"));
         verify_and_advance_nonce(&env, b"fleet_rest", nonce, &payload_hash, &pq_sig)?;
 
+        if lockdown_active(&env) {
+            let epoch = Self::stop_epoch(env.clone()).saturating_add(1);
+            env.storage().instance().set(&DataKey::StopEpoch, &epoch);
+        }
         let tag: String = env.storage().instance().get(&DataKey::Tag).unwrap();
         let normal_hash: BytesN<32> = env
             .storage()
@@ -455,24 +598,21 @@ impl ParsecFleetManager {
                 .instance()
                 .get(&DataKey::TimelockSecs)
                 .unwrap_or(0),
-            lockdown_active: env
-                .storage()
-                .instance()
-                .get(&DataKey::LockdownActive)
-                .unwrap_or(false),
+            lockdown_active: lockdown_active(&env),
             fleet_size: fleet_count(&env),
             pq_nonce: env.storage().instance().get(&DataKey::PqNonce).unwrap_or(0),
             has_pending_upgrade: env.storage().instance().has(&DataKey::PendingUpgrade),
+            has_pending_lockdown_code: env.storage().instance().has(&DataKey::PendingLockdownCode),
+            stop_epoch: Self::stop_epoch(env.clone()),
+            alarm: env.storage().instance().get(&DataKey::Alarm),
         }
     }
 
     /// Vaults that run their own copy of the code read this before an agent may spend. The vaults
     /// that reference the fleet's Wasm need no such check: the freeze replaces their code.
     pub fn is_lockdown_active(env: Env) -> bool {
-        env.storage()
-            .instance()
-            .get(&DataKey::LockdownActive)
-            .unwrap_or(false)
+        bump_instance_ttl(&env);
+        lockdown_active(&env)
     }
 
     pub fn get_pending_upgrade(env: Env) -> Option<PendingUpgrade> {

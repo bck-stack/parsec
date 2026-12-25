@@ -2,7 +2,7 @@
 
 use soroban_sdk::{
     contractclient, contracterror, contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env, IntoVal,
-    Map, Symbol, Val, Vec,
+    Map, MuxedAddress, Symbol, Val, Vec,
 };
 
 /// Contract-internal TTL policy: when an entry has fewer than this many ledgers left
@@ -133,6 +133,32 @@ pub struct AgentPolicy {
     /// every Stellar account. The guardian opts in per agent: the key keeps this right until the
     /// policy changes, also when the `G...` account behind it drops its master key.
     pub key_signs: bool,
+    /// With hidden limits the list and both dollar limits above stay empty and 0, and each payment
+    /// is measured by what the agent has shown for its recipient.
+    pub hidden: HiddenLimits,
+}
+
+/// Whether an agent's recipients and dollar limits are off the ledger.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HiddenLimits {
+    No,
+    /// A `parsec-hidden-limits` contract, and the root over the list and both limits.
+    Yes(Address, BytesN<32>),
+}
+
+/// What an agent has shown of limits that are not on the ledger: the real ones are not below these.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShownLimits {
+    pub per_payment_usd_e7: u64,
+    pub per_day_usd_e7: u64,
+}
+
+/// Client interface for `parsec-hidden-limits`.
+#[contractclient(name = "HiddenLimitsClient")]
+pub trait HiddenLimitsTrait {
+    fn limits(env: Env, root: BytesN<32>, to: MuxedAddress) -> Option<ShownLimits>;
 }
 
 /// One signature in the format Stellar accounts use, so any Stellar signer can produce it.
@@ -252,6 +278,21 @@ pub fn build_pq_action_message(
     msg
 }
 
+/// Decimals of every classic Stellar asset, and of the amounts the price guard takes.
+pub const STELLAR_DECIMALS: u32 = 7;
+/// Tokens with more decimals than this cannot be registered: `10^n` has to fit in an `i128`.
+pub const MAX_TOKEN_DECIMALS: u32 = 30;
+
+/// `amount` of a token with `decimals` decimals, counted in the 7 decimals the price guard takes.
+/// Rounds up, so a spend is never worth less in the budget than it is. `None` when it does not fit.
+pub fn to_stellar_decimals(amount: i128, decimals: u32) -> Option<i128> {
+    if decimals <= STELLAR_DECIMALS {
+        return amount.checked_mul(10i128.checked_pow(STELLAR_DECIMALS - decimals)?);
+    }
+    let divisor = 10i128.checked_pow(decimals - STELLAR_DECIMALS)?;
+    amount.checked_add(divisor - 1).map(|sum| sum / divisor)
+}
+
 /// SEP-40 asset identifier compatible with Reflector oracles.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -306,10 +347,14 @@ pub fn build_leak_report_message(env: &Env, vault: &Address, finder: &Address) -
     msg
 }
 
-/// The part of `parsec-fleet-manager` a vault asks before it lets an agent spend.
+/// What a vault asks the switch it follows: `parsec-kill-switch` or `parsec-fleet-manager`.
 #[contractclient(name = "FleetFreezeClient")]
 pub trait FleetFreezeTrait {
+    /// Asked before every payment of an agent.
     fn is_lockdown_active(env: Env) -> bool;
+    /// How often the switch was opened again after a stop. What the owner had allowed before a stop
+    /// carries the old number, so it is void afterwards.
+    fn stop_epoch(env: Env) -> u64;
 }
 
 /// The part of `parsec-kill-switch` a vault tells about a spend when its owner gave all of their
@@ -325,6 +370,43 @@ pub trait StopCardTrait {
     fn register(env: Env, owner: Address, card_hash: BytesN<32>);
     fn reopen(env: Env, owner: Address, new_card_hash: BytesN<32>);
     fn is_stopped(env: Env, owner: Address) -> bool;
+    /// The ledger in which somebody showed that a signature method is broken.
+    fn alarm_raised_at(env: Env) -> Option<u32>;
+}
+
+/// The two public keys of the alarm come out of this sentence, so nobody chose them and nobody has
+/// their private keys. Count `i` up from 0 and hash `"<sentence>:<method>:<i>"` with SHA-256 until
+/// the hash is a point of the curve: for `ed25519` the encoded point, then multiplied by 8; for
+/// `p256` the x coordinate, with the even y.
+pub const ALARM_SENTENCE: &str =
+    "Parsec signature alarm: nobody knows the private key of this point";
+
+/// The Ed25519 key of [`ALARM_SENTENCE`].
+pub const NOBODYS_ED25519: [u8; 32] = [
+    0x34, 0x5c, 0xc8, 0xec, 0xc0, 0xde, 0xd5, 0x57, 0x3f, 0x42, 0x70, 0x6b, 0x56, 0x0f, 0xcd, 0x63,
+    0xb2, 0x75, 0xf8, 0xc6, 0x2e, 0x60, 0x99, 0x2b, 0x37, 0xfb, 0xbb, 0xa4, 0x43, 0x53, 0x5c, 0x9b,
+];
+
+/// The P-256 key of [`ALARM_SENTENCE`], uncompressed.
+pub const NOBODYS_P256: [u8; 65] = [
+    0x04, 0x62, 0xb2, 0x5b, 0xd0, 0x3f, 0x96, 0xe7, 0xcd, 0xba, 0x99, 0x82, 0x85, 0x9f, 0x69, 0x14,
+    0xf4, 0x02, 0xd0, 0x19, 0xc1, 0x45, 0x14, 0x2e, 0x06, 0xf8, 0x25, 0xbc, 0x36, 0x3c, 0x24, 0x74,
+    0xa9, 0x32, 0x0a, 0xdf, 0x3e, 0x83, 0x0e, 0x45, 0xf2, 0xd7, 0xb0, 0x9f, 0xa2, 0x58, 0xfa, 0x3b,
+    0x6b, 0xcf, 0xae, 0xe2, 0x4b, 0x1a, 0xaf, 0xfb, 0x03, 0x86, 0x06, 0xaf, 0x15, 0x4a, 0x5a, 0xab,
+    0xcc,
+];
+
+/// First bytes of what a key that nobody can have signs to raise the alarm.
+pub const ALARM_CONTEXT: &[u8] = b"parsec/broken-signature/v1";
+
+/// What the alarm wants signed: this network, this contract, and who gets the reward. The recipient
+/// is inside, so nobody can copy the proof and send it for themselves.
+pub fn build_alarm_message(env: &Env, alarm: &Address, finder: &Address) -> Bytes {
+    let mut msg = Bytes::from_slice(env, ALARM_CONTEXT);
+    msg.append(&Bytes::from(env.ledger().network_id()));
+    msg.append(&alarm.to_xdr(env));
+    msg.append(&finder.to_xdr(env));
+    msg
 }
 
 const SECONDS_PER_HOUR: u64 = 3_600;
@@ -539,6 +621,47 @@ mod tests {
             verify_pq_commitment_and_sig(&env, &commitment, &msg_bytes, &other_payload),
             Err(PqVerifyError::KeyCommitmentMismatch)
         );
+    }
+
+    fn sentence_hash(method: &str, i: u32) -> [u8; 32] {
+        extern crate std;
+        use sha2::{Digest, Sha256};
+        Sha256::digest(std::format!("{ALARM_SENTENCE}:{method}:{i}")).into()
+    }
+
+    #[test]
+    fn the_keys_of_the_alarm_come_out_of_the_sentence() {
+        let ed = (0u32..)
+            .find_map(|i| {
+                curve25519_dalek::edwards::CompressedEdwardsY(sentence_hash("ed25519", i))
+                    .decompress()
+                    .map(|p| p.mul_by_cofactor())
+            })
+            .unwrap();
+        assert!(ed.is_torsion_free() && !ed.is_small_order());
+        assert_eq!(ed.compress().to_bytes(), NOBODYS_ED25519);
+
+        use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+        let p = (0u32..)
+            .find_map(|i| {
+                let encoded = p256::EncodedPoint::from_bytes(
+                    [&[2u8][..], &sentence_hash("p256", i)].concat(),
+                )
+                .unwrap();
+                Option::<p256::PublicKey>::from(p256::PublicKey::from_encoded_point(&encoded))
+            })
+            .unwrap();
+        assert_eq!(p.to_encoded_point(false).as_bytes(), NOBODYS_P256);
+    }
+
+    #[test]
+    fn token_amounts_are_counted_in_seven_decimals_and_rounded_up() {
+        assert_eq!(to_stellar_decimals(5, 7), Some(5));
+        assert_eq!(to_stellar_decimals(1_500_000, 6), Some(15_000_000));
+        assert_eq!(to_stellar_decimals(1, 18), Some(1));
+        assert_eq!(to_stellar_decimals(100_000_000_001, 18), Some(2));
+        assert_eq!(to_stellar_decimals(i128::MAX, 6), None);
+        assert_eq!(to_stellar_decimals(i128::MAX, 18), None);
     }
 
     #[test]

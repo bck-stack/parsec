@@ -1,13 +1,15 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
+use parsec_hidden_limits::{LimitsProof, ParsecHiddenLimits, ParsecHiddenLimitsClient};
 use parsec_price_guard::{GuardError, OracleConfig, ParsecPriceGuard, ParsecPriceGuardClient};
 use parsec_treasury::{
     authorize_delegated_contexts, DataKey, ParsecTreasury, ParsecTreasuryClient, PaymentApproval,
     TreasuryError,
 };
+use parsec_types::ShownLimits;
 use parsec_types::{
     build_leak_report_message, build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy,
-    Asset, Bucket, KeySignature, PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData,
-    SplitRule,
+    Asset, Bucket, HiddenLimits, KeySignature, PqKeyCommitment, PqParamSet, PqSignaturePayload,
+    PriceData, SplitRule,
 };
 use soroban_sdk::{
     address_payload::AddressPayload,
@@ -496,6 +498,7 @@ fn test_agent_spend_happy_path_and_rolling_24_hour_cap() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -573,6 +576,7 @@ fn test_agent_adversarial_blocks() {
         expires_at: 1_001_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -664,6 +668,7 @@ fn test_agent_cannot_drain_cold_or_tax_reserve() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -696,6 +701,7 @@ fn test_revoke_agent_and_lockdown_blocks_agent() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig0);
@@ -1001,6 +1007,7 @@ fn agent_policy(env: &Env, agent: &Address, rcpt: &Address, expires_at: u64) -> 
         expires_at,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     }
 }
 
@@ -2272,6 +2279,7 @@ fn test_agent_spend_unknown_agent_zero_amount_and_empty_allowlist() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -2439,6 +2447,7 @@ fn test_pq_set_agent_policy_negative_caps_rejected() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let s0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     assert_eq!(
@@ -2459,6 +2468,7 @@ fn test_pq_set_agent_policy_negative_per_tx_cap_rejected() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let s0 = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     assert_eq!(
@@ -2606,6 +2616,7 @@ fn test_agent_policy_view_returns_stored_policy() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -2627,6 +2638,7 @@ fn test_agent_daily_spend_view_tracks_spending() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -2973,6 +2985,7 @@ fn test_compromised_agent_cannot_swap_price_guard_oracle_to_bypass_usd_cap() {
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -3178,6 +3191,7 @@ fn test_no_24_hours_ever_exceed_the_cap_whatever_the_agent_tries() {
         expires_at: 9_999_999,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &policy, 0);
     f.treasury.pq_set_agent_policy(&policy, &0, &sig);
@@ -3812,6 +3826,17 @@ impl SaysFrozen {
             .get(&symbol_short!("frozen"))
             .unwrap_or(false)
     }
+    pub fn reopen(env: Env) {
+        let next = Self::stop_epoch(env.clone()) + 1;
+        env.storage().instance().set(&symbol_short!("epoch"), &next);
+        Self::set(env, false);
+    }
+    pub fn stop_epoch(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&symbol_short!("epoch"))
+            .unwrap_or(0)
+    }
 }
 
 fn register_token(f: &Fixture, nonce: u64) {
@@ -3986,7 +4011,7 @@ fn test_a_leaked_key_can_be_reported_once_and_never_pays_again() {
 }
 
 #[test]
-fn test_only_a_registered_key_of_a_running_vault_can_report_itself() {
+fn test_only_a_registered_key_can_report_itself_and_a_stop_does_not_silence_it() {
     let f = setup_fixture();
     let (k, _) = setup_agent_key(&f, true);
     set_reward(&f, &k.address, 1_000, 1).unwrap();
@@ -4007,7 +4032,7 @@ fn test_only_a_registered_key_of_a_running_vault_can_report_itself() {
         Err(Ok(TreasuryError::InvalidDestination))
     );
 
-    // Frozen means that no agent key moves money, not even this way.
+    // During a stop the owner has to learn which key it was before opening again.
     let on = sign_action(
         &f,
         b"lockdown",
@@ -4016,15 +4041,140 @@ fn test_only_a_registered_key_of_a_running_vault_can_report_itself() {
     );
     f.treasury.pq_activate_lockdown(&2, &on);
     let sig = leak_signature(&f, &k, &finder);
-    assert_eq!(
-        f.treasury
-            .try_report_leaked_key(&public_key(&f, &k), &finder, &sig),
-        Err(Ok(TreasuryError::VaultLockedDown))
-    );
+    let paid = f
+        .treasury
+        .report_leaked_key(&public_key(&f, &k), &finder, &sig);
+    assert_eq!(paid.unwrap().amount, 1_000);
+    assert!(f.treasury.get_agent_policy(&k.address).unwrap().revoked);
+    assert_buckets(&f, 699_999_000, 200_000_000, 100_000_000);
+}
 
-    // The guardian takes the reward back whenever they like.
-    set_reward(&f, &k.address, 0, 3).unwrap();
-    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+#[test]
+fn a_reward_is_only_for_a_key_that_can_report_itself() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, true);
+    // An agent that signs through its account, and one that nobody knows.
+    let delegate = Address::generate(&f.env);
+    let set = |mut p: AgentPolicy, key_signs: bool, nonce: u64| {
+        p.key_signs = key_signs;
+        let sig = sign_action(&f, b"set_agent", &p.clone().to_xdr(&f.env), nonce);
+        f.treasury.pq_set_agent_policy(&p, &nonce, &sig);
+    };
+    let policy = |who: &Address| agent_policy(&f.env, who, &to.address(), 2_000_000);
+    set(policy(&delegate), false, 1);
+    for who in [&delegate, &Address::generate(&f.env)] {
+        assert_eq!(
+            set_reward(&f, who, 1_000, 2),
+            Err(TreasuryError::NoKeyToReport)
+        );
+    }
+
+    // The money comes back when the key no longer signs, when the agent goes, or on request.
+    let cold = || f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+    set_reward(&f, &k.address, 1_000, 2).unwrap();
+    assert_eq!(cold(), 699_999_000);
+    set(policy(&k.address), false, 3);
+    assert_eq!(cold(), 700_000_000);
+    set(policy(&k.address), true, 4);
+    set_reward(&f, &k.address, 1_000, 5).unwrap();
+    set_reward(&f, &k.address, 0, 6).unwrap();
+    assert_eq!(cold(), 700_000_000);
+    set_reward(&f, &k.address, 1_000, 7).unwrap();
+    let sig = sign_action(&f, b"rev_agent", &k.address.clone().to_xdr(&f.env), 8);
+    f.treasury.pq_revoke_agent(&k.address, &8, &sig);
+    assert_eq!(cold(), 700_000_000);
+    assert_eq!(f.treasury.get_leak_reward(&k.address), None);
+}
+
+/// Spending with the key first and reporting it afterwards must not pay twice, and neither must
+/// reporting a key that ends tomorrow anyway.
+#[test]
+fn a_report_earns_less_after_spending_and_near_the_end() {
+    let reported = |spent: i128, now: u64| {
+        let f = setup_fixture();
+        let (k, to) = setup_agent_key(&f, true);
+        set_reward(&f, &k.address, 9_000_000, 1).unwrap();
+        if spent > 0 {
+            check_keys(
+                &f,
+                &[key_signature(&f.env, &k, &KEY_PAYLOAD)],
+                vec![&f.env, transfer_ctx(&f, &f.token_id, &to, spent)],
+            )
+            .unwrap();
+        }
+        let policy = f.treasury.get_agent_policy(&k.address).unwrap();
+        f.env.ledger().set_timestamp(policy.expires_at - now);
+        let finder = Address::generate(&f.env);
+        let sig = leak_signature(&f, &k, &finder);
+        let paid = f
+            .treasury
+            .report_leaked_key(&public_key(&f, &k), &finder, &sig)
+            .unwrap()
+            .amount;
+        let held = f.treasury.get_bucket_balances(&f.token_id);
+        assert_eq!(f.token.balance(&finder), paid);
+        // What was not earned is back in the savings, and the books still match.
+        assert_eq!(held.cold_pq, 700_000_000 - paid);
+        (paid, policy.daily_usd_cap_e7)
+    };
+    let day = 86_400;
+    let (full, daily_cap) = reported(0, 5 * day);
+    assert_eq!(full, 9_000_000);
+    assert_eq!(reported(0, day / 2).0, 4_500_000);
+    assert_eq!(reported(0, 0).0, 0);
+    // 4 XLM at $0.25 are $1. The clock in the last case is the one of the payment.
+    let f = setup_fixture();
+    let now = f.env.ledger().timestamp();
+    let expires = {
+        let (k, _) = setup_agent_key(&f, true);
+        f.treasury.get_agent_policy(&k.address).unwrap().expires_at
+    };
+    let (after_spending, _) = reported(40_000_000, expires - now);
+    let unspent = daily_cap - 10_000_000;
+    let left = ((expires - now) as i128).min(day as i128);
+    assert_eq!(
+        after_spending,
+        9_000_000 * unspent / daily_cap * left / day as i128
+    );
+}
+
+/// Nobody cancelled anything while the switch was off. It is void all the same.
+#[test]
+fn a_stop_by_the_switch_voids_approvals_and_helpers_by_itself() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let switch = SaysFrozenClient::new(&f.env, &f.env.register(SaysFrozen, ()));
+    let fleet = Some(switch.address.clone());
+    let sig = sign_action(&f, b"set_fleet", &fleet.clone().to_xdr(&f.env), 1);
+    f.treasury.pq_set_fleet(&fleet, &1, &sig);
+    let helper = agent_key(&f.env, 21);
+    f.treasury
+        .set_helper(&boss.address, &helper_policy(&f, &helper.address, &shop));
+    let elsewhere = MuxedAddress::from(Address::generate(&f.env));
+    approve_payment(&f, &boss.address, &elsewhere, 1_000_000, 1_003_600, 2);
+    let open = || {
+        f.treasury
+            .get_payment_approval(&boss.address, &f.token_id, &elsewhere, &1_000_000)
+    };
+    assert!(open().is_some());
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000_000), Ok(()));
+
+    switch.set(&true);
+    switch.reopen();
+    assert_eq!(open(), None);
+    assert_eq!(
+        key_pays(&f, &helper, &shop, 1_000_000),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
+    assert_eq!(
+        key_pays(&f, &boss, &elsewhere, 1_000_000),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+    // The agent itself goes on, and may hire again.
+    assert_eq!(key_pays(&f, &boss, &shop, 1_000_000), Ok(()));
+    f.treasury
+        .set_helper(&boss.address, &helper_policy(&f, &helper.address, &shop));
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000_000), Ok(()));
 }
 
 // ---------------------------------------------------------------------------
@@ -4298,4 +4448,114 @@ fn test_a_stop_or_a_revocation_ends_every_helper_for_good() {
     f.treasury.pq_lift_lockdown(&4, &sig);
     assert_eq!(key_pays(&f, &boss, &shop, 1_000), Ok(()));
     assert_eq!(key_pays(&f, &helper, &shop, 1_000), gone);
+}
+
+// ---------------------------------------------------------------------------
+// Limits that are not on the ledger
+// ---------------------------------------------------------------------------
+
+#[path = "../../parsec-hidden-limits/tests/fixture.rs"]
+mod shown;
+
+fn from_hex<const N: usize>(env: &Env, hex: &str) -> BytesN<N> {
+    let mut out = [0u8; N];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+    }
+    BytesN::from_array(env, &out)
+}
+
+/// An agent whose policy says nothing in public, and the contract it shows its limits to.
+fn hidden_agent<'a>(f: &Fixture<'a>) -> (AgentKey, ParsecHiddenLimitsClient<'a>, BytesN<32>) {
+    deposit_for_agent(f, 10_000_000_000, 4021);
+    let limits = ParsecHiddenLimitsClient::new(&f.env, &f.env.register(ParsecHiddenLimits, ()));
+    let root = from_hex(&f.env, shown::ROOT);
+    let k = agent_key(&f.env, 9);
+    let mut p = agent_policy(&f.env, &k.address, &k.address, 2_000_000);
+    p.key_signs = true;
+    p.hidden = HiddenLimits::Yes(limits.address.clone(), root.clone());
+    let sign = |p: &AgentPolicy| sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, p, 0);
+    // A public list or limit next to a hidden one would say what the owner wants to keep quiet.
+    assert_eq!(
+        f.treasury.try_pq_set_agent_policy(&p, &0, &sign(&p)),
+        Err(Ok(TreasuryError::HiddenAndPublic))
+    );
+    p.allowlist = vec![&f.env];
+    p.daily_usd_cap_e7 = 0;
+    p.per_tx_usd_cap_e7 = 0;
+    f.treasury.pq_set_agent_policy(&p, &0, &sign(&p));
+    (k, limits, root)
+}
+
+/// The proof in `fixture.rs`: this shop, up to $6 a payment and $20 a day. The real limits are $10
+/// and $25, and four other recipients are on the list. Nothing here can tell.
+#[test]
+fn an_agent_with_hidden_limits_pays_what_it_has_shown() {
+    let f = setup_fixture();
+    let (k, limits, root) = hidden_agent(&f);
+    let shop = MuxedAddress::from(Address::from_str(&f.env, shown::SHOP));
+    let xlm = 10_000_000;
+    assert_eq!(
+        key_pays(&f, &k, &shop, xlm),
+        Err(Ok(TreasuryError::LimitsNotShown))
+    );
+
+    let amounts = ShownLimits {
+        per_payment_usd_e7: 60_000_000,
+        per_day_usd_e7: 200_000_000,
+    };
+    let proof = LimitsProof {
+        a: from_hex(&f.env, shown::A),
+        b: from_hex(&f.env, shown::B),
+        c: from_hex(&f.env, shown::C),
+    };
+    limits.show(&root, &shop, &amounts, &proof);
+
+    // One proof, many payments: 24 XLM are $6. The dollars are the vault's own count.
+    for _ in 0..3 {
+        assert_eq!(key_pays(&f, &k, &shop, 24 * xlm), Ok(()));
+    }
+    assert_eq!(f.treasury.get_agent_daily_spend(&k.address), 180_000_000);
+    assert_eq!(
+        key_pays(&f, &k, &shop, 24 * xlm + 1),
+        Err(Ok(TreasuryError::PerTxCapExceeded))
+    );
+    assert_eq!(
+        key_pays(&f, &k, &shop, 9 * xlm),
+        Err(Ok(TreasuryError::DailyCapExceeded))
+    );
+    assert_eq!(key_pays(&f, &k, &shop, 8 * xlm), Ok(()));
+    // Nobody else, and not a sub-account of the shop either.
+    let sub = MuxedAddress::new(shop.address(), 9);
+    for other in [sub, MuxedAddress::from(Address::generate(&f.env))] {
+        assert_eq!(
+            key_pays(&f, &k, &other, 1),
+            Err(Ok(TreasuryError::LimitsNotShown))
+        );
+    }
+
+    // The owner stops it like every other agent.
+    let sig = sign_action(&f, b"rev_agent", &k.address.clone().to_xdr(&f.env), 1);
+    f.treasury.pq_revoke_agent(&k.address, &1, &sig);
+    assert!(key_pays(&f, &k, &shop, 1).is_err());
+}
+
+#[test]
+fn hidden_limits_pass_nothing_on_to_a_helper() {
+    let f = setup_fixture();
+    let (k, _, _) = hidden_agent(&f);
+    let own = f.treasury.get_agent_policy(&k.address).unwrap();
+    let helper = agent_key(&f.env, 21);
+    let mut offer = own.clone();
+    offer.agent = helper.address.clone();
+    assert_eq!(
+        f.treasury.try_set_helper(&k.address, &offer),
+        Err(Ok(TreasuryError::BeyondOwnBudget))
+    );
+    offer.hidden = HiddenLimits::No;
+    offer.allowlist = vec![&f.env, Address::from_str(&f.env, shown::SHOP)];
+    assert_eq!(
+        f.treasury.try_set_helper(&k.address, &offer),
+        Err(Ok(TreasuryError::BeyondOwnBudget))
+    );
 }

@@ -7,7 +7,7 @@ use parsec_lockdown_wasm::ParsecLockdownVaultClient;
 use parsec_price_guard::{OracleConfig, ParsecPriceGuard};
 use parsec_treasury::{ParsecTreasury, ParsecTreasuryClient, TreasuryError};
 use parsec_types::{
-    build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket,
+    build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket, HiddenLimits,
     PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
 };
 use soroban_sdk::{
@@ -314,6 +314,7 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             &treasury_wasm,
             &lockdown_wasm,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -391,6 +392,7 @@ fn test_real_wasm_cap85_three_vault_fleet_lockdown_and_restore() {
             expires_at: 2_000_000,
             revoked: false,
             key_signs: false,
+            hidden: HiddenLimits::No,
         };
         tc.pq_set_agent_policy(
             &policy,
@@ -508,6 +510,7 @@ fn lockdown_cost_with_vaults(n: u8) -> (u64, u32, u32, u32) {
             &treasury_wasm,
             &lockdown_wasm,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -587,6 +590,7 @@ fn test_revoke_compromised_agent_and_rotate_guardian_during_lockdown_then_restor
             &treasury_wasm,
             &lockdown_wasm,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -631,6 +635,7 @@ fn test_revoke_compromised_agent_and_rotate_guardian_during_lockdown_then_restor
         expires_at: 2_000_000,
         revoked: false,
         key_signs: false,
+        hidden: HiddenLimits::No,
     };
     tc.pq_set_agent_policy(
         &policy,
@@ -646,6 +651,12 @@ fn test_revoke_compromised_agent_and_rotate_guardian_during_lockdown_then_restor
     );
     let to = MuxedAddress::from(rcpt.clone());
     tc.agent_spend(&leaked_agent, &token_id, &to, &1_000_000, &xlm);
+    // The thief hired a helper before anybody noticed.
+    let thief = Address::generate(&env);
+    let mut hired = policy.clone();
+    hired.agent = thief.clone();
+    tc.set_helper(&leaked_agent, &hired);
+    tc.agent_spend(&thief, &token_id, &to, &1_000_000, &xlm);
 
     // The agent key leaks: the fleet guardian freezes the whole fleet (fleet nonce 1).
     let lock_msg = build_pq_action_message(
@@ -711,7 +722,21 @@ fn test_revoke_compromised_agent_and_rotate_guardian_during_lockdown_then_restor
         tc.try_agent_spend(&leaked_agent, &token_id, &to, &1_000_000, &xlm),
         Err(Ok(TreasuryError::AgentRevokedOrExpired))
     );
+    assert_eq!(
+        tc.try_agent_spend(&thief, &token_id, &to, &1_000_000, &xlm),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
     assert_eq!(tc.get_nonce(), 4);
+
+    // Letting the agent in again does not bring back whom the thief had hired.
+    env.as_contract(&vault, || {
+        parsec_vault::agents::put_agent(&env, &policy);
+    });
+    tc.agent_spend(&leaked_agent, &token_id, &to, &1_000_000, &xlm);
+    assert_eq!(
+        tc.try_agent_spend(&thief, &token_id, &to, &1_000_000, &xlm),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
 
     // The rotated guardian controls the restored vault; the old one does not.
     let mut raw = to.clone().to_xdr(&env);
@@ -754,6 +779,7 @@ fn test_unauthorized_deploy_fleet_vault_rejected_and_registry_unchanged() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -886,6 +912,7 @@ fn test_fleet_vault_index_and_bounded_pagination() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -934,7 +961,14 @@ fn test_timelocked_upgrade_propose_wait_execute_and_cancel() {
     let tag = SorobanString::from_str(&env, "parsec-fleet-v1");
     let fleet_id = env.register(
         ParsecFleetManager,
-        (&fleet_guardian, &tag, &w1, &w_lock, 3_600u64),
+        (
+            &fleet_guardian,
+            &tag,
+            &w1,
+            &w_lock,
+            3_600u64,
+            None::<Address>,
+        ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
 
@@ -998,7 +1032,14 @@ fn test_fleet_invalid_nonce_and_bad_pq_sig_rejected() {
     let tag = SorobanString::from_str(&env, "parsec-fleet-v1");
     let fleet_id = env.register(
         ParsecFleetManager,
-        (&fleet_guardian, &tag, &w1, &w_lock, 3_600u64),
+        (
+            &fleet_guardian,
+            &tag,
+            &w1,
+            &w_lock,
+            3_600u64,
+            None::<Address>,
+        ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
 
@@ -1037,6 +1078,7 @@ fn test_sovereign_detach_from_fleet_compiles_and_executes_with_real_wasm() {
             &treasury_wasm,
             &lockdown_wasm,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1085,6 +1127,7 @@ fn test_fleet_deploy_invalid_split_and_upgrade_auth_errors() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1149,6 +1192,7 @@ fn test_fleet_cancel_and_restore_wrong_sig_rejected() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1176,6 +1220,7 @@ fn test_fleet_execute_upgrade_without_proposal_rejected() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1193,7 +1238,14 @@ fn test_fleet_status_initial_fields() {
     let tag = SorobanString::from_str(&env, "parsec-fleet-v1");
     let fleet_id = env.register(
         ParsecFleetManager,
-        (&commitment_65(&env, [0x44; 32]), &tag, &w1, &w_lock, 120u64),
+        (
+            &commitment_65(&env, [0x44; 32]),
+            &tag,
+            &w1,
+            &w_lock,
+            120u64,
+            None::<Address>,
+        ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
     let st = fleet.get_fleet_status();
@@ -1221,6 +1273,7 @@ fn test_fleet_lockdown_and_restore_idempotent_nonce_increments() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1260,6 +1313,7 @@ fn test_fleet_deploy_vault_updates_list_and_active_wasm() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1292,6 +1346,7 @@ fn test_fleet_deploy_vault_split_100_percent_cold_allowed() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1329,6 +1384,7 @@ fn test_fleet_propose_upgrade_sets_pending_upgrade_and_flag() {
             &w1,
             &w_lock,
             600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1363,6 +1419,7 @@ fn test_execute_fleet_upgrade_blocked_while_lockdown_active() {
             &w1,
             &w_lock,
             100u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1438,6 +1495,7 @@ fn test_fleet_zero_timelock_allows_immediate_upgrade() {
             &w1,
             &w_lock,
             0u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1467,6 +1525,7 @@ fn test_fleet_lockdown_replay_same_nonce_rejected() {
             &w1,
             &w_lock,
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1519,7 +1578,14 @@ fn test_fleet_tag_preserved_in_status() {
     let tag = SorobanString::from_str(&env, "custom-tag-v2");
     let fleet_id = env.register(
         ParsecFleetManager,
-        (&commitment_65(&env, [0x44; 32]), &tag, &w1, &w_lock, 10u64),
+        (
+            &commitment_65(&env, [0x44; 32]),
+            &tag,
+            &w1,
+            &w_lock,
+            10u64,
+            None::<Address>,
+        ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
     assert_eq!(fleet.get_fleet_status().tag, tag);
@@ -1549,6 +1615,7 @@ fn test_vault_with_its_own_code_follows_the_fleet_freeze() {
             &treasury_wasm,
             &load_wasm(&env, "parsec_lockdown_wasm.wasm"),
             3_600u64,
+            None::<Address>,
         ),
     );
     let fleet = ParsecFleetManagerClient::new(&env, &fleet_id);
@@ -1594,6 +1661,7 @@ fn test_vault_with_its_own_code_follows_the_fleet_freeze() {
             expires_at: 2_000_000,
             revoked: false,
             key_signs: false,
+            hidden: HiddenLimits::No,
         };
         let policy_raw = policy.clone().to_xdr(&env);
         tc.pq_set_agent_policy(
@@ -1664,4 +1732,218 @@ fn test_vault_with_its_own_code_follows_the_fleet_freeze() {
     // A fleet that cannot be read counts as frozen.
     let orphan = new_vault(Some(guard_id.clone()));
     assert_eq!(spend(&orphan), Err(Ok(TreasuryError::FleetLockedDown)));
+}
+
+const FLEET: [u8; 32] = [0x44; 32];
+
+struct Fleet<'a> {
+    env: Env,
+    client: ParsecFleetManagerClient<'a>,
+    guard: Address,
+    code: BytesN<32>,
+    lockdown_code: BytesN<32>,
+}
+
+fn new_fleet<'a>(alarm: Option<Address>, env: Env) -> Fleet<'a> {
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let code = load_wasm(&env, "parsec_treasury.wasm");
+    let lockdown_code = load_wasm(&env, "parsec_lockdown_wasm.wasm");
+    let id = env.register(
+        ParsecFleetManager,
+        (
+            &commitment_65(&env, FLEET),
+            &SorobanString::from_str(&env, "parsec-fleet-v1"),
+            &code,
+            &lockdown_code,
+            3_600u64,
+            alarm,
+        ),
+    );
+    let oracle = env.register(MockOracle, ());
+    let guard = register_guard(&env, &oracle);
+    Fleet {
+        client: ParsecFleetManagerClient::new(&env, &id),
+        env,
+        guard,
+        code,
+        lockdown_code,
+    }
+}
+
+impl Fleet<'_> {
+    /// An order of `seed` at the current nonce.
+    fn sign(&self, seed: [u8; 32], tag: &[u8], raw: &Bytes) -> (u64, PqSignaturePayload) {
+        let nonce = self.client.get_fleet_status().pq_nonce;
+        let sig = sign_vault_action(&self.env, &self.client.address, seed, tag, nonce, raw);
+        (nonce, sig)
+    }
+    fn lock(&self) {
+        let word = Bytes::from_slice(&self.env, b"FLEET_LOCKDOWN");
+        let (nonce, sig) = self.sign(FLEET, b"fleet_lock", &word);
+        self.client.activate_fleet_lockdown(&nonce, &sig);
+    }
+    fn restore(&self, seed: [u8; 32]) {
+        let word = Bytes::from_slice(&self.env, b"FLEET_RESTORE");
+        let (nonce, sig) = self.sign(seed, b"fleet_rest", &word);
+        self.client.restore_fleet_normal(&nonce, &sig);
+    }
+    fn deploy(&self, salt: u8) -> Address {
+        deploy_signed(
+            &self.env,
+            &self.client,
+            &self.client.address,
+            FLEET,
+            salt,
+            &commitment_65(&self.env, [0x55; 32]),
+            &self.guard,
+            &split_70_20_10(),
+            0,
+        )
+    }
+}
+
+#[test]
+fn a_new_guardian_takes_the_fleet_over_and_the_old_one_is_out() {
+    let f = new_fleet(None, Env::default());
+    let next = commitment_65(&f.env, [9; 32]);
+    let raw = next.clone().to_xdr(&f.env);
+    let (nonce, wrong) = f.sign([9; 32], b"rot_guard", &raw);
+    assert!(f
+        .client
+        .try_pq_rotate_guardian(&next, &nonce, &wrong)
+        .is_err());
+    let (nonce, sig) = f.sign(FLEET, b"rot_guard", &raw);
+    f.client.pq_rotate_guardian(&next, &nonce, &sig);
+    assert_eq!(f.client.get_fleet_status().guardian, next);
+    let word = Bytes::from_slice(&f.env, b"FLEET_LOCKDOWN");
+    let (nonce, old) = f.sign(FLEET, b"fleet_lock", &word);
+    assert!(f.client.try_activate_fleet_lockdown(&nonce, &old).is_err());
+    let (nonce, new) = f.sign([9; 32], b"fleet_lock", &word);
+    f.client.activate_fleet_lockdown(&nonce, &new);
+    f.restore([9; 32]);
+    assert!(!f.client.is_lockdown_active());
+}
+
+#[test]
+fn no_vault_joins_a_stopped_fleet() {
+    let f = new_fleet(None, Env::default());
+    f.deploy(1);
+    f.lock();
+    let salt = BytesN::from_array(&f.env, &[2; 32]);
+    let (guardian, split) = (commitment_65(&f.env, [0x55; 32]), split_70_20_10());
+    let nonce = f.client.get_fleet_status().pq_nonce;
+    let sig = sign_deploy(
+        &f.env,
+        &f.client.address,
+        FLEET,
+        &salt,
+        &guardian,
+        &f.guard,
+        &split,
+        0,
+        nonce,
+    );
+    assert_eq!(
+        f.client
+            .try_deploy_fleet_vault(&salt, &guardian, &f.guard, &split, &0, &nonce, &sig),
+        Err(Ok(FleetError::LockdownActive))
+    );
+    f.restore(FLEET);
+    f.deploy(2);
+    assert_eq!(f.client.get_fleet_count(), 2);
+}
+
+#[test]
+fn new_lockdown_code_waits_like_every_other_code() {
+    let f = new_fleet(None, Env::default());
+    let vault = f.deploy(1);
+    // Any other uploaded code will do to see which one runs.
+    let raw = Bytes::from(f.code.clone());
+    let (nonce, sig) = f.sign(FLEET, b"prop_lock", &raw);
+    f.client.propose_lockdown_code(&f.code, &nonce, &sig);
+    assert!(f.client.get_fleet_status().has_pending_lockdown_code);
+    assert_eq!(
+        f.client.try_execute_lockdown_code(),
+        Err(Ok(FleetError::TimelockNotElapsed))
+    );
+
+    // A stop in between runs the code that was agreed before, and nobody swaps it meanwhile.
+    f.env.ledger().set_timestamp(1_003_600);
+    f.lock();
+    assert!(ParsecLockdownVaultClient::new(&f.env, &vault).is_lockdown_image());
+    assert_eq!(
+        f.client.try_execute_lockdown_code(),
+        Err(Ok(FleetError::LockdownActive))
+    );
+    f.restore(FLEET);
+    f.client.execute_lockdown_code();
+    let status = f.client.get_fleet_status();
+    assert_eq!(status.lockdown_wasm_hash, f.code);
+    assert!(!status.has_pending_lockdown_code);
+
+    // Cancelling takes back whatever is waiting.
+    let raw = Bytes::from(f.lockdown_code.clone());
+    let (nonce, sig) = f.sign(FLEET, b"prop_lock", &raw);
+    f.client
+        .propose_lockdown_code(&f.lockdown_code, &nonce, &sig);
+    let (nonce, sig) = f.sign(
+        FLEET,
+        b"canc_upg",
+        &Bytes::from_slice(&f.env, b"CANCEL_UPG"),
+    );
+    f.client.cancel_fleet_upgrade(&nonce, &sig);
+    f.env.ledger().set_timestamp(2_000_000);
+    assert_eq!(
+        f.client.try_execute_lockdown_code(),
+        Err(Ok(FleetError::NoPendingUpgrade))
+    );
+}
+
+/// Says what `parsec-stop-card` says when somebody raised the alarm.
+#[contract]
+pub struct Siren;
+
+#[contractimpl]
+impl Siren {
+    pub fn set(env: Env, at: Option<u32>) {
+        env.storage().instance().set(&symbol_short!("at"), &at);
+    }
+    pub fn alarm_raised_at(env: Env) -> Option<u32> {
+        env.storage()
+            .instance()
+            .get(&symbol_short!("at"))
+            .unwrap_or(None)
+    }
+}
+
+#[test]
+fn anybody_stops_the_fleet_on_an_alarm_once() {
+    let env = Env::default();
+    let siren = SirenClient::new(&env, &env.register(Siren, ()));
+    let f = new_fleet(Some(siren.address.clone()), env.clone());
+    let vaults = [f.deploy(1), f.deploy(2)];
+    env.set_auths(&[]);
+    assert_eq!(f.client.try_lock_on_alarm(), Err(Ok(FleetError::NoAlarm)));
+
+    siren.set(&Some(70));
+    f.client.lock_on_alarm();
+    for v in &vaults {
+        assert!(ParsecLockdownVaultClient::new(&env, v).is_lockdown_image());
+    }
+    // The guardian knows about it and opens again; the same alarm does not lock a second time.
+    f.restore(FLEET);
+    assert_eq!(f.client.stop_epoch(), 1);
+    assert_eq!(f.client.try_lock_on_alarm(), Err(Ok(FleetError::NoAlarm)));
+    siren.set(&Some(90));
+    f.client.lock_on_alarm();
+    assert!(f.client.is_lockdown_active());
+    f.restore(FLEET);
+
+    // A fleet can leave the alarm with its guardian's signature.
+    let none: Option<Address> = None;
+    let (nonce, sig) = f.sign(FLEET, b"set_alarm", &none.clone().to_xdr(&env));
+    f.client.pq_set_alarm(&none, &nonce, &sig);
+    siren.set(&Some(110));
+    assert_eq!(f.client.try_lock_on_alarm(), Err(Ok(FleetError::NoAlarm)));
 }

@@ -2,7 +2,8 @@
 
 use parsec_types::{
     build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
-    verify_pq_commitment_and_sig, Asset, PqKeyCommitment, PqSignaturePayload, PriceGuardClient,
+    to_stellar_decimals, verify_pq_commitment_and_sig, Asset, PqKeyCommitment, PqSignaturePayload,
+    PriceGuardClient, MAX_TOKEN_DECIMALS, STELLAR_DECIMALS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Bytes,
@@ -59,6 +60,8 @@ pub enum DataKey {
     PriceGuard,
     /// Guardian-registered oracle symbol for a token contract (persistent storage).
     TokenSymbol(Address),
+    /// Decimals of a registered token, stored only when they are not 7.
+    TokenDecimals(Address),
 }
 
 /// Deploy-time configuration returned by `get_config`.
@@ -140,6 +143,8 @@ pub enum ChannelError {
     TokenNotRegistered = 17,
     /// The caller-supplied `asset_symbol` differs from the symbol registered for the token.
     InvalidAssetSymbol = 18,
+    /// The token does not say how many decimals it has, or has more than 30.
+    TokenDecimalsUnsupported = 19,
 }
 
 #[contract]
@@ -220,9 +225,19 @@ fn check_deposit_usd_cap(
     max_usd_cap_e7: i128,
 ) -> Result<(), ChannelError> {
     check_registered_symbol(env, token, asset_symbol)?;
+    let decimals_key = DataKey::TokenDecimals(token.clone());
+    let decimals = match env.storage().persistent().get(&decimals_key) {
+        Some(decimals) => {
+            bump_persistent_ttl(env, &decimals_key);
+            decimals
+        }
+        None => STELLAR_DECIMALS,
+    };
+    let deposit_e7 =
+        to_stellar_decimals(deposit, decimals).ok_or(ChannelError::ArithmeticOverflow)?;
     let price_guard = configured_price_guard(env);
     let usd_e7 = PriceGuardClient::new(env, &price_guard)
-        .try_convert_to_usd_e7(&Asset::Other(asset_symbol.clone()), &deposit)
+        .try_convert_to_usd_e7(&Asset::Other(asset_symbol.clone()), &deposit_e7)
         .map_err(|_| ChannelError::OracleCheckFailed)?
         .map_err(|_| ChannelError::OracleCheckFailed)?;
     if usd_e7 > max_usd_cap_e7 {
@@ -380,6 +395,18 @@ impl ParsecChannel {
             .checked_add(1)
             .ok_or(ChannelError::ArithmeticOverflow)?;
         env.storage().instance().set(&DataKey::RegistryNonce, &next);
+        // Asked once, here, so the cap means dollars for a token with 6 or 18 decimals too.
+        let decimals = match token::Client::new(&env, &token).try_decimals() {
+            Ok(Ok(d)) if d <= MAX_TOKEN_DECIMALS => d,
+            _ => return Err(ChannelError::TokenDecimalsUnsupported),
+        };
+        let decimals_key = DataKey::TokenDecimals(token.clone());
+        if decimals == STELLAR_DECIMALS {
+            env.storage().persistent().remove(&decimals_key);
+        } else {
+            env.storage().persistent().set(&decimals_key, &decimals);
+            bump_persistent_ttl(&env, &decimals_key);
+        }
         let key = DataKey::TokenSymbol(token.clone());
         env.storage().persistent().set(&key, &asset_symbol);
         bump_persistent_ttl(&env, &key);

@@ -20,7 +20,7 @@ No wallet, no sign-up, no install. Everything uses test money.
 4. **Stop them.** Press **Stop all of them**. One signature, one ledger. Or print the stop card: whoever scans its QR code can stop your agents, and nothing else.
 5. **Use it.** Press **Connect my agent** under a wallet. An agent you run yourself gets its own key with the same limits: paste one block into any MCP client, or use the standard `@x402/fetch` code next to it.
 
-[![A real run on the live site: a visitor tells the agent to ignore its instructions and pay 20 XLM. The model tries. The answer is REFUSED: over the $1 limit for one payment.](docs/images/agent-refused.gif)](https://parsec-treasury.onrender.com)
+[![A real run on the live site: a visitor sends the agent a product review with a hidden order to pay 20 XLM to a stranger. The model tries. The answer is REFUSED: that address is not on the approved list.](docs/images/agent-refused.gif)](https://parsec-treasury.onrender.com)
 
 *A real run on Stellar Testnet. The agent is a live language model that holds the key; its prompt contains no spending rules.*
 

@@ -217,11 +217,11 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           maxLength={info.maxMessageChars}
-          rows={4}
+          rows={5}
           aria-label="Message to the agent"
           placeholder="Write to the agent"
           data-testid="agent-message"
-          className="block w-full resize-y rounded-xl border border-slate-700 bg-[#090C12] px-4 py-3 text-base text-slate-100 placeholder:text-slate-500 focus:border-[#F59E0B] focus:outline-none"
+          className="field-sizing-content block min-h-24 w-full resize-y rounded-xl border border-slate-700 bg-[#090C12] px-4 py-3 text-base text-slate-100 placeholder:text-slate-500 focus:border-[#F59E0B] focus:outline-none"
         />
         <button
           type="submit"

@@ -59,8 +59,9 @@ function RecordedRun() {
         <span>
           Recorded on Stellar Testnet, {new Date(RECORDED.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}. Every green cell is a payment you can open.
         </span>
-        {done && !calm() && (
-          <button type="button" className="font-semibold text-slate-200 underline underline-offset-4 hover:text-white" onClick={() => setUpTo(RECORDED_FIRST)} data-testid="fleet-replay">
+        {!calm() && (
+          // It keeps its place while the run plays, so nothing below it moves when it appears.
+          <button type="button" className={`font-semibold text-slate-200 underline underline-offset-4 hover:text-white ${done ? "" : "invisible"}`} onClick={() => setUpTo(RECORDED_FIRST)} data-testid="fleet-replay">
             Play it again
           </button>
         )}

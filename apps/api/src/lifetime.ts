@@ -2,9 +2,8 @@ import { Keypair, Operation, SorobanDataBuilder, TransactionBuilder, rpc, xdr } 
 import { confirmSigned, sendSigned, withFreshSequence } from "@parsec/sdk";
 
 /**
- * Testnet gives a new entry seven days. After that it is archived: a transaction brings it back, but
- * `getLedgerEntries` no longer shows it, so a wallet that nobody touched for a week would look as if
- * it had never existed.
+ * Testnet gives a new entry seven days. After that it is archived. The next call brings it back by
+ * itself, but that call then also pays to restore every entry.
  */
 const LEDGERS_PER_DAY = 17_280;
 export const KEEP_BELOW_LEDGERS = 30 * LEDGERS_PER_DAY;

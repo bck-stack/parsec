@@ -510,7 +510,9 @@ async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
   return {
     text: [
       `<b>The contract ${r.allowed ? "would pay" : "refuses"} ${parsed.amountXlm} XLM</b>`,
-      `${worth}This agent may pay ${code(`$${r.capUsd.toFixed(2)}`)} at a time.`,
+      r.errorName.endsWith("FleetEmergencyLockdown")
+        ? "Somebody pressed the stop button of this shared demo, so the contract refuses every payment right now. The stop ends by itself after about a minute."
+        : `${worth}This agent may pay ${code(`$${r.capUsd.toFixed(2)}`)} at a time.`,
       ...(r.allowed ? [] : [`The contract's own answer: ${code(`${r.errorName} (${codeNum ? `#${codeNum}` : r.errorCode})`)}`]),
       "",
       "Asked on Stellar Testnet just now. Nothing was signed or sent.",

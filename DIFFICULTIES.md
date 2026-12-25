@@ -192,13 +192,13 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Fix.** The number comes from `getHealth`, 205 bytes. Reads go to a second public node too when the first has not answered after 0.7 seconds, and answers from before the newest ledger already seen are not used. A transaction that one node refuses while the other one stays silent counts as sent, because it may still reach the ledger and a new one could pay twice. Tests with two local nodes: `packages/sdk/test/rpc-retry.test.ts`.
 
-## 22. A wallet that would have vanished after seven days
+## 22. Wallets with seven days to live
 
-**Symptom.** None yet. A check of the ledger showed that five contracts which the check page reads, and the wallet with the public key, had seven days left.
+**Symptom.** A check of the ledger showed that five contracts which the check page reads, and the wallet with the public key, had seven days left.
 
-**Cause.** Testnet archives an entry that nobody extends. A transaction brings it back by itself, but `getLedgerEntries` no longer returns it. The API looks there first to see which code a wallet runs, so it would have said that the wallet does not exist. The contracts extend themselves only when they are used on their last day.
+**Cause.** Testnet archives an entry that nobody extends, and the contracts extend themselves only when they are used on their last day. I first wrote here that an archived wallet would look as if it had never existed. Then I tried it on contracts of other people that had run out. Both public nodes still return them, with 0 as their last ledger, and the next call brings them back by itself. What stays is the cost: that call also pays to restore what it touches.
 
-**Fix.** The lifetime script now covers every contract that the check page reads, and a test compares the two lists. For wallets that visitors open, the API takes the footprint of each transaction it sent and extends what ends within 30 days to 60. A separate account pays for that, a few seconds later, so no visitor waits.
+**Fix.** The lifetime script now covers every contract that the check page reads, and a test compares the two lists. For wallets that visitors open, the API takes the footprint of each transaction it sent and extends what ends within 30 days to 60. A separate account pays for that, a few seconds later, so no visitor waits and no later call pays for a restore.
 
 ## 23. Four visitors, one after another
 

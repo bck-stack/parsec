@@ -24,8 +24,11 @@ export function LockdownBanner({ lockdownActive, autoRestoreAt, busy, error, pla
   }, [lockdownActive]);
   if (!lockdownActive) return null;
   const secs = autoRestoreAt ? Math.max(0, Math.ceil((Date.parse(autoRestoreAt) - now) / 1000)) : null;
-  const restoreText =
-    secs === null
+  const restoreText = plain
+    ? secs
+      ? `It ends by itself in about ${secs} seconds.`
+      : "It ends by itself in a moment."
+    : secs === null
       ? "Click Restore Normal Fleet to return every vault to the treasury image."
       : secs > 0
         ? `It auto-restores in ~${secs}s, or click Restore Normal Fleet.`
@@ -39,11 +42,11 @@ export function LockdownBanner({ lockdownActive, autoRestoreAt, busy, error, pla
     >
       <div className="min-w-0 space-y-0.5">
         <div className="font-semibold text-[#F59E0B]">
-          {plain ? "All wallets are frozen for a moment" : "Fleet is currently in 1-ledger Q-Day lockdown"}
+          {plain ? "The demo wallets are stopped for a moment" : "Fleet is currently in 1-ledger Q-Day lockdown"}
         </div>
         <p className="max-w-4xl text-slate-300">
           {plain
-            ? "Someone pressed the emergency freeze. Agent payments are refused on purpose until it is lifted; nothing is broken. "
+            ? "Somebody pressed the stop button of this shared demo, so every payment is refused until it ends. Wallets that you opened yourself go on. "
             : "Someone triggered the shared kill switch, so every vault answers agent calls with LockdownError #100 by design; nothing is broken. "}
           {restoreText}
         </p>
@@ -55,7 +58,7 @@ export function LockdownBanner({ lockdownActive, autoRestoreAt, busy, error, pla
         onClick={onRestore}
         className="whitespace-nowrap rounded-lg border border-[#10B981]/60 bg-[#10B981]/10 px-3 py-1.5 font-semibold text-[#10B981] hover:bg-[#10B981]/20 disabled:opacity-50"
       >
-        {busy ? "Restoring..." : "Restore Normal Fleet"}
+        {plain ? (busy ? "Signing..." : "Let them pay again") : busy ? "Restoring..." : "Restore Normal Fleet"}
       </button>
     </section>
   );

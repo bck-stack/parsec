@@ -323,6 +323,15 @@ describe("Telegram callback queries", () => {
     expect(extractTelegramCallback({ callback_query: { id: "1", data: "cb:fleet", from: { is_bot: true } } })).toBeNull();
   });
 
+  it("says that everybody is stopped when that is why the contract refuses", async () => {
+    const r = relay();
+    const usual = r.simulateSpend;
+    r.simulateSpend = vi.fn(async (p) => ({ ...(await usual(p)), allowed: false, errorCode: "ContractError #100", errorName: "LockdownError::FleetEmergencyLockdown" }));
+    const res = await request(createApp({ config: CONFIG, relay: r })).post("/api/telegram/webhook").send(callbackUpdate("cb:check:2"));
+    expect(res.body.reply).toContain("Somebody pressed the stop button of this shared demo");
+    expect(res.body.reply).not.toContain("at a time");
+  });
+
   it("answers every callback in dry-run with the same card as the typed command", async () => {
     const r = relay();
     const app = createApp({ config: CONFIG, relay: r });

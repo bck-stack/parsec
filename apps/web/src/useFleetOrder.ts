@@ -11,6 +11,8 @@ export interface FleetOrderResult {
   fleetVaultsLocked: number;
 }
 
+const LOOK_AGAIN_MS = 5_000;
+
 /**
  * The one order that stops the demo fleet, and the one that starts it again. The guardian key stays on
  * the API server (PARSEC_FLEET_GUARDIAN_SEED_HEX); this bundle never contains it.
@@ -40,6 +42,13 @@ export function useFleetOrder(state: ParsecState | null, refresh: () => Promise<
       cancelled = true;
     };
   }, [lockdownActive]);
+
+  // The stop ends by itself, or another visitor ends it. The page learns of either only by asking.
+  useEffect(() => {
+    if (!lockdownActive) return;
+    const t = setInterval(() => void refresh(), LOOK_AGAIN_MS);
+    return () => clearInterval(t);
+  }, [lockdownActive, refresh]);
 
   /**
    * Shared demo lockdown / restore. The API signs `fleet_lock` / `fleet_rest` with its server-held

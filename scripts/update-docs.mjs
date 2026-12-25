@@ -37,6 +37,8 @@ function contractTable() {
     ["The same code for drills of the alarm", c.drillStopCardId, w.stopCard],
     ["`parsec-hidden-limits` (one for everybody)", c.hiddenLimitsId, w.hiddenLimits],
     ["`parsec-usd-policy` (one for everybody)", c.usdPolicyId, w.usdPolicy],
+    ["OpenZeppelin's example of a signature checker, unchanged, for trial accounts", c.smartAccountVerifierId, w.smartAccountVerifier],
+    ["OpenZeppelin's example account, unchanged (this one is of Proof #27)", p.existingAccount.account, w.smartAccount],
     ["`parsec-batch`", c.batchId, w.batch],
     ["`parsec-channel`", c.channelId, w.channel],
     ["`parsec-kill-switch` (one per owner; this one is of Proof #16)", p.killSwitch.killSwitchId, w.killSwitch],
@@ -83,6 +85,7 @@ async function costTable() {
     ["Withdraw from the cold bucket", pqc, p.pqWithdraw.txHash],
     [`Stop ${c.fleetVaults.length} vaults`, pqc, p.activateFleetLockdown.txHash],
     ["Stop every wallet of one owner", pqc, p.killSwitch.txHash],
+    ["Put limits and a stop card on an account that was there before", "the account's owner", p.existingAccount.txHash],
     ["Stop everything with the card", "nobody: the secret on the paper", p.stopCard.txHash],
     ["Settle a stream of 10 tokens", "the buyer's vouchers", p.settleVoucher.txHash],
   ];

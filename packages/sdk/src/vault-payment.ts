@@ -65,6 +65,15 @@ function isAnswerReceived(body: unknown): boolean {
   return Array.isArray(said) && said[0] === "contract try_call failed";
 }
 
+/** Every contract error in the diagnostic events of a call, with the contract that raised it, in order. */
+export function raisedErrors(events: unknown): Array<{ by: string; code: number }> {
+  return (Array.isArray(events) ? events : []).flatMap((e) => {
+    const { contractId, body } = ((e as { event?: unknown }).event ?? e) as { contractId?: { value: Uint8Array } | null; body?: unknown };
+    const code = contractErrorCodeFromEvents(body);
+    return code !== undefined && contractId && !isAnswerReceived(body) ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
+  });
+}
+
 /**
  * Who refused a payment, read from its diagnostic events. The vault and the token contract number
  * their errors independently (#10 is a refusal in one and a missing balance in the other), so the
@@ -73,11 +82,7 @@ function isAnswerReceived(body: unknown): boolean {
  * try_call failed"), which is an answer the vault got and not one it gave.
  */
 export function readRefusal(events: unknown, vaultId: string): { vaultErrorCode: number | null; tokenError: string | null } {
-  const raised = (Array.isArray(events) ? events : []).flatMap((e) => {
-    const { contractId, body } = ((e as { event?: unknown }).event ?? e) as { contractId?: { value: Uint8Array } | null; body?: unknown };
-    const code = contractErrorCodeFromEvents(body);
-    return code !== undefined && contractId && !isAnswerReceived(body) ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
-  });
+  const raised = raisedErrors(events);
   const byVault = raised.filter((r) => r.by === vaultId).at(-1);
   const byToken = byVault ? undefined : raised.at(-1);
   return { vaultErrorCode: byVault?.code ?? null, tokenError: byToken ? (TOKEN_ERRORS[byToken.code] ?? `the token contract answered error #${byToken.code}`) : null };

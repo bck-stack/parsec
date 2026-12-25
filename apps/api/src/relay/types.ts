@@ -1,4 +1,5 @@
-import type { GuardQuote, LiveGuardObservation, PriceSource, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
+import type { xdr } from "@stellar/stellar-sdk";
+import type { AccountCall, AccountRefusal, GuardQuote, LiveGuardObservation, PriceSource, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
 import type { TtlStatus } from "../ttl.js";
 
 export type RedteamAttack =
@@ -270,6 +271,10 @@ export interface ParsecRelay {
   tryPayment?(p: TrialPayment): Promise<TrialAnswer | null>;
   /** Opens self-service wallets in one transaction. Every order in it carries the visitor's signature. */
   openWallets?(params: WalletOpening): Promise<OpenedWallets>;
+  /** Opens an account from OpenZeppelin's contracts for a visitor who has none to try the limits on. */
+  openSmartAccount?(p: SmartAccountOpening): Promise<{ contractId: string; txHash: string; explorerUrl: string }>;
+  /** Passes on what the keys of such an account signed, and puts a refused payment on the ledger. */
+  callAsSmartAccount?(p: { accountId: string; calls: AccountCall[]; auth: xdr.SorobanAuthorizationEntry[]; probe?: { call: AccountCall; auth: xdr.SorobanAuthorizationEntry[] } }): Promise<AccountCallAnswer>;
   /** Pays 20 more test XLM into a self-service wallet. */
   topUpWallet?(contractId: string): Promise<{ txHash: string; explorerUrl: string }>;
   /** Counts XLM and USDC that reached a wallet by a plain transfer and splits it like any deposit. */
@@ -279,6 +284,20 @@ export interface ParsecRelay {
 }
 
 
+
+export interface SmartAccountOpening {
+  saltHex: string;
+  /** Ed25519 keys made in the visitor's browser. */
+  ownerKeyHex: string;
+  agentKeyHex: string;
+  /** The owner's signature under the agent's rule. */
+  auth: xdr.SorobanAuthorizationEntry[];
+}
+
+export type AccountCallAnswer =
+  | { status: "done"; txHash: string; explorerUrl: string; ledger: number }
+  /** `txHash` is a failed transaction; null when no payment of this account has passed yet to take its footprint from. */
+  | { status: "refused"; refusal: AccountRefusal | null; error: string; txHash: string | null; explorerUrl: string | null };
 
 export interface VaultActionParams {
   contractId: string;

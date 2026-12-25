@@ -503,6 +503,9 @@ async function main() {
     chainlinkAdapter: stellarUpload(path.join(wasmDir, "parsec_chainlink_adapter.wasm")),
     hiddenLimits: stellarUpload(path.join(wasmDir, "parsec_hidden_limits.wasm")),
     usdPolicy: stellarUpload(path.join(wasmDir, "parsec_usd_policy.wasm")),
+    // OpenZeppelin's own examples, for the accounts that visitors open to try the limits on.
+    smartAccount: stellarUpload(path.join(ROOT, "scripts/fixtures/oz/multisig_account_example.wasm")),
+    smartAccountVerifier: stellarUpload(path.join(ROOT, "scripts/fixtures/oz/multisig_ed25519_verifier_example.wasm")),
   };
   console.log("WASM Hashes:", wasmHashes);
 
@@ -569,6 +572,7 @@ async function main() {
   console.log("parsec-hidden-limits:", hiddenLimitsId);
   const usdPolicyId = stellarDeploy(wasmHashes.usdPolicy, []);
   console.log("parsec-usd-policy:", usdPolicyId);
+  const smartAccountVerifierId = stellarDeploy(wasmHashes.smartAccountVerifier, []);
   {
     const { txHash } = await invoke(server, kp, XLM_SAC_ID, "transfer", [
       Address.fromString(sponsor).toScVal(),
@@ -1375,6 +1379,7 @@ async function main() {
       drillStopCardId,
       hiddenLimitsId,
       usdPolicyId,
+      smartAccountVerifierId,
       redstoneAdapterId,
       redstoneMultiFeedId: REDSTONE_MULTI_FEED_ID,
       chainlinkAdapterId,

@@ -52,6 +52,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     ["chainlinkAdapter", c.chainlinkAdapterId],
     ["hiddenLimits", c.hiddenLimitsId],
     ["usdPolicy", c.usdPolicyId],
+    ["smartAccountVerifier", c.smartAccountVerifierId],
   ];
   (c.fleetVaults ?? []).slice(c.treasuryVaults.length).forEach((id, i) => {
     instances.push([`fleetVault${c.treasuryVaults.length + i + 1}`, id]);

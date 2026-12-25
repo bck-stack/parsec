@@ -107,6 +107,7 @@ export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildSt
         ...(contracts.chainlinkAdapterId ? { chainlinkAdapterId: contracts.chainlinkAdapterId } : {}),
         ...(contracts.hiddenLimitsId ? { hiddenLimitsId: contracts.hiddenLimitsId } : {}),
         ...(contracts.usdPolicyId ? { usdPolicyId: contracts.usdPolicyId } : {}),
+        ...(contracts.smartAccountVerifierId ? { smartAccountVerifierId: contracts.smartAccountVerifierId } : {}),
         ...(contracts.batchId ? { batchId: contracts.batchId } : {}),
         ...(contracts.stopCardId ? { stopCardId: contracts.stopCardId } : {}),
         ...(contracts.x402VaultId ? { x402VaultId: contracts.x402VaultId } : {}),

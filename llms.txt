@@ -51,6 +51,8 @@
 - chainlinkAdapter: 4a46f3c85424dbf635b559f1dcd36111c594c844aa31f4b10ea6be577e142177
 - hiddenLimits: 8c52bb6e2d53ed40ac7c263ec01502155e3e076d2168318cecd969ba9a7ea1ee
 - usdPolicy: 4bd696005586655754b76fe5022bac18af8dc7619d30c9f9a2753ed178e88512
+- smartAccount: 21a06bd63620b38d991055bd2ef2de0ae1a83f2c001dc3c92b59894ecd0e4432
+- smartAccountVerifier: 6564b66d1f1965c0bd33cc85d72a3444b45ddeaeda2f6d4dbcf129320448b457
 
 ## What is enforced on-chain
 - Guardian actions (pq_withdraw, pq_set_agent_policy, fleet lockdown and restore) verify ML-DSA signatures with env.crypto().ml_dsa_*_verify under context "parsec/v1". Vaults store a 36-byte commitment (param_set + sha256(public_key)), not the raw key.
@@ -69,7 +71,7 @@
 - report_leaked_key: whoever holds an agent key can sign "this key leaked" with it. The key is revoked for good and the finder gets the reward the owner set aside with pq_set_leak_reward, less the share of the daily cap that was spent with the key before.
 - raise_alarm on parsec-stop-card: the contract names one Ed25519 and one P-256 public key without a known private key. A valid signature under one of them proves the method is broken, stops everything that asks this contract and pays the finder. A second deployment with public keys is for drills (/?view=alarm).
 - parsec-hidden-limits: the owner's policy can hold a Merkle root instead of payees and limits. The agent shows a Groth16 proof (BN254) that a payee is on the list and that the limits are at least so much; the vault compares that with the payment itself.
-- parsec-usd-policy: an OpenZeppelin account attaches it to its agent's rule. Payments to listed payees and swaps through one named router, in dollars over all tokens, and nothing else.
+- parsec-usd-policy: an OpenZeppelin account attaches it to its agent's rule. Payments to listed payees and swaps through one named router, in dollars over all tokens, and nothing else. An account that is there already gets it and a stop card in one transaction, signed by its owner (/?view=protect; accountCallToSign, addPolicyCall and usdTermsScVal in @parsec/sdk).
 - pq_approve_payment lets one exact payment (agent, token, payee, amount, expiry) pass the limits and the allowlist once. pq_set_payee_ids limits a W... payee to registered IDs.
 
 ## Not enforced
@@ -102,6 +104,9 @@
 - POST /api/vaults/custom/:contractId/actions {action, nonce, guardianPublicKeyHex, signatureHex}: one order by the owner of that vault, signed with its ML-DSA-65 key: freeze, unfreeze, set_limits, set_payee_ids, approve_payment, follow_switch, share_budget, leak_reward or withdraw. The signature is checked here and again by the contract; the secret key never reaches the API
 - GET /api/switches/:contractId, POST /api/switches/:contractId/actions: state of an owner's kill switch, and freeze_all, resume_all, set_card or set_shared_cap signed with the same key. cancelPendingOn ends the open approvals of the named wallets in the same transaction
 - GET /api/stop-cards/:owner, POST /api/stop-cards/:owner/stop {secretHex}: the stop card of any contract or account, and its use. The secret on the card is all it takes, and stopping is all it does
+- GET /api/smart-accounts: the contracts a program needs to put limits and a stop card on a smart account built with OpenZeppelin's stellar-accounts
+- POST /api/smart-accounts/:accountId/calls {calls: [{contract, method, args}], auth, probe?}: up to three calls that such an account has authorized, args and auth in base64 XDR. Allowed are its own rules and policies, set_terms, register and reopen, and transfers of XLM or USDC. The API pays the fee and never sees a key. A payment that a policy refuses goes on the ledger as a failed transaction
+- POST /api/smart-accounts {saltHex, ownerKeyHex, agentKeyHex, auth}: opens such an account to try, with test XLM
 - GET /api/open-key, POST /api/open-key/attempts {transaction}: a wallet whose agent key is public. Read the key, sign a payment of your own and see whether the contract lets it through
 - GET /api/leaked-keys/:vaultId/:agent: whether that key is still in use at that wallet, the reward (XLM) that handing it in earns now, and what was set aside. People do it at /?view=found
 - POST /api/leaked-keys {vaultId, agent, finder, signatureHex}: hand in a leaked agent key of any Parsec wallet. The key stops working, the finder gets the reward its owner set aside
@@ -113,7 +118,7 @@
 - GET /api/webhooks/events: recent HMAC-SHA256 signed policy and kill-switch alerts (newest first, max 50) plus the signing key fingerprint
 - POST /api/webhooks/verify {payloadJson, signatureHeader}: constant-time HMAC-SHA256 check, returns {valid}
 - POST /api/webhooks/test: emits a signed synthetic policy.cap_exceeded alert (nothing is simulated or submitted)
-- GET /api/stats: live counters (ledger, 114 contracts, 26 proofs, heartbeat runs from deployments/live-runs.json plus this session, Reflector prices, MPP cursor, blocked attempts, TTL) sealed with sha256 of the canonical payload
+- GET /api/stats: live counters (ledger, 115 contracts, 27 proofs, heartbeat runs from deployments/live-runs.json plus this session, Reflector prices, MPP cursor, blocked attempts, TTL) sealed with sha256 of the canonical payload
 - POST /api/stats/check: one read-only live guard check (8 checks including guardian commitment parity, SHA-256 fingerprinted), appended to the session history
 - GET /api/snapshot, GET /api/snapshot/:sha256: freeze the stats payload and fetch it by its SHA-256
 - POST /api/telegram/webhook: optional read-only Telegram bot (/start, /help, /fleet, /check <amount>, /stats, /proofs), live as @parsec_treasury_bot (https://t.me/parsec_treasury_bot). Replies are HTML cards with inline keyboards; callback_query buttons cb:fleet, cb:check:<amount>, cb:stats, cb:proofs, cb:help run the same read-only handlers (answerCallbackQuery first). On an HTTPS origin, web_app buttons open the Telegram Mini App at /?tg=1 with deep links ?tab=vault|redteam|qday|deploy|mpp|proofs and ?view=stats; on http:// origins only callback buttons are sent
@@ -181,6 +186,7 @@ Start: npx -y https://parsec-treasury.onrender.com/parsec-mcp.tgz with PARSEC_AP
 - 24. an OpenZeppelin account pays and swaps on Soroswap within dollar limits (swap_exact_tokens_for_tokens): 1887a5c6e8515e725f0426f406ac88fec63c95565c9dc31a2449911d5ff12edb
 - 25. three wallets, their switch and its stop card open in one transaction (run): ffd73822388ed2f4803fa46d2068b8fd0d03809ba620ffcaaa9603ba50b1806e
 - 26. the ML-DSA-65 key that set the fleet up hands over to the one that runs it (pq_rotate_guardian): 38a2b8b471f65401e1e6dcf7581e8830c254b027dcaf10a1c8dd6f4593b4c0e8
+- 27. an OpenZeppelin account with an agent that could do anything gets dollar limits and a stop card in one transaction (run): b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b
 
 ## Protocol 30 preview finding and control experiments
 Recording-mode simulation of a call authorized by a CAP-85 ExternalRef custom account (Vault Alpha) fails with HostError: Error(Context, InternalError), host.0.storage.try_borrow_mut failed. scripts/prove-p30-bug-controls.mjs isolates the cause live (deployments/p30-bug-controls.json, ledger 6,438,536): the same XLM SAC.approve recorded against a standalone parsec-treasury deployed as a normal Wasm executable (CBWMB4SX24RN2RMIOQPEIULYSCSOCG5KJUYOZHIK7RMNSGTL5G65U3JG) succeeds (Control A), and the ExternalRef Vault Alpha itself runs deposit_muxed (a G... account authorizes) and get_state in recording mode (Control B). The failure needs an ExternalRef executable that authorizes itself as a CustomAccount. Building the SorobanAuthorizationEntry explicitly and simulating in enforcing mode runs ParsecTreasury __check_auth correctly. POST /api/demo/verify-p30-auth re-checks the recorded proof and the bug live; without the offline vault guardian seed the fresh enforcing simulation is reported as SKIPPED, not FAILED.

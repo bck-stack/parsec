@@ -191,6 +191,7 @@
     "drillStopCardId": "CBYTUDXPP7O5NKEMK25PON6NLWTCDMOQQVNYC3XDRVYUTUJ5W4HW6W7V",
     "hiddenLimitsId": "CCC6XTMEBQW3DYIHQX7PNGEJOGQHUZGBHCBWV655OMUG5SEV32V4JBHS",
     "usdPolicyId": "CAN7XPJ5B72K6MN6I6QZL64CF3QLL4IKCBUUBBHRLYPYA4XGQQHFTDYL",
+    "smartAccountVerifierId": "CBPW3YCL2BEWQUKOBMQNGICJ237SUMQHVFGMYGUSGHNIPGK6HI2NLPDE",
     "redstoneAdapterId": "CC6KL4T6FIZNZ4OYIQZ6L72HOE64PCJYTZTCGLFZLXHOK2VC75WKIOOW",
     "redstoneMultiFeedId": "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3",
     "chainlinkAdapterId": "CDSABIBMLPE2USSEDWOQKELWT5P5JHWSX74PXFQV3FWLSVY5FMZUHAB2",
@@ -211,7 +212,9 @@
     "stopCard": "d2ce6bc32e497efbaef9b95383c943edd18da78ee1c79e6ab648b0a42b44eb3b",
     "chainlinkAdapter": "4a46f3c85424dbf635b559f1dcd36111c594c844aa31f4b10ea6be577e142177",
     "hiddenLimits": "8c52bb6e2d53ed40ac7c263ec01502155e3e076d2168318cecd969ba9a7ea1ee",
-    "usdPolicy": "4bd696005586655754b76fe5022bac18af8dc7619d30c9f9a2753ed178e88512"
+    "usdPolicy": "4bd696005586655754b76fe5022bac18af8dc7619d30c9f9a2753ed178e88512",
+    "smartAccount": "21a06bd63620b38d991055bd2ef2de0ae1a83f2c001dc3c92b59894ecd0e4432",
+    "smartAccountVerifier": "6564b66d1f1965c0bd33cc85d72a3444b45ddeaeda2f6d4dbcf129320448b457"
   },
   "sampleMuxedAddress": "WD3YOOBTLFJINXCEBS6ASXGLGCU4HTQ7GF3SBT6C5W4E26S26QD4KAAAAAAAAAAPWVMCI",
   "activeChannelId": "1",
@@ -813,9 +816,58 @@
       "timestamp": "2026-12-25T16:48:16.247Z",
       "cpuInstructions": 4973575,
       "signingMs": 13.04
+    },
+    "existingAccount": {
+      "label": "Proof #27: an OpenZeppelin account with an agent that could do anything gets dollar limits and a stop card in one transaction",
+      "txHash": "b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b",
+      "timestamp": "2026-12-25T18:51:26.261Z",
+      "account": "CCHZN32FNCOBFZ5EEZWRSMI5BYMAT2Z3H2IXTPCJVWTQJ3OSYDT5CEHF",
+      "owner": "GAIEHK2ITKJXMJXFPYBMCLF7KZFUMD37U6IUCTP4HTIZWHJ4KVHRSVDY",
+      "stranger": "GCA5DIEFJTQ56S5ZMOJVDX37PUGTJQKTIFWXQQECGKOMQQYFMBXCF2A3",
+      "source": {
+        "repo": "https://github.com/OpenZeppelin/stellar-contracts",
+        "rev": "bb10b0a51dd331e6cacb6adf7bf87b706e413a12",
+        "license": "MIT",
+        "build": "stellar contract build --package multisig-account-example && stellar contract build --package multisig-ed25519-verifier-example",
+        "builtOn": "Windows x64, stellar 30.1.0 (a build on another platform gives other hashes)",
+        "sha256": {
+          "multisig_account_example.wasm": "21a06bd63620b38d991055bd2ef2de0ae1a83f2c001dc3c92b59894ecd0e4432",
+          "multisig_ed25519_verifier_example.wasm": "6564b66d1f1965c0bd33cc85d72a3444b45ddeaeda2f6d4dbcf129320448b457"
+        }
+      },
+      "paidStranger": "b460e35328557cf05ff750b035078d806471c56ce6f2e31579c9eaaf21e16d22",
+      "sameAgain": {
+        "account": "CCHZN32FNCOBFZ5EEZWRSMI5BYMAT2Z3H2IXTPCJVWTQJ3OSYDT5CEHF",
+        "contractError": "#7 UsdPolicyError::RecipientNotAllowed",
+        "txHash": "d31402f3d6d090bd2b41a8e3c0f89f7f869377703e777e0aae7ed3bec0ae9e4b",
+        "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d31402f3d6d090bd2b41a8e3c0f89f7f869377703e777e0aae7ed3bec0ae9e4b"
+      },
+      "paidListed": "94d34d21bc1d301144596fdb69003d45e40d6e6fa9f57a17f6c6f27a31e07a11",
+      "overLimit": {
+        "account": "CCHZN32FNCOBFZ5EEZWRSMI5BYMAT2Z3H2IXTPCJVWTQJ3OSYDT5CEHF",
+        "contractError": "#8 UsdPolicyError::PerPaymentCapExceeded",
+        "txHash": "1d8e6e236b21835341eb6cb906e46a3f11271e0b927b3cc1eba0a32581fa6c4e",
+        "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1d8e6e236b21835341eb6cb906e46a3f11271e0b927b3cc1eba0a32581fa6c4e"
+      },
+      "stopTxHash": "b12bd25f899b923e7186b112d8d9254e57d36b83d507c212c85635f64dcc44b2",
+      "stopped": {
+        "account": "CCHZN32FNCOBFZ5EEZWRSMI5BYMAT2Z3H2IXTPCJVWTQJ3OSYDT5CEHF",
+        "contractError": "#3 CardError::Stopped",
+        "txHash": "ac1b1870091c5b16c3d89e8b09b50bde4ce4004563b63b0b2f34803ce971df97",
+        "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ac1b1870091c5b16c3d89e8b09b50bde4ce4004563b63b0b2f34803ce971df97"
+      },
+      "reopenTxHash": "fde67d1b8f1360499c4fd0e9baf394443db0bde1f9dcd1845ea230de46b212dd",
+      "paidAgain": "1306cfa69326b316db884d4f517f1d73e0dc9f9bbc2d9932053a1f934547e83c"
     }
   },
   "recentTxs": [
+    {
+      "label": "Proof #27: an OpenZeppelin account with an agent that could do anything gets dollar limits and a stop card in one transaction",
+      "txHash": "b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b",
+      "timestamp": "2026-12-25T18:51:26.261Z"
+    },
     {
       "label": "CustomAccount __check_auth (CAP-87 ML-DSA-65 on Vault Alpha)",
       "txHash": "d9dde301f9f76ab0cea8e4ef48a5cbf4ca0a786ff692fb2a8a0f6e37712411fa",

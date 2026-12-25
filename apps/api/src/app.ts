@@ -24,6 +24,7 @@ import { resolveRequestOrigin, rewriteDocOrigin } from "./origin.js";
 import { pageFor } from "./page.js";
 import type { ParsecRelay } from "./relay.js";
 import { securityHeaders, setRecoveryHeaders } from "./security-headers.js";
+import { registerSmartAccountRoutes } from "./smart-account-routes.js";
 import { registerStatsRoutes } from "./stats-routes.js";
 import { SWR_CACHE_HEADER, SwrCache } from "./swr-cache.js";
 import { registerTelegramRoutes } from "./telegram-routes.js";
@@ -296,6 +297,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
   });
 
   registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession, xlmPriceUsd: getMeteringPriceUsd });
+
+  registerSmartAccountRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, recordSession });
 
   registerAlarmRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, recordSession });
   registerDemoRoutes(app, ctx, actions);

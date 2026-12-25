@@ -9,7 +9,7 @@ import { bytesToHex } from "./pq-payloads.js";
 /** Stellar's public Testnet servers, the only hosts besides its own that the web app may connect to. */
 /** The public network, for reading only: Parsec runs on Testnet. */
 export const STELLAR_PUBLIC = { horizonUrl: "https://horizon.stellar.org" } as const;
-export const STELLAR_TESTNET = { rpcUrl: "https://soroban-testnet.stellar.org", horizonUrl: "https://horizon-testnet.stellar.org" } as const;
+export const STELLAR_TESTNET = { rpcUrl: "https://soroban-testnet.stellar.org", horizonUrl: "https://horizon-testnet.stellar.org", networkPassphrase: "Test SDF Network ; September 2015" } as const;
 
 const NATIVE_DECIMALS = 7;
 
@@ -146,8 +146,8 @@ interface Proof {
 }
 /** The recorded proofs, as `deployments/testnet.json` and `/api/state` carry them. */
 export interface RecordedRun {
-  contracts: { xlmSacId: string; usdcSacId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[]; fleetVaults: string[]; priceGuardId: string; redstoneAdapterId: string; batchId: string; stopCardId: string; drillStopCardId: string; chainlinkAdapterId: string; hiddenLimitsId: string; usdPolicyId: string; x402VaultId: string };
-  wasmHashes: Record<"priceGuard" | "treasury" | "lockdown" | "channel" | "fleetManager" | "redstoneAdapter" | "chainlinkAdapter" | "killSwitch" | "batch" | "stopCard" | "hiddenLimits" | "usdPolicy", string>;
+  contracts: { xlmSacId: string; usdcSacId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[]; fleetVaults: string[]; priceGuardId: string; redstoneAdapterId: string; batchId: string; stopCardId: string; drillStopCardId: string; chainlinkAdapterId: string; hiddenLimitsId: string; usdPolicyId: string; x402VaultId: string; smartAccountVerifierId: string };
+  wasmHashes: Record<"priceGuard" | "treasury" | "lockdown" | "channel" | "fleetManager" | "redstoneAdapter" | "chainlinkAdapter" | "killSwitch" | "batch" | "stopCard" | "hiddenLimits" | "usdPolicy" | "smartAccount" | "smartAccountVerifier", string>;
   proofs: Record<
     | "depositMuxed" | "setAgentPolicy" | "agentSpend" | "delegatedAgentSpend" | "openChannel" | "settleVoucher" | "reconcile"
     | "pqWithdraw" | "pqWithdrawRecoveryCli" | "customAccountCheckAuth" | "activateFleetLockdown" | "restoreFleetNormal" | "fleetKeyRotated",
@@ -195,6 +195,7 @@ export interface RecordedRun {
     hiddenLimits: Proof & { wallet: string; agent: string; paid: string; refused: Proof; forged: Proof };
     alarmDrill: Proof & { ledger: number; finder: string; wallet: string; paidBefore: string; refused: Proof; paidAfter: string };
     usdPolicy: Proof & { account: string; source: { sha256: Record<string, string> }; router: string; paid: string; overLimit: Proof; badSwap: Proof };
+    existingAccount: Proof & { account: string; owner: string; stranger: string; source: { sha256: Record<string, string> }; paidStranger: string; sameAgain: Proof; paidListed: string; overLimit: Proof; stopTxHash: string; stopped: Proof; reopenTxHash: string; paidAgain: string };
     threeWallets: Proof & { wallets: { contractId: string }[]; paid: string[] };
   };
 }
@@ -285,6 +286,18 @@ export function ledgerClaims(d: RecordedRun): LedgerClaim[] {
   claim(dollars, "It swapped XLM for USDC on Soroswap at the price the oracles agree on", u.txHash, "swap_exact_tokens_for_tokens", { contract: u.router });
   claim(dollars, "A swap that could have returned half of that was refused", u.badSwap.txHash, "swap_exact_tokens_for_tokens", { succeeded: false, contract: u.router });
 
+  const e = p.existingAccount;
+  const kept = "An account that was there before got limits and a stop card, and kept its money and its keys";
+  ofWallet(e.account, "Its agent paid 20 XLM to a stranger", e.paidStranger, { moves: { from: e.account, to: e.stranger, stroops: "200000000", asset: "XLM" } }, kept);
+  claim(kept, "The owner added the limits and the card, both in one transaction", e.txHash, "run", { contract: c.batchId });
+  ofWallet(e.account, "The same payment to the same stranger was refused", e.sameAgain.txHash, { succeeded: false }, kept);
+  ofWallet(e.account, "A small payment to the address on the list went through", e.paidListed, {}, kept);
+  ofWallet(e.account, "20 XLM to that address were refused", e.overLimit.txHash, { succeeded: false }, kept);
+  claim(kept, "Its card was used", e.stopTxHash, "stop", { contract: c.stopCardId });
+  ofWallet(e.account, "The small payment was refused too", e.stopped.txHash, { succeeded: false }, kept);
+  claim(kept, "Its owner opened it again with a new card", e.reopenTxHash, "reopen", { contract: c.stopCardId });
+  ofWallet(e.account, "Its agent paid again", e.paidAgain, {}, kept);
+
   const three = p.threeWallets;
   const together = "Three wallets opened in one transaction";
   claim(together, "The wallets, their switch and its stop card", three.txHash, "run", { contract: c.batchId });
@@ -345,6 +358,8 @@ export async function checkCode(server: LedgerEntries, d: RecordedRun): Promise<
     ["Drill of the alarm", w.stopCard, c.drillStopCardId],
     ["Hidden limits", w.hiddenLimits, c.hiddenLimitsId],
     ["Dollar limits for other accounts", w.usdPolicy, c.usdPolicyId],
+    ["OpenZeppelin's example account", w.smartAccount, p.existingAccount.account],
+    ["OpenZeppelin's signature checker for it", w.smartAccountVerifier, c.smartAccountVerifierId],
   ];
   const openZeppelin = [p.killSwitch.openZeppelinAccount, p.stopCard.openZeppelinAccount, { contractId: p.usdPolicy.account, source: p.usdPolicy.source }];
   const instances = [...code.flatMap(([, , id]) => (id ? [id] : [])), ...openZeppelin.map((a) => a.contractId), ...c.fleetVaults];

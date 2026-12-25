@@ -18,6 +18,7 @@ export * from "./hidden-limits.js";
 export * from "./alarm.js";
 export * from "./alarm-keys.js";
 export * from "./exposure.js";
+export * from "./smart-account.js";
 export * from "./address-view.js";
 export * from "./policy.js";
 export * from "./waterfall.js";

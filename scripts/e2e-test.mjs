@@ -342,6 +342,14 @@ async function main() {
       return `SPA route OK, ${bundles.length} bundle(s) contain the stats view`;
     });
 
+    await check("GET /api/smart-accounts and /?view=protect: limits for an account that is there already", async () => {
+      const { enabled, canOpen, usdPolicyId, stopCardId, stranger } = JSON.parse(await getText(`${base}/api/smart-accounts`, "application/json"));
+      assert(enabled && canOpen && usdPolicyId && stopCardId && stranger, "the API does not offer it");
+      const html = await getText(`${base}/?view=protect`, "text/html");
+      assert(html.includes("Your agent already has an account?"), "the link card of the page is missing");
+      return `limits ${usdPolicyId.slice(0, 6)}..., card ${stopCardId.slice(0, 6)}...`;
+    });
+
     await check("POST /api/telegram/webhook (dry-run, live relay)", async () => {
       const send = (text) => postJson(`${base}/api/telegram/webhook`, { update_id: 1, message: { message_id: 1, chat: { id: 1 }, text } });
       const blocked = await send("/check 20");

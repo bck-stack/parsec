@@ -92,6 +92,7 @@ export interface StatsInputs {
     chainlinkAdapterId?: string;
     hiddenLimitsId?: string;
     usdPolicyId?: string;
+    smartAccountVerifierId?: string;
     batchId?: string;
     stopCardId?: string;
     x402VaultId?: string;

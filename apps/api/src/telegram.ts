@@ -221,7 +221,7 @@ export function prepareTelegramText(text: string, parseMode?: "HTML"): { text: s
 export const TELEGRAM_PROFILE = {
   description:
     "Fool the agent. Steal its key. The money stays.\n\n" +
-    "Parsec is a wallet for AI agents on Stellar. The contract keeps your limits: $1 per payment, $5 per day, approved addresses only. Test network, test money.",
+    "Parsec is the spending limit and the stop button for AI agents on Stellar. Here: $1 per payment, $5 per day, approved addresses only. The contract keeps to it. Test network, test money.",
   shortDescription: "Stop every AI agent you run with one signature. Try to talk a live agent into overspending.",
 } as const;
 
@@ -433,7 +433,7 @@ function startCard(deps: TelegramBotDeps): Card {
       "<b>Parsec</b>",
       "Fool the agent. Steal its key. The money stays.",
       "",
-      "Parsec is a wallet for AI agents on Stellar. The contract keeps your limits: $1 per payment, $5 per day, approved addresses only. They hold when the model is fooled and when its key is gone.",
+      "Parsec is the spending limit and the stop button for AI agents on Stellar. Here: $1 per payment, $5 per day, approved addresses only. The limits hold when the model is fooled and when its key is gone.",
       "",
       "Press the first button and send the message that is already there.",
       "",

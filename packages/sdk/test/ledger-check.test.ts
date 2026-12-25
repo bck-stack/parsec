@@ -99,7 +99,7 @@ describe("the recorded claims", () => {
 
   it("expect the refusals to be failed transactions after the order", () => {
     const refused = claims.filter((c) => !c.expected.succeeded);
-    expect(refused).toHaveLength(21);
+    expect(refused).toHaveLength(24);
     expect(refused.filter((c) => c.expected.notBefore === recorded.proofs.killSwitch.ledger)).toHaveLength(3);
   });
 
@@ -134,6 +134,8 @@ describe("code check", () => {
       [c.chainlinkAdapterId, wasmExecutable(w.chainlinkAdapter)],
       [c.hiddenLimitsId, wasmExecutable(w.hiddenLimits)],
       [c.usdPolicyId, wasmExecutable(w.usdPolicy)],
+      [p.existingAccount.account, wasmExecutable(w.smartAccount)],
+      [c.smartAccountVerifierId, wasmExecutable(w.smartAccountVerifier)],
       [c.x402VaultId, wasmExecutable(w.treasury)],
       [c.drillStopCardId, wasmExecutable(w.stopCard)],
       [inDollars.account, wasmExecutable(inDollars.source.sha256["multisig_account_example.wasm"]!)],

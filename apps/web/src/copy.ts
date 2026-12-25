@@ -60,7 +60,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
   plain: {
     heroTitle: "Fool the agent. Steal its key. The money stays.",
     heroSubtitle:
-      "Parsec is a wallet for AI agents on Stellar. The contract keeps your limits, so they hold when the model is fooled and when its key is gone. One quantum-safe signature stops every wallet you own.",
+      "Parsec is the spending limit and the stop button for AI agents on Stellar. Both sit in the account itself, so they hold when the model is fooled and when its key is gone. One quantum-safe signature stops every wallet you own.",
     heroPoints: [
       ["Limits in dollars.", "A wallet refuses what goes over them, whatever the agent was told."],
       ["Any shop that takes x402.", "Agents pay with the standard client. The seller changes nothing."],

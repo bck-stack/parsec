@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { type AddressView, STELLAR_PUBLIC, STELLAR_TESTNET, readAccount, readContract } from "@parsec/sdk/browser";
+import { type AddressView, type SmartAccountView, STELLAR_PUBLIC, STELLAR_TESTNET, readAccount, readContract } from "@parsec/sdk/browser";
 import { shortHash } from "../format.js";
 import type { ParsecState } from "../types.js";
 import { writeUrl } from "../view.js";
@@ -18,10 +18,35 @@ interface Verdict {
   lines: string[];
 }
 
+/** Rule 0 is the owner's, so the answer is about the rules after it; an account with one rule has one key for everything. */
+function smartAccountVerdict(v: SmartAccountView): Verdict {
+  const agents = v.rules.length > 1 ? v.rules.slice(1) : v.rules;
+  const open = agents.find((r) => r.open);
+  const held = `It holds ${money(v.balances)}.`;
+  if (open && open.signers.length === 1) {
+    return {
+      tone: "bad",
+      title: "Everything",
+      lines: [`Whoever has the key of its rule "${open.name}" takes ${v.balances.length > 0 ? `all of it: ${money(v.balances)}` : "whatever comes in; it holds nothing now"}. That rule has no limit, no list of payees and no way to stop it.`, "This account can take limits, because it is built with OpenZeppelin's library."],
+    };
+  }
+  if (open) return { tone: "good", title: "One key is not enough", lines: [`Its rule "${open.name}" asks for ${open.signers.length} signatures together.`, held] };
+  const limited = agents.find((r) => r.limits);
+  if (!limited?.limits || agents.some((r) => !r.limits && r.scope !== "other")) return { tone: "neutral", title: "Its own policies decide", lines: ["Contracts that this page does not know look at each payment.", held] };
+  const { perPaymentUsd, perDayUsd, spentTodayUsd, payees } = limited.limits;
+  const card = limited.stopCard ? "A stop card ends its payments at once." : "";
+  if (perPaymentUsd === null || perDayUsd === null || payees === null) return { tone: "good", title: "Its owner hides that", lines: ["Parsec's limits hold for its agent. They and the payees are not on the ledger.", held] };
+  return {
+    tone: "good",
+    title: `${usd(Math.max(0, perDayUsd - spentTodayUsd))} today`,
+    lines: [`At most ${usd(perPaymentUsd)} per payment and ${usd(perDayUsd)} in 24 hours, and only to ${payees.length === 1 ? "one approved address" : `${payees.length} approved addresses`}. ${card}`.trim(), held],
+  };
+}
+
 /** The answer in words. `xlmUsd` turns what a wallet holds for its agents into dollars. */
 export function verdictOf(v: AddressView, xlmUsd: number | null = null): Verdict {
   if (v.kind === "missing") return { tone: "neutral", title: "Nothing here", lines: ["This network has no account or contract under that address."] };
-  if (v.kind === "other_contract") return { tone: "neutral", title: "Not a Parsec wallet", lines: ["The code of that contract decides what a key may do, and this page cannot read that out of it."] };
+  if (v.kind === "other_contract") return { tone: "neutral", title: "Not an account I can read", lines: ["The code of that contract decides what a key may do, and this page cannot read that out of it."] };
   if (v.kind === "account") {
     const strong = v.keys.filter((k) => k.canPay && k.kind !== "preauthorized");
     if (strong.length === 0) {
@@ -38,6 +63,7 @@ export function verdictOf(v: AddressView, xlmUsd: number | null = null): Verdict
       ],
     };
   }
+  if (v.kind === "smart_account") return smartAccountVerdict(v);
   const safe = `Out of reach of every agent key: ${money(v.outOfReach)}.`;
   if (v.stopped) return { tone: "good", title: "Nothing", lines: ["This wallet is stopped. No agent key can pay.", safe] };
   if (!v.agent) return { tone: "good", title: "No more than its limits", lines: [`Agents may touch ${money(v.agentBalance)} at most. Enter an agent's key to see its own limits.`, safe] };
@@ -60,7 +86,7 @@ const TONE = { bad: "text-[#EF4444]", good: "text-[#10B981]", neutral: "text-sla
 const FIELD = "mono-tabular mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#F59E0B] focus:outline-none";
 
 /** `/?view=address`: what one stolen key could take from any address. The browser asks public Stellar servers. */
-export function AddressCheck({ state, onBack }: { state: ParsecState | null; onBack: () => void }) {
+export function AddressCheck({ state, onBack, onProtect }: { state: ParsecState | null; onBack: () => void; onProtect?: (accountId: string | null) => void }) {
   const [address, setAddress] = useState(() => new URLSearchParams(window.location.search).get("address") ?? "");
   const [agent, setAgent] = useState(() => new URLSearchParams(window.location.search).get("agent") ?? "");
   const [net, setNet] = useState<Net>("testnet");
@@ -87,6 +113,8 @@ export function AddressCheck({ state, onBack }: { state: ParsecState | null; onB
               treasuryWasmHash: state!.wasmHashes!.treasury,
               fleetManagerId: state!.contracts.fleetManagerId,
               tokens: [{ code: "XLM", contractId: state!.contracts.xlmSacId }, { code: "USDC", contractId: state!.contracts.usdcSacId }],
+              usdPolicyId: state!.contracts.usdPolicyId,
+              stopCardId: state!.contracts.stopCardId,
             },
             key || undefined
           );
@@ -193,6 +221,14 @@ export function AddressCheck({ state, onBack }: { state: ParsecState | null; onB
                 </li>
               ))}
             </ul>
+          )}
+          {onProtect && (seen.view.kind === "account" || seen.view.kind === "smart_account") && verdict.tone === "bad" && (
+            <div className="mt-5 space-y-2">
+              {seen.view.kind === "account" && <p className="max-w-2xl text-sm text-slate-300">An account that starts with G cannot take limits. A smart account can, and your agent's money can move into one.</p>}
+              <button type="button" onClick={() => onProtect(seen.net === "testnet" && seen.view.kind === "smart_account" ? seen.address : null)} data-testid="open-protect" className="rounded-xl bg-[#F59E0B] px-5 py-2.5 text-sm font-semibold text-[#090C12] hover:bg-[#F59E0B]/90">
+                {seen.view.kind === "account" ? "See an account with limits" : "Put limits on this account"}
+              </button>
+            </div>
           )}
           <a
             className="mt-4 inline-block text-sm text-[#F59E0B] underline"

@@ -5,7 +5,7 @@
  */
 const PLAIN = {
   title: "Parsec: fool the agent, steal its key, the money stays",
-  text: "A wallet for AI agents on Stellar. The contract keeps your limits, and one quantum-safe signature stops every wallet you own. Try both attacks on the page. Stellar Testnet.",
+  text: "The spending limit and the stop button for AI agents on Stellar. Both sit in the account itself, and one quantum-safe signature stops every wallet you own. Try both attacks on the page. Stellar Testnet.",
 };
 
 /** What a link to this page is about, from its address alone. */
@@ -13,6 +13,7 @@ export function linkCard(query: Record<string, unknown>): { title: string; text:
   if (query.stop) return { title: "This card stops an owner's AI agents", text: "Open it to stop every wallet that listens to the card. It can only stop payments, never make one. Stellar Testnet." };
   if (query.view === "found") return { title: "Found the key of an AI agent? Hand it in.", text: "The key stops working for good, and the reward its owner set aside goes to you. Stellar Testnet, test money only." };
   if (query.view === "check") return { title: "Check Parsec's records against Stellar", text: "Your own browser asks Stellar's public servers about every recorded transaction." };
+  if (query.view === "protect") return { title: "Your agent already has an account? Keep it.", text: "Dollar limits and a stop card for a smart account built with OpenZeppelin's library. The money stays where it is. Try it on Stellar Testnet." };
   return PLAIN;
 }
 

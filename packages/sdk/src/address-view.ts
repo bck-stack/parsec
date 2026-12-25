@@ -1,6 +1,7 @@
 import { Address, Contract, StrKey, type rpc, xdr } from "@stellar/stellar-sdk";
 import { bytesToHex } from "./pq-payloads.js";
 import { ParsecRpcClient } from "./rpc-client.js";
+import { type AccountRule, type RuleLimits, isOpenRule, readAccountRules, readRuleLimits } from "./smart-account.js";
 
 /**
  * What one stolen key could take from an address, read from the ledger. For an account of Stellar's own
@@ -38,7 +39,14 @@ export interface WalletView {
   agent: { perPaymentUsd: number; perDayUsd: number; spentTodayUsd: number; payees: number; revoked: boolean; hidden: boolean } | null;
 }
 
-export type AddressView = AccountView | WalletView | { kind: "missing" } | { kind: "other_contract" };
+/** An account built with OpenZeppelin's contracts. Whoever signs picks one of its rules. */
+export interface SmartAccountView {
+  kind: "smart_account";
+  balances: Array<{ code: string; amount: number }>;
+  rules: Array<AccountRule & { limits: RuleLimits | null; stopCard: boolean; open: boolean }>;
+}
+
+export type AddressView = AccountView | WalletView | SmartAccountView | { kind: "missing" } | { kind: "other_contract" };
 
 interface HorizonAccount {
   signers: Array<{ key: string; weight: number; type: string }>;
@@ -88,13 +96,35 @@ export interface KnownParsec {
   treasuryWasmHash: string;
   fleetManagerId: string;
   tokens: Array<{ code: string; contractId: string }>;
+  /** The policies that give accounts of others dollar limits and a stop card. */
+  usdPolicyId?: string;
+  stopCardId?: string;
+}
+
+/** The rules of an account from OpenZeppelin's contracts, with Parsec's limits on them; null for any other contract. */
+async function smartAccountView(client: ParsecRpcClient, contractId: string, known: Pick<KnownParsec, "tokens" | "usdPolicyId" | "stopCardId">): Promise<SmartAccountView | null> {
+  const [rules, { sequence }] = await Promise.all([readAccountRules(client, contractId), client.server.getLatestLedger()]);
+  if (!rules) return null;
+  const { tokens, usdPolicyId, stopCardId } = known;
+  const [balances, seen] = await Promise.all([
+    Promise.all(tokens.map(async (t) => ({ code: t.code, amount: Number(await client.readContractView<bigint>(t.contractId, "balance", [Address.fromString(contractId).toScVal()])) / 1e7 }))),
+    Promise.all(
+      rules.map(async ({ rule }) => ({
+        ...rule,
+        open: isOpenRule(rule, sequence),
+        limits: usdPolicyId && rule.policies.includes(usdPolicyId) ? await readRuleLimits(client, usdPolicyId, contractId, rule.id) : null,
+        stopCard: stopCardId !== undefined && rule.policies.includes(stopCardId),
+      }))
+    ),
+  ]);
+  return { kind: "smart_account", balances: balances.filter((b) => b.amount > 0), rules: seen };
 }
 
 export async function readContract(contractId: string, known: KnownParsec, agent?: string): Promise<AddressView> {
   const client = new ParsecRpcClient({ rpcUrl: known.rpcUrl, networkPassphrase: known.networkPassphrase });
   const code = await codeOf(client.server, contractId);
   if (!code) return { kind: "missing" };
-  if (code.hash !== known.treasuryWasmHash && code.from !== known.fleetManagerId) return { kind: "other_contract" };
+  if (code.hash !== known.treasuryWasmHash && code.from !== known.fleetManagerId) return (await smartAccountView(client, contractId, known)) ?? { kind: "other_contract" };
   const view = <T>(method: string, args: xdr.ScVal[] = []) => client.readContractView<T>(contractId, method, args);
   const who = agent ? [Address.fromString(agent).toScVal()] : null;
   const [stopped, buckets, policy, spent] = await Promise.all([

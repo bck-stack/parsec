@@ -70,6 +70,8 @@ export interface DeploymentInfo {
     chainlinkAdapterId?: string;
     /** `parsec-usd-policy`: dollar limits for a smart account built on OpenZeppelin's contracts. */
     usdPolicyId?: string;
+    /** OpenZeppelin's own example of a contract that checks Ed25519 signatures, for the accounts visitors open to try. */
+    smartAccountVerifierId?: string;
     /** `parsec-batch`: opens a self-service wallet in one transaction. */
     batchId?: string;
     /** `parsec-hidden-limits`: keeps what agents showed of limits that are not on the ledger. */
@@ -89,6 +91,9 @@ export interface DeploymentInfo {
     redstoneAdapter?: string;
     chainlinkAdapter?: string;
     usdPolicy?: string;
+    /** OpenZeppelin's examples, unchanged: a smart account and the contract that checks its signatures. */
+    smartAccount?: string;
+    smartAccountVerifier?: string;
     hiddenLimits?: string;
     killSwitch?: string;
     batch?: string;

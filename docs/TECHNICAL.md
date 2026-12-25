@@ -48,6 +48,7 @@ Parsec is a post-quantum (ML-DSA) treasury built natively on Stellar Protocol 30
 - **The alarm.** `parsec-stop-card` names two public keys whose private key nobody has, one Ed25519 and one P-256. A valid signature under one of them proves that the method is broken. `raise_alarm` then stops everything that asks this contract, and the finder gets the XLM collected there. Anybody can add to it, and `/?view=alarm` shows how the keys were made. Proof #23 is a drill on a second deployment whose keys are public.
 - **Hidden limits.** An owner can write one number instead of the payees and the dollar limits. The agent shows `parsec-hidden-limits` a Groth16 proof (BN254) that a payee is on the owner's list and that the real limits are at least so much. Later payments to that payee need no new proof (Proof #22). On the page it is the button **Hide them** next to the limits of your own wallet.
 - **Dollar limits for OpenZeppelin accounts.** `parsec-usd-policy` attaches to the rule an agent signs under. It allows payments to listed payees and swaps through one named router, in dollars over all tokens together, and nothing else (Proof #24).
+- **Limits for an account that is there already.** An account from OpenZeppelin's library holds numbered rules: who signs, and which policies have to agree. `/?view=protect` puts `parsec-usd-policy` and `parsec-stop-card` on the rule an agent signs under. The owner authorizes two `add_policy` calls and `parsec-batch` runs both in one transaction. `accountCallToSign` in the SDK builds what the owner signs: a digest for a raw key, or an authorization of its own for a wallet (SEP-43 `signAuthEntry`). `POST /api/smart-accounts/<C...>/calls` passes signed calls on and pays the fee; it takes only an account's own rules, limits, card and payments, and sees no key. A payment that a policy refuses is still sent, as a failed transaction. Three things to know: whoever signs picks the rule, so the page warns when the agent's key also signs a rule without limits; an account has one card for all its agents; and an ordinary account (`G...`) has no rules, so it cannot take limits.
 - **Address view.** `/?view=address` and `parsec address <address>` read any Stellar address and answer one question: what can a single stolen key take from it? For an ordinary account they follow signers and thresholds, for a contract they read its code and policies. It reads public data on Testnet or Mainnet and sends nothing.
 
 ### 7. Working Around a Protocol 30 Host Bug
@@ -97,6 +98,7 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 | Hidden limits: proof made on the agent's side, checked by `parsec-hidden-limits` | Live on Testnet (Proof #22). The setup of the circuit had two contributions, both started by me |
 | Alarm for a broken signature method (`raise_alarm`) | Live on Testnet; a drill is Proof #23. The keys in earnest have no known private key, so only a break of Ed25519 or P-256 can raise it |
 | Dollar limits and swaps for an OpenZeppelin account (`parsec-usd-policy`) | Live on Testnet (Proof #24), swap on Soroswap |
+| Limits and a stop card on an OpenZeppelin account that was there before (`/?view=protect`) | Live on Testnet (Proof #27) |
 | Address view (`/?view=address`, `parsec address`) | Live reads of Testnet and Mainnet; nothing is submitted |
 | x402 v2 payment from a vault through `@x402/stellar` | Live on Testnet (Proof #14) |
 | Live agent (`POST /api/agent/run`) | A hosted language model decides what to pay or buy; allowed payments up to 0.2 XLM settle on Testnet from the shared vault, larger allowed ones stop after the enforcing simulation; from your own vault every allowed payment settles. Refused payments are submitted too and stay on the ledger as failed transactions |
@@ -153,6 +155,8 @@ Deployed and verified live on Stellar Testnet (`Test SDF Network ; September 201
 | The same code for drills of the alarm | [`CBYTUDXPP7O5NKEMK25PON6NLWTCDMOQQVNYC3XDRVYUTUJ5W4HW6W7V`](https://stellar.expert/explorer/testnet/contract/CBYTUDXPP7O5NKEMK25PON6NLWTCDMOQQVNYC3XDRVYUTUJ5W4HW6W7V) | `d2ce6bc32e497efbaef9b95383c943edd18da78ee1c79e6ab648b0a42b44eb3b` |
 | `parsec-hidden-limits` (one for everybody) | [`CCC6XTMEBQW3DYIHQX7PNGEJOGQHUZGBHCBWV655OMUG5SEV32V4JBHS`](https://stellar.expert/explorer/testnet/contract/CCC6XTMEBQW3DYIHQX7PNGEJOGQHUZGBHCBWV655OMUG5SEV32V4JBHS) | `8c52bb6e2d53ed40ac7c263ec01502155e3e076d2168318cecd969ba9a7ea1ee` |
 | `parsec-usd-policy` (one for everybody) | [`CAN7XPJ5B72K6MN6I6QZL64CF3QLL4IKCBUUBBHRLYPYA4XGQQHFTDYL`](https://stellar.expert/explorer/testnet/contract/CAN7XPJ5B72K6MN6I6QZL64CF3QLL4IKCBUUBBHRLYPYA4XGQQHFTDYL) | `4bd696005586655754b76fe5022bac18af8dc7619d30c9f9a2753ed178e88512` |
+| OpenZeppelin's example of a signature checker, unchanged, for trial accounts | [`CBPW3YCL2BEWQUKOBMQNGICJ237SUMQHVFGMYGUSGHNIPGK6HI2NLPDE`](https://stellar.expert/explorer/testnet/contract/CBPW3YCL2BEWQUKOBMQNGICJ237SUMQHVFGMYGUSGHNIPGK6HI2NLPDE) | `6564b66d1f1965c0bd33cc85d72a3444b45ddeaeda2f6d4dbcf129320448b457` |
+| OpenZeppelin's example account, unchanged (this one is of Proof #27) | [`CCHZN32FNCOBFZ5EEZWRSMI5BYMAT2Z3H2IXTPCJVWTQJ3OSYDT5CEHF`](https://stellar.expert/explorer/testnet/contract/CCHZN32FNCOBFZ5EEZWRSMI5BYMAT2Z3H2IXTPCJVWTQJ3OSYDT5CEHF) | `21a06bd63620b38d991055bd2ef2de0ae1a83f2c001dc3c92b59894ecd0e4432` |
 | `parsec-batch` | [`CAXIEFPZJ5GGUHX334WWWDEVLWWY3OTP6RPTEFSVF5UTYGHMUOUMPUN7`](https://stellar.expert/explorer/testnet/contract/CAXIEFPZJ5GGUHX334WWWDEVLWWY3OTP6RPTEFSVF5UTYGHMUOUMPUN7) | `ec6efdeb9081a39928fc5e20d633a2c58882a181ec2b4a77c563fbc6b4dcaf98` |
 | `parsec-channel` | [`CCHSM3NYZRIDNO75VEXOPLKUOXEFTFJEG527F6VRADQSW23DPDM2HJ7R`](https://stellar.expert/explorer/testnet/contract/CCHSM3NYZRIDNO75VEXOPLKUOXEFTFJEG527F6VRADQSW23DPDM2HJ7R) | `284e34a6ac883437215185d3d545b53bb288c780a7bafc499fad109fa3e6c4c0` |
 | `parsec-kill-switch` (one per owner; this one is of Proof #16) | [`CCKS5VOWNL5PDCTZ2FRF3ZHUDACFHCRGJYL467HWC4QF2CLATMTLONFF`](https://stellar.expert/explorer/testnet/contract/CCKS5VOWNL5PDCTZ2FRF3ZHUDACFHCRGJYL467HWC4QF2CLATMTLONFF) | `e3b5c03d581f6262d8f29cf138fdae16328f3429ff49523e40dff0b54bebf8be` |
@@ -198,6 +202,7 @@ The code was built by `scripts/build-contracts.mjs` in the official image of the
 | 24 | an OpenZeppelin account pays and swaps on Soroswap within dollar limits | `swap_exact_tokens_for_tokens` | [`1887a5c6`](https://stellar.expert/explorer/testnet/tx/1887a5c6e8515e725f0426f406ac88fec63c95565c9dc31a2449911d5ff12edb) | `#8` [`ad21da43`](https://stellar.expert/explorer/testnet/tx/ad21da43a1802416999f8db377369731b61b3b1276049a2330ef0966154745de), `#11` [`1c677f94`](https://stellar.expert/explorer/testnet/tx/1c677f94840551411945ae227c89dd13158e99380099a470b7c72bb610bd9677) |
 | 25 | three wallets, their switch and its stop card open in one transaction | `run` | [`ffd73822`](https://stellar.expert/explorer/testnet/tx/ffd73822388ed2f4803fa46d2068b8fd0d03809ba620ffcaaa9603ba50b1806e) |  |
 | 26 | the ML-DSA-65 key that set the fleet up hands over to the one that runs it | `pq_rotate_guardian` | [`38a2b8b4`](https://stellar.expert/explorer/testnet/tx/38a2b8b471f65401e1e6dcf7581e8830c254b027dcaf10a1c8dd6f4593b4c0e8) |  |
+| 27 | an OpenZeppelin account with an agent that could do anything gets dollar limits and a stop card in one transaction | `run` | [`b1c55dea`](https://stellar.expert/explorer/testnet/tx/b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b) | `#7` [`d31402f3`](https://stellar.expert/explorer/testnet/tx/d31402f3d6d090bd2b41a8e3c0f89f7f869377703e777e0aae7ed3bec0ae9e4b), `#8` [`1d8e6e23`](https://stellar.expert/explorer/testnet/tx/1d8e6e236b21835341eb6cb906e46a3f11271e0b927b3cc1eba0a32581fa6c4e), `#3` [`ac1b1870`](https://stellar.expert/explorer/testnet/tx/ac1b1870091c5b16c3d89e8b09b50bde4ce4004563b63b0b2f34803ce971df97) |
 <!-- /proofs -->
 
 The deposits, token registrations and policies that set the vaults up are in `recentTxs` of the same file. The control vault for the host bug was opened by [`50e11790...`](https://stellar.expert/explorer/testnet/tx/50e11790186ce935a53f42f4bb7ddf84f12a2a78f05f8f1466c58bab8d231b71).
@@ -219,6 +224,7 @@ Fees that the network charged for these transactions, read from Horizon. On Test
 | Withdraw from the cold bucket | 0.00240 | ML-DSA-65 | [`73088b05`](https://stellar.expert/explorer/testnet/tx/73088b052ccd4e305d8755553295b8b9ffd68ddd8e69f4fbd22c188b79b27941) |
 | Stop 101 vaults | 0.00180 | ML-DSA-65 | [`8562e953`](https://stellar.expert/explorer/testnet/tx/8562e953fec49d1478e42a9cd05fea00db3b1ae48db5cdc3ea5faf8baf46be24) |
 | Stop every wallet of one owner | 0.00160 | ML-DSA-65 | [`338bf99a`](https://stellar.expert/explorer/testnet/tx/338bf99a0dc1ab251c413d16affbe8fae349e27d6602e9fb40dde106f36ef0e9) |
+| Put limits and a stop card on an account that was there before | 0.03545 | the account's owner | [`b1c55dea`](https://stellar.expert/explorer/testnet/tx/b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b) |
 | Stop everything with the card | 0.00041 | nobody: the secret on the paper | [`50c8fd2b`](https://stellar.expert/explorer/testnet/tx/50c8fd2b0627db60da471bd1995f5d137c13bb3363c8c42ca5a783c50980bd79) |
 | Settle a stream of 10 tokens | 0.00086 | the buyer's vouchers | [`fadd69d8`](https://stellar.expert/explorer/testnet/tx/fadd69d85de014b862fb57a4ea3b04502b3a0ce37a1d0a5138b4557e90f876d5) |
 <!-- /costs -->
@@ -234,6 +240,13 @@ At 0.12 USD per XLM (the oracle price on 25 December 2026), a guarded agent paym
 - **During lockdown:** Vault Alpha `is_lockdown_image() == true`, `agent_spend` fails with `#100 LockdownError::FleetEmergencyLockdown`, a payment of the x402 vault fails with `#24 TreasuryError::FleetLockedDown`, read-only views stay available.
 - **Red-team simulations:** 10,000 XLM spend -> `#13 PerTxCapExceeded`; unlisted recipient -> `#10 RecipientNotAllowlisted`; unknown feed -> `#4 GuardError::InsufficientQuorum`; vault token-symbol spoof -> `#21 InvalidAssetSymbol`; channel token-symbol spoof (USDC priced as XLM) -> `#18 ChannelError::InvalidAssetSymbol`.
 - **TTL (`pnpm extend:ttl`):** 365 tracked entries (114 contract instances, 12 WASM codes and 239 data entries: balances, policies, token symbols, registry slots) are live to at least ledger 7,493,701 (about 61 days, late February 2027), extended in 21 `ExtendFootprintTTL` transactions for 151.8 XLM of rent.
+
+## Other Uses
+
+The README describes the buyer Parsec is made for: a team whose agents spend money. The same contracts also serve two others.
+
+- **DAOs and fintechs with multi-vault custody.** One fleet lockdown key freezes every vault in one ledger; a separate offline custody key controls withdrawals and policies, and every vault can detach from a proposed upgrade during its 14-day timelock.
+- **API sellers that charge AI agents per token or per call.** A buyer locks a USD-capped deposit in `parsec-channel`, signs one Ed25519 voucher per token off-chain, and the seller settles the last voucher in one transaction into a `W...` sub-account.
 
 ## How to Run
 
@@ -277,6 +290,7 @@ node scripts/prove-budgets.mjs               # Proofs #19 to #21: shared cap, he
 node scripts/prove-hidden-limits.mjs         # Proof #22: a payee shown with a zero-knowledge proof
 node scripts/prove-alarm-drill.mjs           # Proof #23: the alarm, on the contract for drills
 node scripts/prove-usd-policy.mjs            # Proof #24: dollar limits on an OpenZeppelin account, with a swap
+node scripts/prove-existing-account.mjs      # Proof #27: limits and a stop card on an account that was there before
 node scripts/prove-three-wallets.mjs         # Proof #25: three wallets in one transaction
 node scripts/prove-p30-bug-controls.mjs      # P30 control experiments
 pnpm extend:ttl                              # instances, WASM codes, live data to >= 1,050,000 ledgers; sponsor >= 5,000 XLM
@@ -286,7 +300,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 254 Rust tests (101 treasury, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 9 stop card, 9 dollar policy, 4 batch, 3 hidden limits, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 662 TypeScript tests (199 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 333 `@parsec/api`, 69 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 24/24 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 254 Rust tests (101 treasury, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 9 stop card, 9 dollar policy, 4 batch, 3 hidden limits, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 688 TypeScript tests (207 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 343 `@parsec/api`, 77 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 25/25 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:
@@ -328,7 +342,7 @@ The same 10 tools are available remotely at `POST /mcp` (`{"type": "http", "url"
   ```bash
   curl -s -X POST http://127.0.0.1:8787/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
   ```
-- **Agent discovery:** `GET /llms.txt`, `GET /skill.md`, `GET /.well-known/parsec.json` (contracts, MCP catalog, MPP pricing, endpoints), `GET /api/audit-log` and `/api/audit-log.csv` (the 26 numbered proofs, session events and recent RPC events). The MCP catalog, CLI help and well-known document come from one shared catalog in `@parsec/sdk`.
+- **Agent discovery:** `GET /llms.txt`, `GET /skill.md`, `GET /.well-known/parsec.json` (contracts, MCP catalog, MPP pricing, endpoints), `GET /api/audit-log` and `/api/audit-log.csv` (the 27 numbered proofs, session events and recent RPC events). The MCP catalog, CLI help and well-known document come from one shared catalog in `@parsec/sdk`.
 - **Signed webhooks:** blocked spends (`policy.cap_exceeded`, `policy.recipient_not_allowlisted`), red-team blocks and fleet lockdown / restore emit events signed with `X-Parsec-Signature-256: sha256=<HMAC-SHA256>` (`PARSEC_WEBHOOK_SECRET` or a per-process key). Routes: `GET /api/webhooks/events`, `POST /api/webhooks/verify`, `POST /api/webhooks/test`.
 - **Live stats and heartbeat:** `pnpm heartbeat` appends SHA-256 fingerprinted read-only guard runs to [`deployments/live-runs.json`](../deployments/live-runs.json) (8 checks per run, including the pinned guardian commitments). `GET /api/stats` (SHA-256 sealed), `POST /api/stats/check`, `GET /api/snapshot`; `/?view=stats` re-derives the hash in the browser. The committed log holds 60 runs, all 8/8 PASS; the latest 15 ran against the current fleet at ledgers 6,428,404 to 6,428,422 (XLM $0.1202, USDC $0.9997).
 - **Mission Control extras:** CAP-84 Sub-Account Studio (W... encoder, decoder, QR, 70/20/10 preview), Plain / Technical modes (`?mode=plain|technical`), Fleet Exposure & Rent Savings Calculator, in-browser ML-DSA benchmark and Policy Builder (ML-DSA loaded on demand).

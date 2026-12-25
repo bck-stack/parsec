@@ -1,6 +1,6 @@
 import type { MissionTab } from "./copy.js";
 
-const PAGES = ["check", "card", "address", "alarm"] as const;
+const PAGES = ["check", "card", "address", "alarm", "protect"] as const;
 export type AppView = { view: "main" | "stats" | "tools" | (typeof PAGES)[number]; snapshot: string | null };
 
 /** Public `?tab=` deep-link names (used by the Telegram bot's Mini App buttons) and the tab each opens. */

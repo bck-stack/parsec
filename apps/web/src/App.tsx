@@ -17,6 +17,7 @@ const tools = () => import("./components/tools.js");
 const AddressCheck = lazy(async () => ({ default: (await tools()).AddressCheck }));
 const CardForYourContract = lazy(async () => ({ default: (await tools()).CardForYourContract }));
 const LedgerCheck = lazy(async () => ({ default: (await tools()).LedgerCheck }));
+const ProtectAccount = lazy(async () => ({ default: (await tools()).ProtectAccount }));
 const SignatureAlarm = lazy(async () => ({ default: (await tools()).SignatureAlarm }));
 const StatsView = lazy(async () => ({ default: (await tools()).StatsView }));
 const ToolsView = lazy(async () => ({ default: (await tools()).ToolsView }));
@@ -99,8 +100,8 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const openView = (view: AppView["view"], snapshot: string | null = null) => {
-    writeUrl({ view: view === "main" ? null : view, snapshot, ...(view === "tools" ? {} : { tab: null }), address: null, agent: null }, true);
+  const openView = (view: AppView["view"], snapshot: string | null = null, address: string | null = null) => {
+    writeUrl({ view: view === "main" ? null : view, snapshot, ...(view === "tools" ? {} : { tab: null }), address, agent: null }, true);
     setAppView({ view, snapshot });
     window.scrollTo({ top: 0 });
   };
@@ -126,7 +127,11 @@ export default function App() {
         </main>
       ) : appView.view === "address" ? (
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-          <AddressCheck state={state} onBack={() => openView("main")} />
+          <AddressCheck state={state} onBack={() => openView("main")} onProtect={(id) => openView("protect", null, id)} />
+        </main>
+      ) : appView.view === "protect" ? (
+        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+          <ProtectAccount state={state} onBack={() => openView("main")} />
         </main>
       ) : appView.view === "alarm" ? (
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
@@ -165,6 +170,13 @@ export default function App() {
           plain={mode === "plain"}
           onRestore={() => void orders.restore()}
         />
+
+        <p className="px-1 text-sm text-slate-300">
+          Your agent already has an account?{" "}
+          <button type="button" className="font-medium text-[#F59E0B] underline" onClick={() => openView("protect")} data-testid="open-protect-view">
+            Keep it, and add the limits to it
+          </button>
+        </p>
 
         <div className="grid gap-4 md:grid-cols-2">
           {QUESTIONS.map(({ view, title, text, open }) => (

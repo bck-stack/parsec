@@ -34,7 +34,7 @@ describe("LedgerCheck", () => {
     expect(screen.getByText("Loading the list of claims...")).toBeTruthy();
     rerender(show());
     rerender(show({ ...state }));
-    await waitFor(() => expect(summary()).toMatch(/^87 of 87 confirmedIncluding the 21 payments that had to fail/));
+    await waitFor(() => expect(summary()).toMatch(/^96 of 96 confirmedIncluding the 24 payments that had to fail/));
     expect(sdk.checkClaims).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("ledger-check-code").textContent).toContain("47,021 bytes");
   });
@@ -42,7 +42,7 @@ describe("LedgerCheck", () => {
   it("shows what is not as claimed apart from what Stellar did not answer", async () => {
     answer((i) => (i === 0 ? "wrong" : i === 1 ? "unanswered" : "confirmed"));
     render(show());
-    await waitFor(() => expect(summary()).toMatch(/^85 of 87 confirmed1 not as claimed\. 1 without an answer/));
+    await waitFor(() => expect(summary()).toMatch(/^94 of 96 confirmed1 not as claimed\. 1 without an answer/));
     expect(screen.getByText("Not so")).toBeTruthy();
     expect(screen.getByText("No answer")).toBeTruthy();
     expect(screen.getByText("problem 0")).toBeTruthy();

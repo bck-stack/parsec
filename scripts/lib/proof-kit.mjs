@@ -9,6 +9,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   StellarSdk,
+  accountCallToSign,
+  addRuleCall,
   buildOpeningOrders,
   buildSwitchAction,
   buildVaultAction,
@@ -16,6 +18,8 @@ import {
   computeDeployedContractId,
   generatePqKeypair,
   signPqAction,
+  signerScVal,
+  transferCall,
 } from "../../packages/sdk/dist/index.js";
 import { patientServer } from "./patient-server.mjs";
 
@@ -212,63 +216,32 @@ export async function openKit({ stopCardId: otherCards } = {}) {
   const openZeppelinAccount = async (policies, { anyCall = false } = {}) => {
     const verifier = await create(await upload(wasm("multisig_ed25519_verifier_example.wasm")), []);
     const [accountOwner, agent] = [Keypair.random(), Keypair.random()];
-    const signerOf = (kp) => xdr.ScVal.scvVec([symbol("External"), address(verifier.contractId), xdr.ScVal.scvBytes(kp.rawPublicKey())]);
-    const account = await create(await upload(wasm("multisig_account_example.wasm")), [xdr.ScVal.scvString("owner"), xdr.ScVal.scvVec([signerOf(accountOwner)]), xdr.ScVal.scvMap([])]);
+    const signerOf = (kp) => ({ kind: "key", verifier: verifier.contractId, publicKeyHex: bytesToHex(kp.rawPublicKey()) });
+    const account = await create(await upload(wasm("multisig_account_example.wasm")), [xdr.ScVal.scvString("owner"), xdr.ScVal.scvVec([signerScVal(signerOf(accountOwner))]), xdr.ScVal.scvMap([])]);
     const id = account.contractId;
 
-    /** `fn(args)` on `contract`, authorized by the account under one of its rules. */
-    const authorized = async (kp, rule, contract, fn, args, inner = []) => {
-      const nonce = xdr.Int64.fromString(crypto.randomBytes(8).readBigInt64BE().toString());
-      const signatureExpirationLedger = (await server.getLatestLedger()).sequence + 60;
-      const invocation = ([contract, functionName, args], subInvocations) =>
-        new xdr.SorobanAuthorizedInvocation({
-          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-            new xdr.InvokeContractArgs({ contractAddress: Address.fromString(contract).toScAddress(), functionName, args })
-          ),
-          subInvocations,
-        });
-      const rootInvocation = invocation([contract, fn, args], inner.map((call) => invocation(call, [])));
-      const payload = hash(
-        Buffer.from(
-          xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(
-            new xdr.HashIdPreimageSorobanAuthorization({ networkId: hash(Buffer.from(networkPassphrase)), nonce, signatureExpirationLedger, invocation: rootInvocation })
-          ).toXDR()
-        )
-      );
-      const ruleIds = xdr.ScVal.scvVec([rule, ...inner.map(() => rule)].map((r) => xdr.ScVal.scvU32(r)));
-      const digest = hash(Buffer.from(struct({ account: address(id), context_rule_ids: ruleIds, signature_payload: xdr.ScVal.scvBytes(payload) }).toXDR()));
-      const signers = xdr.ScVal.scvMap([new xdr.ScMapEntry({ key: signerOf(kp), val: xdr.ScVal.scvBytes(kp.sign(digest)) })]);
-      const auth = new xdr.SorobanAuthorizationEntry({
-        credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-          new xdr.SorobanAddressCredentials({
-            address: Address.fromString(id).toScAddress(),
-            nonce,
-            signatureExpirationLedger,
-            signature: struct({ context_rule_ids: ruleIds, signers }),
-          })
-        ),
-        rootInvocation,
-      });
+    /** `call`, authorized by the account under one of its rules. */
+    const authorized = async (kp, ruleId, call, inner = []) => {
+      const validUntilLedger = (await server.getLatestLedger()).sequence + 60;
+      const asked = accountCallToSign({ networkPassphrase, accountId: id, ruleId, signers: [signerOf(kp)], call, inner, validUntilLedger });
+      const auth = asked.signed(asked.requests.map((r) => kp.sign(Buffer.from(r.digest))));
       const nonceKey = xdr.LedgerKey.contractData(
         new xdr.LedgerKeyContractData({
           contract: Address.fromString(id).toScAddress(),
-          key: xdr.ScVal.scvLedgerKeyNonce(new xdr.ScNonceKey({ nonce })),
+          key: xdr.ScVal.scvLedgerKeyNonce(new xdr.ScNonceKey({ nonce: auth[0].credentials.address.nonce })),
           durability: xdr.ContractDataDurability.temporary,
         })
       );
-      return { op: Operation.invokeContractFunction({ contract, function: fn, args, auth: [auth] }), nonceKey };
+      return { op: Operation.invokeContractFunction({ contract: call.contract, function: call.method, args: call.args, auth }), nonceKey };
     };
     /** Something the owner of the account does, under rule 0. */
-    const byOwner = async (contract, fn, args) => submit((await authorized(accountOwner, 0, contract, fn, args)).op);
+    const byOwner = async (contract, method, args) => submit((await authorized(accountOwner, 0, { contract, method, args })).op);
 
-    const kind = xdr.ScVal.scvVec(anyCall ? [symbol("Default")] : [symbol("CallContract"), address(xlmSacId)]);
-    const attached = xdr.ScVal.scvMap(
-      [...policies].sort(([a], [b]) => Buffer.compare(StellarSdk.StrKey.decodeContract(a), StellarSdk.StrKey.decodeContract(b))).map(([contract, val]) => new xdr.ScMapEntry({ key: address(contract), val }))
-    );
-    await byOwner(id, "add_context_rule", [kind, xdr.ScVal.scvString("agent"), xdr.ScVal.scvVoid(), xdr.ScVal.scvVec([signerOf(agent)]), attached]);
+    const rule = addRuleCall(id, { name: "agent", signers: [signerOf(agent)], policies, ...(anyCall ? {} : { onlyContract: xlmSacId }) });
+    await byOwner(rule.contract, rule.method, rule.args);
     await submit(call(xlmSacId, "transfer", [address(sponsor.publicKey()), address(id), i128(50_000_000n)]));
 
-    const payment = (amount = PAYMENT_STROOPS) => authorized(agent, 1, xlmSacId, "transfer", [address(id), address(merchant), i128(amount)]);
+    const payment = (amount = PAYMENT_STROOPS) => authorized(agent, 1, transferCall(xlmSacId, id, merchant, amount));
     /** Nonce and footprint of the last call that went through: a refused one touches the same entries. */
     let passed = null;
     return {
@@ -277,7 +250,7 @@ export async function openKit({ stopCardId: otherCards } = {}) {
       byOwner,
       payment,
       /** A call of the agent under its own rule; `inner` are the calls that `contract` makes for it. */
-      byAgent: (contract, fn, args, inner) => authorized(agent, 1, contract, fn, args, inner),
+      byAgent: (contract, method, args, inner = []) => authorized(agent, 1, { contract, method, args }, inner.map(([c, m, a]) => ({ contract: c, method: m, args: a }))),
       async pay(planned = payment()) {
         const p = await planned;
         const tx = await server.prepareTransaction(await build(p.op));

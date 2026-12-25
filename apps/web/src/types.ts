@@ -64,6 +64,8 @@ export interface ParsecState {
     redstoneAdapterId?: string;
     xlmSacId: string;
     usdcSacId: string;
+    usdPolicyId?: string;
+    stopCardId?: string;
     reflectorOracleId: string;
   };
   wasmHashes?: {

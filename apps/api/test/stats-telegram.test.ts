@@ -469,8 +469,10 @@ describe("Telegram command replies (no live token)", () => {
     expect(blocked.text.startsWith("<b>BLOCKED · TreasuryError::PerTxCapExceeded (#13)</b>")).toBe(true);
     expect(blocked.text).toContain("Amount      <code>20 XLM</code>");
     expect(blocked.text).toContain("Rejected on-chain (ContractError #13)");
-    const missing = await buildTelegramReply("/check", deps());
-    expect(missing.text).toContain("Missing amount");
+    const bare = await buildTelegramReply("/check", deps());
+    expect(bare.text).toContain("Amount      <code>20 XLM</code>");
+    expect(bare.text).toContain("This is an example. Ask about your own amount: /check 2");
+    expect(blocked.text).not.toContain("example");
     const bad = await buildTelegramReply("/check lots", deps());
     expect(bad.text).toContain("is not an XLM amount");
   });

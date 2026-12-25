@@ -487,6 +487,11 @@ const checkKeyboard = (deps: TelegramBotDeps) =>
   keyboard([[miniAppButton(deps, "Open Red-Team Console", { tab: "redteam" })], [cb("Test 2 XLM", "cb:check:2"), cb("Test 20 XLM", "cb:check:20")]]);
 
 async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
+  if (args.length === 0) {
+    // Telegram's command menu sends /check without an amount: that answers with an example.
+    const shown = await checkCard(deps, ["20"]);
+    return { ...shown, text: `${shown.text}\n\n<i>This is an example. Ask about your own amount: /check 2</i>` };
+  }
   const parsed = parseCheckAmount(args);
   if (!parsed.ok) return { text: `<b>INVALID AMOUNT</b>\n${escapeHtml(parsed.error)}`, replyMarkup: checkKeyboard(deps) };
   const r = await deps.simulateSpend({ amountXlm: parsed.amountXlm });

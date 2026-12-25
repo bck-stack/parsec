@@ -124,7 +124,7 @@ pub enum SwitchError {
     ArithmeticOverflow = 3,
     /// The owner has frozen every account that follows this switch.
     Frozen = 4,
-    /// This is the rule's only policy, and not every signer of the rule has signed.
+    /// Not every signer of the rule has signed.
     SignerMissing = 5,
     AlreadyAttached = 6,
     NotAttached = 7,
@@ -401,8 +401,8 @@ impl ParsecKillSwitch {
 
 /// The switch as a policy of an OpenZeppelin smart account. Attaching it never changes who has to
 /// sign. A rule without policies needs all of its signers, but once a rule has a policy, only its
-/// policies decide. So as the only policy the switch asks for every signer itself, and next to
-/// other policies (a threshold, a spending limit) it leaves that to them.
+/// policies decide. So the switch asks for every signer itself. It does that next to other policies
+/// as well, because it cannot know whether one of them looks at the signers.
 #[contractimpl]
 impl Policy for ParsecKillSwitch {
     /// The switch needs no settings: pass void.
@@ -424,9 +424,8 @@ impl Policy for ParsecKillSwitch {
         {
             panic_with_error!(env, SwitchError::NotUnderSwitch);
         }
-        if context_rule.policies.len() <= 1
-            && (authenticated_signers.is_empty()
-                || authenticated_signers.len() < context_rule.signers.len())
+        if authenticated_signers.is_empty()
+            || authenticated_signers.len() < context_rule.signers.len()
         {
             panic_with_error!(env, SwitchError::SignerMissing);
         }

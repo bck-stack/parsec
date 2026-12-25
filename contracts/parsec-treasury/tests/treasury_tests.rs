@@ -4257,3 +4257,45 @@ fn test_a_helper_keeps_to_the_customer_numbers_of_its_agent() {
         );
     }
 }
+
+/// A fooled agent may have hired a thief. What the guardian does against the agent has to hold
+/// against that helper too, also after the agent is let in again.
+#[test]
+fn test_a_stop_or_a_revocation_ends_every_helper_for_good() {
+    let f = setup_fixture();
+    let (boss, shop) = setup_agent_key(&f, true);
+    let own = f.treasury.get_agent_policy(&boss.address).unwrap();
+    let helper = agent_key(&f.env, 21);
+    let policy = helper_policy(&f, &helper.address, &shop);
+    let gone = Err(Ok(TreasuryError::AgentRevokedOrExpired));
+    f.treasury.set_helper(&boss.address, &policy);
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000), Ok(()));
+
+    let sig = sign_action(&f, b"rev_agent", &boss.address.clone().to_xdr(&f.env), 1);
+    f.treasury.pq_revoke_agent(&boss.address, &1, &sig);
+    let sig = sign_set_agent(&f.env, &f.treasury_id, f.guardian_seed, &own, 2);
+    f.treasury.pq_set_agent_policy(&own, &2, &sig);
+    assert_eq!(key_pays(&f, &boss, &shop, 1_000), Ok(()));
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000), gone);
+    assert_eq!(f.treasury.get_employer(&helper.address), None);
+
+    // The agent can hire again, and a stop ends that as well.
+    f.treasury.set_helper(&boss.address, &policy);
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000), Ok(()));
+    let sig = sign_action(
+        &f,
+        b"lockdown",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"),
+        3,
+    );
+    f.treasury.pq_activate_lockdown(&3, &sig);
+    let sig = sign_action(
+        &f,
+        b"unlock",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_OFF"),
+        4,
+    );
+    f.treasury.pq_lift_lockdown(&4, &sig);
+    assert_eq!(key_pays(&f, &boss, &shop, 1_000), Ok(()));
+    assert_eq!(key_pays(&f, &helper, &shop, 1_000), gone);
+}

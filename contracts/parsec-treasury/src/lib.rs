@@ -83,8 +83,21 @@ pub enum DataKey {
     SharesBudget,
     /// What the vault pays whoever reports this agent's key as leaked.
     LeakRewardFor(Address),
-    /// The agent that shares its own budget with this one.
+    /// The agent that shares its own budget with this one ([`Employment`]).
     HiredBy(Address),
+    /// Counts how often the guardian revoked this agent.
+    Revocations(Address),
+}
+
+/// Why a helper may pay. A stop of the vault or a revocation of the agent moves one of the two
+/// counts, which ends every helper hired before: a fooled agent may have hired a thief, and that
+/// key must not come back when the agent does.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Employment {
+    pub agent: Address,
+    pub approval_epoch: u64,
+    pub revocations: u32,
 }
 
 /// Money set aside for whoever reports an agent's leaked key.
@@ -660,16 +673,30 @@ fn live_policy(env: &Env, agent: &Address) -> Result<AgentPolicy, TreasuryError>
 /// The agent whose budget `who` pays from, with its policy, when `who` is a helper. A helper stops
 /// together with the agent that hired it.
 fn employer(env: &Env, who: &Address) -> Result<Option<(Address, AgentPolicy)>, TreasuryError> {
-    let hired_by: Option<Address> = env
+    let hired: Option<Employment> = env
         .storage()
         .persistent()
         .get(&DataKey::HiredBy(who.clone()));
-    match hired_by {
-        Some(agent) => {
-            let policy = live_policy(env, &agent)?;
-            Ok(Some((agent, policy)))
+    match hired {
+        Some(job) if job == employment(env, &job.agent) => {
+            let policy = live_policy(env, &job.agent)?;
+            Ok(Some((job.agent, policy)))
         }
+        Some(_) => Err(TreasuryError::AgentRevokedOrExpired),
         None => Ok(None),
+    }
+}
+
+/// What `agent` can offer a helper at this moment.
+fn employment(env: &Env, agent: &Address) -> Employment {
+    Employment {
+        agent: agent.clone(),
+        approval_epoch: approval_epoch(env),
+        revocations: env
+            .storage()
+            .persistent()
+            .get(&DataKey::Revocations(agent.clone()))
+            .unwrap_or(0),
     }
 }
 
@@ -785,6 +812,12 @@ fn end_employment(env: &Env, agent: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::HiredBy(agent.clone()));
+}
+
+/// Ends every helper this agent hired so far.
+fn dismiss_helpers(env: &Env, agent: &Address) {
+    let revocations = employment(env, agent).revocations.saturating_add(1);
+    put_persistent(env, &DataKey::Revocations(agent.clone()), &revocations);
 }
 
 fn verify_and_advance_pq_nonce(
@@ -1509,6 +1542,9 @@ impl ParsecTreasury {
 
         put_agent(&env, &policy);
         end_employment(&env, &policy.agent);
+        if policy.revoked {
+            dismiss_helpers(&env, &policy.agent);
+        }
         Ok(())
     }
 
@@ -1528,8 +1564,10 @@ impl ParsecTreasury {
             return Err(TreasuryError::DelegateNotAuthorized);
         }
         let hired_key = DataKey::HiredBy(who.clone());
-        let hired_by: Option<Address> = storage.get(&hired_key);
-        if storage.has(&DataKey::AgentPolicyKey(who.clone())) && hired_by != Some(agent.clone()) {
+        let mine = storage
+            .get::<_, Employment>(&hired_key)
+            .is_some_and(|job| job.agent == agent);
+        if storage.has(&DataKey::AgentPolicyKey(who.clone())) && !mine {
             return Err(TreasuryError::NotYourHelper);
         }
         if helper.daily_usd_cap_e7 < 0 || helper.per_tx_usd_cap_e7 < 0 {
@@ -1544,7 +1582,7 @@ impl ParsecTreasury {
             return Err(TreasuryError::BeyondOwnBudget);
         }
         put_agent(&env, &helper);
-        put_persistent(&env, &hired_key, &agent);
+        put_persistent(&env, &hired_key, &employment(&env, &agent));
         HelperSetEvent {
             agent,
             helper: who,
@@ -1557,9 +1595,10 @@ impl ParsecTreasury {
         Ok(())
     }
 
-    /// The agent whose budget this one shares, if it is a helper.
+    /// The agent whose budget this one shares, while it may pay as its helper.
     pub fn get_employer(env: Env, helper: Address) -> Option<Address> {
-        env.storage().persistent().get(&DataKey::HiredBy(helper))
+        let hired = employer(&env, &helper).ok()?;
+        hired.map(|(agent, _)| agent)
     }
 
     pub fn pq_revoke_agent(
@@ -1581,6 +1620,7 @@ impl ParsecTreasury {
         }
         put_persistent(&env, &DataKey::DelegateSigner(agent.clone()), &false);
         end_employment(&env, &agent);
+        dismiss_helpers(&env, &agent);
         Ok(())
     }
 
@@ -1825,6 +1865,7 @@ impl ParsecTreasury {
         put_persistent(&env, &policy_key, &policy);
         put_persistent(&env, &DataKey::DelegateSigner(agent.clone()), &false);
         end_employment(&env, &agent);
+        dismiss_helpers(&env, &agent);
         let reward_key = DataKey::LeakRewardFor(agent.clone());
         let reward: Option<LeakReward> = storage.get(&reward_key);
         if let Some(LeakReward { token, amount }) = &reward {

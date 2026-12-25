@@ -71,7 +71,7 @@ pub enum CardError {
     NotStopped = 4,
     /// This secret has already been shown on the ledger.
     CardUsed = 5,
-    /// This is the rule's only policy, and not every signer of the rule has signed.
+    /// Not every signer of the rule has signed.
     SignerMissing = 6,
     /// A signer under a guarded rule may not change the card, the account's rules or an allowance.
     NotUnderCard = 7,
@@ -212,10 +212,9 @@ impl Policy for ParsecStopCard {
             }
         }
         // A rule without policies needs all of its signers. Once it has a policy, only its policies
-        // decide, so as the only one this asks for every signer itself.
-        if context_rule.policies.len() <= 1
-            && (authenticated_signers.is_empty()
-                || authenticated_signers.len() < context_rule.signers.len())
+        // decide, and this one cannot know whether another looks at the signers. So it always asks.
+        if authenticated_signers.is_empty()
+            || authenticated_signers.len() < context_rule.signers.len()
         {
             panic_with_error!(env, CardError::SignerMissing);
         }

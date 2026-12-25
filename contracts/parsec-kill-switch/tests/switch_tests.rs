@@ -284,7 +284,7 @@ impl WordVerifier {
     }
 }
 
-/// Another policy of the account's owner, such as a threshold: here it accepts any signer.
+/// A policy that decides about something else and leaves the signers to others.
 #[contract]
 pub struct AnySigner;
 
@@ -373,10 +373,12 @@ fn attaching_the_switch_never_changes_who_has_to_sign() {
         assert!(authorizes(&env, account, &[0, 1]));
     }
 
-    // Next to another policy, that policy decides.
+    // Nor next to a policy that does not look at the signers.
     let other = env.register(AnySigner, ());
     let both = oz_account(&env, 2, &[&s.address, &other]);
-    assert!(authorizes(&env, &both, &[1]));
+    assert!(!authorizes(&env, &both, &[]));
+    assert!(!authorizes(&env, &both, &[1]));
+    assert!(authorizes(&env, &both, &[0, 1]));
     assert!(turn(&env, &s, OWNER, true, 0));
     assert!(!authorizes(&env, &both, &[0, 1]));
 }
@@ -463,6 +465,29 @@ fn the_card_stops_every_vault_and_only_the_owner_with_a_new_card_opens_again() {
     );
     cards.stop(&s.address, &new_paper);
     assert!(a.is_frozen());
+}
+
+/// Two policies that both look for a signature must not leave it to each other.
+#[test]
+fn an_account_with_the_switch_and_a_card_still_needs_its_signer() {
+    let env = Env::default();
+    let s = switch(&env);
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let verifier = env.register(WordVerifier, ());
+    let signer = Signer::External(verifier, Bytes::from_array(&env, &[0; 32]));
+    let (paper, hash) = secret(&env, 9);
+    let mut attached: Map<Address, Val> = Map::new(&env);
+    attached.set(s.address.clone(), ().into_val(&env));
+    attached.set(cards.address.clone(), hash.into_val(&env));
+    let account = env.register(OzAccount, (vec![&env, signer.clone()], attached));
+    let oz = Oz {
+        account: account.clone(),
+        signers: std::vec![signer],
+    };
+    assert!(!authorizes(&env, &oz, &[]));
+    assert!(authorizes(&env, &oz, &[0]));
+    cards.stop(&account, &paper);
+    assert!(!authorizes(&env, &oz, &[0]));
 }
 
 #[test]

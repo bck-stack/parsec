@@ -6,12 +6,16 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/archivo/wdth.css";
 import "./index.css";
 import App from "./App.js";
+import { StopPage } from "./components/StopCard.js";
 import { installErrorReporting } from "./monitoring.js";
+import { openedCard } from "./stopCard.js";
 
 installErrorReporting();
 
+const card = openedCard();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {card ? <StopPage {...card} /> : <App />}
   </StrictMode>
 );

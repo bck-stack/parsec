@@ -173,6 +173,7 @@ export function buildWellKnown(deployment: DeploymentInfo, origin: string) {
       channel: contracts.channelId,
       ...(contracts.redstoneAdapterId ? { redstoneAdapter: contracts.redstoneAdapterId } : {}),
       ...(contracts.batchId ? { batch: contracts.batchId } : {}),
+      ...(contracts.stopCardId ? { stopCard: contracts.stopCardId } : {}),
       ...(contracts.x402VaultId ? { x402Vault: contracts.x402VaultId } : {}),
       ...(contracts.fleetVaults ? { fleetVaults: contracts.fleetVaults } : {}),
       vaults: contracts.treasuryVaults.map((id, i) => ({ name: VAULT_NAMES[i] ?? `Vault ${i + 1}`, contractId: id })),

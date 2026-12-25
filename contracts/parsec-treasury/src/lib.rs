@@ -1,9 +1,10 @@
 #![no_std]
 
 use parsec_types::{
-    add_to_window, build_pq_action_message, bump_instance_ttl, bump_persistent_ttl, hash_bytes,
-    spent_in_window, verify_pq_commitment_and_sig, AgentPolicy, Asset, Bucket, FleetFreezeClient,
-    KeySignature, PqKeyCommitment, PqSignaturePayload, PriceGuardClient, SpendWindow, SplitRule,
+    add_to_window, build_leak_report_message, build_pq_action_message, bump_instance_ttl,
+    bump_persistent_ttl, hash_bytes, spent_in_window, verify_pq_commitment_and_sig, AgentPolicy,
+    Asset, Bucket, FleetFreezeClient, KeySignature, PqKeyCommitment, PqSignaturePayload,
+    PriceGuardClient, SharedBudgetClient, SpendWindow, SplitRule,
 };
 use soroban_sdk::{
     address_payload::AddressPayload,
@@ -73,6 +74,23 @@ pub enum DataKey {
     /// A payment the guardian approved beyond the agent's limits, by its hash. Holds the last
     /// second it is good for and disappears when the payment is made.
     ApprovedPayment(BytesN<32>),
+    /// Every registered token, so a stop can end what is pending in each of them.
+    Tokens,
+    /// Counts the times pending payments were cancelled. Part of the hash of an approved payment,
+    /// so one step makes every earlier approval unreachable.
+    ApprovalEpoch,
+    /// The switch this vault follows also counts its payments against the owner's shared cap.
+    SharesBudget,
+    /// What the vault pays whoever reports this agent's key as leaked.
+    LeakRewardFor(Address),
+}
+
+/// Money set aside for whoever reports an agent's leaked key.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeakReward {
+    pub token: Address,
+    pub amount: i128,
 }
 
 #[contracttype]
@@ -204,6 +222,42 @@ pub struct FleetSetEvent {
     pub nonce: u64,
 }
 
+/// Everything that was still open when the vault was stopped is void.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCancelledEvent {
+    pub epoch: u64,
+    /// Allowances that could still have pulled money, now ended.
+    pub allowances_ended: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BudgetSharedEvent {
+    pub shares: bool,
+    pub nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeakRewardSetEvent {
+    #[topic]
+    pub agent: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub nonce: u64,
+}
+
+/// The holder of an agent's key said it leaked. The agent is stopped and the reward is paid.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeyLeakReportedEvent {
+    #[topic]
+    pub agent: Address,
+    pub finder: Address,
+    pub reward: Option<LeakReward>,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -242,6 +296,11 @@ pub enum TreasuryError {
     /// The address given as the freeze switch does not answer `is_lockdown_active`.
     FleetNotReadable = 28,
     TooManyPayeeIds = 29,
+    /// The payment does not fit in what all wallets of the owner may spend together, or the switch
+    /// did not count it.
+    SharedCapExceeded = 30,
+    /// Pending payments are cancelled by anybody, but only while the vault is stopped.
+    NotFrozen = 31,
 }
 
 #[contract]
@@ -440,6 +499,89 @@ fn ensure_not_frozen(env: &Env) -> Result<(), TreasuryError> {
     Ok(())
 }
 
+/// Counts a payment against the cap that all wallets of the owner share, when this vault does.
+fn charge_shared_budget(env: &Env, usd_e7: i128) -> Result<(), TreasuryError> {
+    let storage = env.storage().instance();
+    if !storage.get(&DataKey::SharesBudget).unwrap_or(false) {
+        return Ok(());
+    }
+    let switch: Option<Address> = storage.get(&DataKey::FleetManager).unwrap_or(None);
+    // No switch, no other wallet to share a cap with.
+    let Some(switch) = switch else {
+        return Ok(());
+    };
+    match SharedBudgetClient::new(env, &switch).try_charge(&env.current_contract_address(), &usd_e7)
+    {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(TreasuryError::SharedCapExceeded),
+    }
+}
+
+/// Makes everything void that was open before a stop: payments the guardian approved but the agent
+/// has not made, and allowances that somebody could still pull. What an allowance had left goes
+/// back to `ColdPq`. A token that does not answer is skipped, because it must not keep the owner
+/// from stopping the vault.
+fn cancel_pending(env: &Env) {
+    let storage = env.storage().instance();
+    let epoch: u64 = storage
+        .get(&DataKey::ApprovalEpoch)
+        .unwrap_or(0u64)
+        .saturating_add(1);
+    storage.set(&DataKey::ApprovalEpoch, &epoch);
+
+    let vault = env.current_contract_address();
+    let mut allowances_ended = 0u32;
+    let tokens: Vec<Address> = storage.get(&DataKey::Tokens).unwrap_or(Vec::new(env));
+    for token in tokens.iter() {
+        let key = DataKey::PqSpenders(token.clone());
+        let Some(spenders) = env.storage().persistent().get::<_, Map<Address, u32>>(&key) else {
+            continue;
+        };
+        let client = token::Client::new(env, &token);
+        let mut left: Map<Address, u32> = Map::new(env);
+        let mut returned: i128 = 0;
+        for (spender, expires) in spenders.iter() {
+            let open = match client.try_allowance(&vault, &spender) {
+                Ok(Ok(open)) => open,
+                _ => {
+                    left.set(spender, expires);
+                    continue;
+                }
+            };
+            if open <= 0 {
+                continue;
+            }
+            match client.try_approve(&vault, &spender, &0, &env.ledger().sequence()) {
+                Ok(Ok(())) => {
+                    returned = returned.saturating_add(open);
+                    allowances_ended += 1;
+                }
+                _ => left.set(spender, expires),
+            }
+        }
+        if left.is_empty() {
+            env.storage().persistent().remove(&key);
+        } else {
+            put_persistent(env, &key, &left);
+        }
+        if returned > 0 {
+            for key in [
+                DataKey::BucketBalance(Bucket::ColdPq, token.clone()),
+                DataKey::TotalTracked(token.clone()),
+            ] {
+                let held: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+                put_persistent(env, &key, &held.saturating_add(returned));
+            }
+        }
+    }
+    bump_instance_ttl(env);
+    PendingCancelledEvent {
+        epoch,
+        allowances_ended,
+    }
+    .publish(env);
+}
+
 /// Hash of one exact payment: who pays, in which token, to which (sub-)account, how much.
 fn payment_hash(
     env: &Env,
@@ -452,6 +594,12 @@ fn payment_hash(
     raw.append(&token.clone().to_xdr(env));
     raw.append(&to.clone().to_xdr(env));
     raw.append(&Bytes::from_array(env, &amount.to_be_bytes()));
+    let epoch: u64 = env
+        .storage()
+        .instance()
+        .get(&DataKey::ApprovalEpoch)
+        .unwrap_or(0);
+    raw.append(&Bytes::from_array(env, &epoch.to_be_bytes()));
     hash_bytes(env, &raw)
 }
 
@@ -800,10 +948,12 @@ fn enforce_delegate_limits(
     // debited here because `agent_spend` debits `AgentHot` itself (no double debit).
     for (s, (_, token, amount, asset_symbol, direct_transfer)) in (0u32..).zip(spends.iter()) {
         let usd_e7 = price_spend_usd_e7(env, &token, &asset_symbol, amount)?;
+        let mut within_limits = false;
         for (d, delegate) in (0u32..).zip(delegates.iter()) {
             if !to_charge.contains((s, d)) {
                 continue;
             }
+            within_limits = true;
             let policy: AgentPolicy = env
                 .storage()
                 .persistent()
@@ -812,6 +962,9 @@ fn enforce_delegate_limits(
             charge_agent_limits(env, &delegate, &policy, usd_e7, now)?;
         }
         if direct_transfer {
+            if within_limits {
+                charge_shared_budget(env, usd_e7)?;
+            }
             debit_agent_hot(env, &token, amount)?;
         }
     }
@@ -1116,6 +1269,15 @@ impl ParsecTreasury {
             put_persistent(&env, &decimals_key, &decimals);
         }
         put_persistent(&env, &DataKey::TokenSymbol(token.clone()), &asset_symbol);
+        let mut tokens: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Tokens)
+            .unwrap_or(Vec::new(&env));
+        if !tokens.contains(&token) {
+            tokens.push_back(token.clone());
+            env.storage().instance().set(&DataKey::Tokens, &tokens);
+        }
         TokenRegisteredEvent {
             token,
             asset_symbol,
@@ -1334,7 +1496,8 @@ impl ParsecTreasury {
 
     /// Guardian-signed yes to one exact payment that the agent's own limits refuse: this agent,
     /// token, recipient and amount, once, until `valid_until`. It may go to a recipient that is not
-    /// on the list and be above both dollar limits, and it does not use up the agent's budget. `AgentHot`, an expired or revoked agent and a freeze still stop it.
+    /// on the list and be above both dollar limits, and it does not use up the agent's budget.
+    /// `AgentHot`, an expired or revoked agent and a freeze still stop it, and a freeze voids it.
     pub fn pq_approve_payment(
         env: Env,
         approval: PaymentApproval,
@@ -1406,6 +1569,172 @@ impl ParsecTreasury {
         Ok(())
     }
 
+    /// Makes everything void that was still open when the vault was stopped: approved payments that
+    /// were not made and allowances that were not used. The vault's own freeze does this by itself.
+    /// After a stop by a switch or a card anybody may ask for it, because it can only take away.
+    pub fn cancel_pending(env: Env) -> Result<(), TreasuryError> {
+        if ensure_not_frozen(&env).is_ok() {
+            return Err(TreasuryError::NotFrozen);
+        }
+        cancel_pending(&env);
+        Ok(())
+    }
+
+    /// Guardian-signed choice to count this vault's payments against the cap that all wallets of
+    /// the owner share (`pq_set_shared_cap` of the switch). While it is on, a payment the switch
+    /// does not count is refused.
+    pub fn pq_share_budget(
+        env: Env,
+        shares: bool,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        let payload_hash = hash_bytes(&env, &shares.to_xdr(&env));
+        verify_and_advance_pq_nonce(&env, b"share_cap", nonce, &payload_hash, &pq_sig)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::SharesBudget, &shares);
+        BudgetSharedEvent { shares, nonce }.publish(&env);
+        Ok(())
+    }
+
+    /// Sets `amount` of `ColdPq` aside for whoever reports this agent's key as leaked. 0 takes the
+    /// reward back. One report uses it up.
+    pub fn pq_set_leak_reward(
+        env: Env,
+        agent: Address,
+        token: Address,
+        amount: i128,
+        nonce: u64,
+        pq_sig: PqSignaturePayload,
+    ) -> Result<(), TreasuryError> {
+        if amount < 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+        let mut raw = agent.clone().to_xdr(&env);
+        raw.append(&token.clone().to_xdr(&env));
+        raw.append(&Bytes::from_array(&env, &amount.to_be_bytes()));
+        let payload_hash = hash_bytes(&env, &raw);
+        verify_and_advance_pq_nonce(&env, b"leak_reward", nonce, &payload_hash, &pq_sig)?;
+
+        let storage = env.storage().persistent();
+        let key = DataKey::LeakRewardFor(agent.clone());
+        if let Some(old) = storage.get::<_, LeakReward>(&key) {
+            let cold_key = DataKey::BucketBalance(Bucket::ColdPq, old.token);
+            let cold: i128 = storage.get(&cold_key).unwrap_or(0);
+            put_persistent(
+                &env,
+                &cold_key,
+                &cold
+                    .checked_add(old.amount)
+                    .ok_or(TreasuryError::ArithmeticOverflow)?,
+            );
+            storage.remove(&key);
+        }
+        if amount > 0 {
+            // The reward stays in `TotalTracked`, so nobody can count it as a new deposit.
+            let cold_key = DataKey::BucketBalance(Bucket::ColdPq, token.clone());
+            let cold: i128 = storage.get(&cold_key).unwrap_or(0);
+            if cold < amount {
+                return Err(TreasuryError::InsufficientBucketBalance);
+            }
+            put_persistent(&env, &cold_key, &(cold - amount));
+            put_persistent(
+                &env,
+                &key,
+                &LeakReward {
+                    token: token.clone(),
+                    amount,
+                },
+            );
+        }
+        LeakRewardSetEvent {
+            agent,
+            token,
+            amount,
+            nonce,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Whoever holds an agent's key signs "this key leaked" with it
+    /// ([`parsec_types::build_leak_report_message`]). The agent can never pay again, and the reward
+    /// goes to the address inside the signature. Only the guardian can let a new key in.
+    pub fn report_leaked_key(
+        env: Env,
+        agent_key: BytesN<32>,
+        finder: Address,
+        signature: BytesN<64>,
+    ) -> Result<Option<LeakReward>, TreasuryError> {
+        ensure_not_frozen(&env)?;
+        let vault = env.current_contract_address();
+        if finder == vault {
+            return Err(TreasuryError::InvalidDestination);
+        }
+        let agent = Address::from_payload(
+            &env,
+            AddressPayload::AccountIdPublicKeyEd25519(agent_key.clone()),
+        );
+        let storage = env.storage().persistent();
+        let policy_key = DataKey::AgentPolicyKey(agent.clone());
+        let mut policy: AgentPolicy = storage
+            .get(&policy_key)
+            .ok_or(TreasuryError::AgentNotFound)?;
+        if !policy.key_signs {
+            return Err(TreasuryError::DelegateNotAuthorized);
+        }
+        if policy.revoked || env.ledger().timestamp() > policy.expires_at {
+            return Err(TreasuryError::AgentRevokedOrExpired);
+        }
+        env.crypto().ed25519_verify(
+            &agent_key,
+            &build_leak_report_message(&env, &vault, &finder),
+            &signature,
+        );
+
+        policy.revoked = true;
+        put_persistent(&env, &policy_key, &policy);
+        put_persistent(&env, &DataKey::DelegateSigner(agent.clone()), &false);
+        let reward_key = DataKey::LeakRewardFor(agent.clone());
+        let reward: Option<LeakReward> = storage.get(&reward_key);
+        if let Some(LeakReward { token, amount }) = &reward {
+            storage.remove(&reward_key);
+            let total_key = DataKey::TotalTracked(token.clone());
+            let tracked: i128 = storage.get(&total_key).unwrap_or(0);
+            put_persistent(
+                &env,
+                &total_key,
+                &tracked
+                    .checked_sub(*amount)
+                    .ok_or(TreasuryError::ArithmeticOverflow)?,
+            );
+            token::Client::new(&env, token).transfer(&vault, &finder, amount);
+        }
+        bump_instance_ttl(&env);
+        KeyLeakReportedEvent {
+            agent,
+            finder,
+            reward: reward.clone(),
+        }
+        .publish(&env);
+        Ok(reward)
+    }
+
+    /// The reward for reporting this agent's key, if the guardian set one aside.
+    pub fn get_leak_reward(env: Env, agent: Address) -> Option<LeakReward> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::LeakRewardFor(agent))
+    }
+
+    pub fn shares_budget(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::SharesBudget)
+            .unwrap_or(false)
+    }
+
     pub fn agent_spend(
         env: Env,
         agent: Address,
@@ -1451,6 +1780,7 @@ impl ParsecTreasury {
         let usd_e7 = price_spend_usd_e7(&env, &token, &asset_symbol, amount)?;
         if !approved {
             charge_agent_limits(&env, &agent, &policy, usd_e7, now)?;
+            charge_shared_budget(&env, usd_e7)?;
         }
         let hot_key = DataKey::BucketBalance(Bucket::AgentHot, token.clone());
         let hot_balance: i128 = env.storage().persistent().get(&hot_key).unwrap_or(0);
@@ -1558,6 +1888,7 @@ impl ParsecTreasury {
         let payload_hash = hash_bytes(&env, &Bytes::from_slice(&env, b"LOCKDOWN_ON"));
         verify_and_advance_pq_nonce(&env, b"lockdown", nonce, &payload_hash, &pq_sig)?;
         env.storage().instance().set(&DataKey::LockedDown, &true);
+        cancel_pending(&env);
         LockdownChangedEvent {
             locked_down: true,
             nonce,

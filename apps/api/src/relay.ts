@@ -31,6 +31,7 @@ import {
   sendSigned,
   withFreshSequence,
   signPqAction,
+  stopCardScVal,
   type GuardPolicySnapshot,
   type GuardQuote,
   type GuardianCommitmentObservation,
@@ -38,6 +39,7 @@ import {
   type VaultActionCall,
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
+import { assertSponsorAgreesOnlyTo } from "./sponsor-guard.js";
 import { type TtlStatus, buildTtlTargets, summarizeTtl } from "./ttl.js";
 
 /** Compact, JSON-safe text for an event topic or value (bigints as strings, bytes as hex). */
@@ -416,6 +418,10 @@ export interface ParsecRelay {
   submitVaultAction?(params: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }>;
   /** Guardian commitment, next nonce and position of a kill switch that runs this deployment's code; null for anything else. */
   readSwitch?(contractId: string): Promise<KillSwitchState | null>;
+  /** The stop card of any contract or account, on this deployment's card contract; null when it has none. */
+  readStopCard?(owner: string): Promise<StopCardState | null>;
+  /** Uses a card. Whoever holds the secret may, and nobody can undo it but the owner. */
+  stopByCard?(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }>;
   /** Opens a self-service wallet in one transaction. Every order in it carries the visitor's signature. */
   openWallet?(params: WalletOpening): Promise<OpenedWallet>;
   /** Pays 20 more test XLM into a self-service wallet. */
@@ -435,6 +441,12 @@ const TESTNET_USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL
 const USDC_PURCHASE = "10";
 const USDC_PURCHASE_MAX_XLM = "100";
 
+const struct = (fields: Record<string, xdr.ScVal>) =>
+  xdr.ScVal.scvMap(Object.entries(fields).map(([k, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val })));
+/** One call in the list that `parsec-batch` runs. */
+const batchedCall = (contractId: string, method: string, args: xdr.ScVal[]) =>
+  struct({ args: xdr.ScVal.scvVec(args), contract: Address.fromString(contractId).toScVal(), function: xdr.ScVal.scvSymbol(method) });
+
 interface SubmittedTx {
   txHash: string;
   ledger: number;
@@ -448,12 +460,25 @@ export interface VaultActionParams {
   nonce: bigint;
   publicKey: Uint8Array;
   signature: Uint8Array;
+  /** Stopped wallets whose approved but unmade payments end in the same transaction, before a resume and after a stop. */
+  cancelPendingOn?: string[];
 }
 
 export interface KillSwitchState {
   pkHashHex: string;
   nonce: string;
   frozen: boolean;
+  /** The card was used: only the owner with a new card opens again. */
+  stoppedByCard: boolean;
+  hasCard: boolean;
+  /** One 24-hour cap over all wallets of the owner; null without one. */
+  sharedCap: { capUsd: number; spentUsd: number } | null;
+}
+
+export interface StopCardState {
+  hashHex: string;
+  /** Ledger in which the card was used; null while it is unused. */
+  stoppedAt: number | null;
 }
 
 export interface WalletOpening {
@@ -462,7 +487,9 @@ export interface WalletOpening {
   saltHex: string;
   guardianPublicKey: Uint8Array;
   /** The switch the wallet follows. With a salt it is deployed in the same transaction. */
-  killSwitch: { contractId: string; saltHex?: string };
+  killSwitch: { contractId: string; saltHex?: string; /** SHA-256 of the secret on a new switch's stop card. */ cardHashHex?: string };
+  /** One signed order to an existing switch, such as putting the new wallet under the shared cap. */
+  switchOrder?: { call: VaultActionCall; nonce: bigint; signature: Uint8Array };
   /** `buildOpeningOrders`, each with its signature. */
   orders: Array<{ call: VaultActionCall; signature: Uint8Array }>;
 }
@@ -680,7 +707,7 @@ export class LiveStellarRelay implements ParsecRelay {
     args: xdr.ScVal[],
     label: string
   ): Promise<SubmittedTx> {
-    return this.submitOperationUnqueued(new Contract(contractId).call(method, ...args), method, label);
+    return this.submitOperationUnqueued(new Contract(contractId).call(method, ...args), method, label, { contractId, args });
   }
 
   /** Queued sponsor-signed submission of any single Soroban operation. */
@@ -695,7 +722,8 @@ export class LiveStellarRelay implements ParsecRelay {
   private async submitOperationUnqueued(
     op: xdr.Operation,
     method: string,
-    label: string
+    label: string,
+    target?: { contractId: string; args: xdr.ScVal[] }
   ): Promise<SubmittedTx> {
     const sponsor = await this.getSponsorKeypair();
     const { cpuInstructions, ...sent } = await withFreshSequence(async () => {
@@ -712,6 +740,7 @@ export class LiveStellarRelay implements ParsecRelay {
       if (rpc.Api.isSimulationError(sim)) {
         throw new Error(`Simulation failed for ${method}: ${this.describeSimError(String(sim.error))}`);
       }
+      if (target) assertSponsorAgreesOnlyTo(sim.result?.auth ?? [], { ...target, tokenIds: [this.cfg.deployment.contracts.xlmSacId, this.cfg.deployment.contracts.usdcSacId] });
       const cpuInstructions = extractCpuInstructions(sim);
       const assembled = rpc.assembleTransaction(tx, sim).build();
       assembled.sign(sponsor);
@@ -1905,19 +1934,18 @@ export class LiveStellarRelay implements ParsecRelay {
    * in one transaction. The sponsor only pays: it never holds the visitor's key.
    */
   public async openWallet(p: WalletOpening): Promise<OpenedWallet> {
-    const { priceGuardId, xlmSacId, usdcSacId, batchId } = this.cfg.deployment.contracts;
+    const { priceGuardId, xlmSacId, usdcSacId, batchId, stopCardId } = this.cfg.deployment.contracts;
     const { treasury, killSwitch } = this.cfg.deployment.wasmHashes;
     if (!priceGuardId || !xlmSacId || !batchId || !treasury || !killSwitch) throw new Error("This deployment cannot open wallets");
     const sponsor = (await this.getSponsorKeypair()).publicKey();
     const guardian = buildPqKeyCommitmentScValStruct("ml-dsa-65", new Uint8Array(sha256(Buffer.from(p.guardianPublicKey))));
-    const struct = (fields: Record<string, xdr.ScVal>) =>
-      xdr.ScVal.scvMap(Object.entries(fields).map(([k, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val })));
     const bytes = (hex: string) => xdr.ScVal.scvBytes(Buffer.from(hex, "hex"));
     const deploy = (wasmHash: string, saltHex: string, args: xdr.ScVal[]) => struct({ args: xdr.ScVal.scvVec(args), salt: bytes(saltHex), wasm_hash: bytes(wasmHash) });
-    const call = (method: string, args: xdr.ScVal[]) =>
-      struct({ args: xdr.ScVal.scvVec(args), contract: Address.fromString(p.contractId).toScVal(), function: xdr.ScVal.scvSymbol(method) });
+    const call = (method: string, args: xdr.ScVal[]) => batchedCall(p.contractId, method, args);
 
-    const deploys = p.killSwitch.saltHex ? [deploy(killSwitch, p.killSwitch.saltHex, [guardian])] : [];
+    const { cardHashHex } = p.killSwitch;
+    const card = cardHashHex && stopCardId ? stopCardScVal({ contractId: stopCardId, hashHex: cardHashHex }) : xdr.ScVal.scvVoid();
+    const deploys = p.killSwitch.saltHex ? [deploy(killSwitch, p.killSwitch.saltHex, [guardian, card])] : [];
     deploys.push(
       deploy(treasury, p.saltHex, [
         guardian,
@@ -1931,9 +1959,13 @@ export class LiveStellarRelay implements ParsecRelay {
         Address.fromString(p.killSwitch.contractId).toScVal(),
       ])
     );
-    const calls = p.orders.map((o, i) =>
-      call(o.call.method, [...o.call.args, nativeToScVal(BigInt(i), { type: "u64" }), buildPqSignatureScVal(p.guardianPublicKey, o.signature)])
-    );
+    const signedArgs = (o: { call: VaultActionCall; signature: Uint8Array }, nonce: bigint) => [
+      ...o.call.args,
+      nativeToScVal(nonce, { type: "u64" }),
+      buildPqSignatureScVal(p.guardianPublicKey, o.signature),
+    ];
+    const calls = p.orders.map((o, i) => call(o.call.method, signedArgs(o, BigInt(i))));
+    if (p.switchOrder) calls.push(batchedCall(p.killSwitch.contractId, p.switchOrder.call.method, signedArgs(p.switchOrder, p.switchOrder.nonce)));
     calls.push(call("deposit_muxed", this.walletDepositArgs(p.contractId, sponsor, xlmSacId, CUSTOM_VAULT_DEPOSIT_STROOPS)));
     if (await this.haveUsdc()) calls.push(call("deposit_muxed", this.walletDepositArgs(p.contractId, sponsor, usdcSacId, CUSTOM_VAULT_USDC_STROOPS)));
 
@@ -1970,7 +2002,8 @@ export class LiveStellarRelay implements ParsecRelay {
         this.rpcClient.readContractView<bigint>(tokenId, "balance", [Address.fromString(contractId).toScVal()]),
         this.rpcClient.getBucketBalances(contractId, tokenId),
       ]);
-      const amount = held - (counted.cold_pq + counted.tax_reserve + counted.agent_hot);
+      // `total_tracked` and not the sum of the buckets: a leak reward is set aside, not a deposit.
+      const amount = held - counted.total_tracked;
       if (amount <= 0n) continue;
       const { txHash } = await this.submitContractTx(
         contractId,
@@ -2010,17 +2043,66 @@ export class LiveStellarRelay implements ParsecRelay {
 
   public async readSwitch(contractId: string): Promise<KillSwitchState | null> {
     if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.killSwitch))) return null;
-    const state = await this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint; frozen: boolean }>(contractId, "get_state");
-    return { pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)), nonce: String(state.pq_nonce), frozen: state.frozen };
+    const [state, budget] = await Promise.all([
+      this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint; frozen: boolean; stopped_by_card: boolean; card_contract: string | null }>(contractId, "get_state"),
+      this.rpcClient.readContractView<{ cap_usd_e7: bigint; spent_usd_e7: bigint } | null>(contractId, "get_shared_budget"),
+    ]);
+    return {
+      pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)),
+      nonce: String(state.pq_nonce),
+      frozen: state.frozen,
+      stoppedByCard: state.stopped_by_card,
+      hasCard: state.card_contract !== null && String(state.card_contract) === this.cfg.deployment.contracts.stopCardId,
+      sharedCap: budget ? { capUsd: Number(budget.cap_usd_e7) / 1e7, spentUsd: Number(budget.spent_usd_e7) / 1e7 } : null,
+    };
+  }
+
+  public async readStopCard(owner: string): Promise<StopCardState | null> {
+    const { stopCardId } = this.cfg.deployment.contracts;
+    if (!stopCardId) return null;
+    const card = await this.rpcClient.readContractView<{ hash: Uint8Array; stopped_at: number | null } | null>(stopCardId, "get_card", [Address.fromString(owner).toScVal()]);
+    return card ? { hashHex: bytesToHex(new Uint8Array(card.hash)), stoppedAt: card.stopped_at === null || card.stopped_at === undefined ? null : Number(card.stopped_at) } : null;
+  }
+
+  public async stopByCard(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }> {
+    const { stopCardId } = this.cfg.deployment.contracts;
+    if (!stopCardId) throw new Error("This deployment has no stop card contract");
+    const { txHash } = await this.submitContractTx(
+      stopCardId,
+      "stop",
+      [Address.fromString(owner).toScVal(), xdr.ScVal.scvBytes(Buffer.from(secretHex, "hex"))],
+      `Stop card used for ${owner}`
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  /** A stop or a resume in one transaction with `cancel_pending` on the wallets behind the switch. */
+  private async withPendingCancelled(p: VaultActionParams, args: xdr.ScVal[], label: string): Promise<SubmittedTx> {
+    const plain = () => this.submitContractTx(p.contractId, p.call.method, args, label);
+    const { batchId } = this.cfg.deployment.contracts;
+    const { treasury } = this.cfg.deployment.wasmHashes;
+    // Only this deployment's code: a batch runs with the fee payer's authorization.
+    const ours = await Promise.all((p.cancelPendingOn ?? []).map((id) => this.runsCode(id, treasury)));
+    const wallets = (p.cancelPendingOn ?? []).filter((_, i) => ours[i]);
+    if (!batchId || wallets.length === 0) return plain();
+    const order = batchedCall(p.contractId, p.call.method, args);
+    const cancels = wallets.map((id) => batchedCall(id, "cancel_pending", []));
+    const calls = p.call.method === "pq_resume_all" ? [...cancels, order] : [order, ...cancels];
+    const payer = (await this.getSponsorKeypair()).publicKey();
+    try {
+      return await this.submitContractTx(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], label);
+    } catch (e) {
+      // A wallet that left the switch is not frozen and refuses. The stop itself must not wait for that.
+      if (!(e instanceof Error && e.message.startsWith("Simulation failed"))) throw e;
+      console.warn(`[parsec-api] ${p.call.method} without cancel_pending: ${e.message}`);
+      return plain();
+    }
   }
 
   public async submitVaultAction(p: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }> {
-    const { txHash, cpuInstructions } = await this.submitContractTx(
-      p.contractId,
-      p.call.method,
-      [...p.call.args, nativeToScVal(p.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, p.signature)],
-      `Self-service ${p.call.method} (visitor ML-DSA-65)`
-    );
+    const args = [...p.call.args, nativeToScVal(p.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, p.signature)];
+    const label = `Self-service ${p.call.method} (visitor ML-DSA-65)`;
+    const { txHash, cpuInstructions } = await this.withPendingCancelled(p, args, label);
     return { txHash, explorerUrl: explorerTxUrl(txHash), cpuInstructions };
   }
 

@@ -64,6 +64,8 @@ export interface DeploymentInfo {
     redstoneMultiFeedId?: string;
     /** `parsec-batch`: opens a self-service wallet in one transaction. */
     batchId?: string;
+    /** `parsec-stop-card`: one deployment that keeps the stop cards of every owner. */
+    stopCardId?: string;
     xlmSacId: string;
     usdcSacId: string;
     reflectorOracleId: string;
@@ -77,6 +79,7 @@ export interface DeploymentInfo {
     redstoneAdapter?: string;
     killSwitch?: string;
     batch?: string;
+    stopCard?: string;
   };
   sampleMuxedAddress: string;
   activeChannelId: string;

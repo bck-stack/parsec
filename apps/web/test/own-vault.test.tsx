@@ -3,12 +3,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { Account, Keypair, MuxedAccount } from "@stellar/stellar-sdk";
 import { type VaultAction, type VaultActionCall, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
 import { LiveAgent } from "../src/components/LiveAgent.js";
+import { StopPage } from "../src/components/StopCard.js";
+import { cardHash, openedCard, stopUrl } from "../src/stopCard.js";
 import { forgetOwner, keyFileOf, limitsProblem, restoreKey, toStroops } from "../src/ownVault.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SPONSOR = "GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57";
+const STOP_CARD = "CA7I574TQPR2F5KPAVA4ZGMPPEXMGYHDUDY2HZIW2CS4DMFGLYY7OJHT";
 const SUPPLIER = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
 const limits = { maxPerTxUsd: 100, maxDailyUsd: 1000, maxAllowlist: 5, perIpPerHour: 3, globalPerDay: 40 };
 const agentInfo = { enabled: true, vaultId: null, supplier: SUPPLIER, agentPublicKey: SPONSOR, strangerExample: null, outsideSeller: { name: "SorobanScan", payTo: "GCH5WHIRNCHA2J23YDM2O2SYDBCAHUJ6YKTLM74FEI7DV4IOJR4N5WEN" }, maxMessageChars: 400, systemPrompt: "p" };
@@ -21,6 +24,9 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
   const sent: Record<"deploy" | "actions" | "switch" | "deposits" | "run", Body[]> = { deploy: [], actions: [], switch: [], deposits: [], run: [] };
   const nonces = new Map<string, number>();
   const frozen = new Set<string>();
+  /** The card of the switch, and the cap that the wallets share. */
+  let card: { hashHex: string; stoppedAt: number | null } | null = null;
+  let sharedCap: { capUsd: number; spentUsd: number } | null = null;
   let conflict = false;
   let pkHashHex = "";
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
@@ -47,11 +53,15 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         const blocked = { status: "blocked", contractError: refusal, txHash: "cd".repeat(32), explorerUrl: "https://stellar.expert/cd" };
         return json({ model: "m", message: "m", reply: "refused", vaultId: body.vaultId, steps: [{ to: SUPPLIER, toLabel: "supplier", amountXlm: "1", reason: "", outcome: blocked }], buckets: { before: BUCKETS, after: BUCKETS } });
       }
-      if (url === "/api/vaults/deploy-custom" && !init) return json({ deployer: SPONSOR, networkPassphrase: NETWORK, xlmSacId: XLM_SAC, usdcSacId: USDC_SAC, limits, enabled: true });
+      if (url === "/api/vaults/deploy-custom" && !init) return json({ deployer: SPONSOR, networkPassphrase: NETWORK, xlmSacId: XLM_SAC, usdcSacId: USDC_SAC, stopCardId: STOP_CARD, limits, enabled: true });
       if (url === "/api/vaults/deploy-custom") {
         sent.deploy.push(body);
         nonces.set(body.contractId, body.signatures.length);
-        if (body.killSwitch.saltHex) nonces.set(body.killSwitch.contractId, 0);
+        if (body.killSwitch.saltHex) {
+          nonces.set(body.killSwitch.contractId, 0);
+          card = { hashHex: body.killSwitch.cardHashHex, stoppedAt: null };
+        }
+        if (body.sharedCap) nonces.set(body.killSwitch.contractId, Number(body.sharedCap.nonce) + 1);
         const { pqKeyCommitment } = await loadPqSigning();
         pkHashHex = pqKeyCommitment("ml-dsa-65", hexToBytes(body.guardianPublicKeyHex)).pkHashHex;
         return json({ contractId: body.contractId, nextNonce: String(body.signatures.length), txs: [{ label: "Wallet opened", ...tx() }] }, 201);
@@ -59,8 +69,17 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
       if (url.startsWith("/api/switches/")) {
         sent.switch.push(body);
         const res = take(id, body);
-        if (res.ok) body.action.type === "freeze_all" ? frozen.add(id) : frozen.delete(id);
+        const { type } = body.action;
+        if (res.ok && type === "freeze_all") frozen.add(id);
+        if (res.ok && type === "resume_all") frozen.delete(id);
+        if (res.ok && type === "set_shared_cap") sharedCap = body.action.capUsd === null ? null : { capUsd: body.action.capUsd, spentUsd: 0.25 };
+        const made = body.action.newCardHashHex ?? body.action.cardHashHex;
+        if (res.ok && made) card = { hashHex: made, stoppedAt: null };
         return res;
+      }
+      if (url.startsWith("/api/stop-cards/")) {
+        if (init) card = { ...card!, stoppedAt: 77 };
+        return json(init ? { ...tx(), already: false } : { stopCardId: STOP_CARD, card });
       }
       if (url.endsWith("/deposits")) {
         sent.deposits.push(body);
@@ -78,11 +97,11 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         buckets: BUCKETS,
         usdcBuckets: BUCKETS,
         policy: { perTxUsd: 0.05, dailyUsd: 0.1, allowlist: [SUPPLIER] },
-        killSwitch: { contractId: killSwitch, nonce: String(nonces.get(killSwitch)), frozen: frozen.has(killSwitch) },
+        killSwitch: { contractId: killSwitch, nonce: String(nonces.get(killSwitch)), frozen: frozen.has(killSwitch) || Boolean(card?.stoppedAt), stoppedByCard: Boolean(card?.stoppedAt), sharedCap },
       });
     })
   );
-  return { sent, moveOn: () => void (conflict = true) };
+  return { sent, moveOn: () => void (conflict = true), useCard: () => void (card = { ...card!, stoppedAt: 77 }), card: () => card };
 }
 
 const owner = () => JSON.parse(localStorage.getItem("parsec-owner")!);
@@ -158,13 +177,88 @@ describe("the visitor's own wallets", () => {
     expect(sent.actions).toHaveLength(0);
   });
 
+  it("comes with a stop card whose secret only the paper holds", async () => {
+    const { sent, card } = api();
+    await create();
+    const { cardSecretHex } = owner();
+    expect(sent.deploy[0]!.killSwitch.cardHashHex).toBe(cardHash(cardSecretHex));
+    expect(JSON.stringify(sent.deploy)).not.toContain(cardSecretHex);
+    fireEvent.click(screen.getByTestId("show-card"));
+    expect(screen.getByTestId("paper-card").textContent).toContain(`--secret ${cardSecretHex}`);
+
+    // What the QR code holds, opened on another phone.
+    const link = new URL(stopUrl(sent.deploy[0]!.killSwitch.contractId, cardSecretHex));
+    const opened = openedCard(link as unknown as Location)!;
+    cleanup();
+    render(<StopPage {...opened} />);
+    fireEvent.click(await screen.findByTestId("use-card"));
+    await screen.findByRole("heading", { name: "Stopped." });
+    expect(card()!.stoppedAt).toBe(77);
+  });
+
+  it("goes on after a stop by card only with a new card, and cancels what was approved before", async () => {
+    const { sent, useCard } = api();
+    await create();
+    const old = owner().cardSecretHex;
+    useCard();
+    fireEvent.click(screen.getByTestId("stop-all")); // The page has not looked yet, so it finds out now.
+    await waitFor(() => expect(owner().killSwitch.stoppedByCard).toBe(true));
+    await idle();
+    expect(sent.switch).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("stop-all"));
+    await waitFor(() => expect(owner().killSwitch.frozen).toBe(false));
+    const { cardSecretHex, killSwitch } = owner();
+    expect(cardSecretHex).not.toBe(old);
+    const order = sent.switch[0]!;
+    expect(order).toMatchObject({ action: { type: "resume_all", newCardHashHex: cardHash(cardSecretHex) }, cancelPendingOn: [sent.deploy[0]!.contractId] });
+    const call = buildSwitchAction({ networkPassphrase: NETWORK, contractId: killSwitch.contractId, nonce: 0n, action: order.action });
+    expect(await verifies(sent.deploy[0]!, order, call)).toBe(true);
+  });
+
+  it("refuses a link that lost its secret or a card that was replaced", async () => {
+    const { sent } = api();
+    await create();
+    const id = sent.deploy[0]!.killSwitch.contractId as string;
+    const first = owner().cardSecretHex;
+    fireEvent.click(screen.getByTestId("replace-card"));
+    await waitFor(() => expect(owner().cardSecretHex).not.toBe(first));
+    cleanup();
+    for (const secretHex of [first, ""]) {
+      render(<StopPage owner={id} secretHex={secretHex} />);
+      expect((await screen.findByRole("heading")).textContent).toBe("This card does not work");
+      expect(screen.queryByTestId("use-card")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("puts all wallets under one cap, and a wallet opened later joins it", async () => {
+    const { sent } = api();
+    await create();
+    expect(screen.queryByTestId("shared-cap")).toBeNull();
+    fireEvent.click(screen.getByTestId("open-another"));
+    await screen.findByTestId("shared-cap", {}, { timeout: 4000 });
+    await idle();
+    fireEvent.change(screen.getByTestId("shared-cap-usd"), { target: { value: "3" } });
+    fireEvent.submit(screen.getByTestId("shared-cap"));
+    await waitFor(() => expect(screen.getByTestId("shared-cap").textContent).toContain("$0.25 of $3"));
+    await idle();
+    const both = sent.deploy.map((d) => d.contractId);
+    expect(sent.switch.at(-1)!.action).toEqual({ type: "set_shared_cap", capUsd: 3, wallets: both });
+
+    fireEvent.click(screen.getByTestId("open-another"));
+    await waitFor(() => expect(sent.deploy).toHaveLength(3), { timeout: 4000 });
+    const third = sent.deploy[2]!;
+    const call = buildSwitchAction({ networkPassphrase: NETWORK, contractId: third.killSwitch.contractId, nonce: BigInt(third.sharedCap.nonce), action: { type: "set_shared_cap", capUsdE7: 30_000_000n, wallets: [third.contractId] } });
+    expect(await verifies(third, third.sharedCap, call)).toBe(true);
+  });
+
   it("freezes one wallet, and signs again when it has moved on to another nonce", async () => {
     const { sent, moveOn } = api();
     await create();
     moveOn();
     fireEvent.click(screen.getByTestId("own-freeze"));
     await waitFor(() => expect(screen.getByTestId("own-vault-state").textContent).toBe("FROZEN"));
-    expect(sent.actions.map((a) => a.nonce)).toEqual(["4", "7"]);
+    expect(sent.actions.map((a) => a.nonce)).toEqual(["5", "7"]);
     expect(await walletOrder(sent.deploy[0]!, sent.actions[1]!, { type: "freeze" })).toBe(true);
     expect(await walletOrder(sent.deploy[0]!, sent.actions[1]!, { type: "unfreeze" })).toBe(false);
   });
@@ -285,7 +379,7 @@ describe("the visitor's own wallets", () => {
     expect(await screen.findByText("That is not a Parsec key file")).toBeTruthy();
     await restoreKey(file);
     await screen.findByTestId("own-vault");
-    expect(owner()).toMatchObject({ selected: contractId, vaults: [{ contractId, nonce: "4", payees: [SUPPLIER, agentInfo.outsideSeller.payTo] }] });
+    expect(owner()).toMatchObject({ selected: contractId, vaults: [{ contractId, nonce: "5", payees: [SUPPLIER, agentInfo.outsideSeller.payTo] }] });
   });
 
   it("refuses limits outside the API's range before anything is signed, and reads amounts exactly", () => {

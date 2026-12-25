@@ -2,6 +2,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import { Keypair, hash as sha256 } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import {
+  type SwitchAction,
   type VaultAction,
   type VaultActionCall,
   buildOpeningOrders,
@@ -30,6 +31,11 @@ const TOP_UPS_PER_DAY = 60;
 /** Guardian orders (freeze, limits, withdrawals) are paid by the sponsor too, about 0.02 XLM each. */
 const ACTIONS_PER_IP_PER_HOUR = 30;
 const ACTIONS_PER_DAY = 400;
+/** Wrong secrets are refused before anything is sent, so this only bounds stops that work. */
+const STOPS_PER_IP_PER_HOUR = 60;
+const STOPS_PER_DAY = 2_000;
+/** Wallets that one order may name: under a shared cap, or to cancel their pending payments. */
+export const SWITCH_MAX_WALLETS = 10;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
@@ -39,6 +45,7 @@ const ANY_ADDRESS = /^[GC][A-Z2-7]{55}$/;
 /** An account, a contract, or one sub-account of an account. */
 const PAYEE = /^(?:[GC][A-Z2-7]{55}|M[A-Z2-7]{68})$/;
 const SALT_HEX = /^[0-9a-fA-F]{64}$/;
+const HASH_HEX = SALT_HEX;
 const ML_DSA_65_PUBLIC_KEY_HEX = /^[0-9a-fA-F]{3904}$/;
 const ML_DSA_65_SIGNATURE_HEX = /^[0-9a-fA-F]{6618}$/;
 
@@ -73,22 +80,31 @@ const LimitsShape = {
   allowlist: z.array(z.string().regex(ANY_ADDRESS)).min(1).max(CUSTOM_VAULT_MAX_ALLOWLIST),
   expiresAt: z.string().regex(/^\d+$/),
 };
+const walletList = z.array(z.string().regex(CONTRACT_ID)).max(SWITCH_MAX_WALLETS);
+const NONCE = z.string().regex(/^\d{1,18}$/);
 const DeploySchema = z.object({
   saltHex: z.string().regex(SALT_HEX),
   /** The visitor's switch. With a salt it is new and opens together with the wallet. */
-  killSwitch: z.object({ contractId: z.string().regex(CONTRACT_ID), saltHex: z.string().regex(SALT_HEX).optional() }),
+  killSwitch: z.object({
+    contractId: z.string().regex(CONTRACT_ID),
+    saltHex: z.string().regex(SALT_HEX).optional(),
+    /** SHA-256 of the secret on the card that stops this new switch. */
+    cardHashHex: z.string().regex(HASH_HEX).optional(),
+  }),
+  /** Signed `set_shared_cap` that puts the new wallet under the cap of the others. */
+  sharedCap: z.object({ capUsd: usd.max(CUSTOM_VAULT_MAX_DAILY_USD), nonce: NONCE, signatureHex: z.string().regex(ML_DSA_65_SIGNATURE_HEX) }).optional(),
   contractId: z.string().regex(CONTRACT_ID),
   guardianPublicKeyHex: z.string().regex(ML_DSA_65_PUBLIC_KEY_HEX),
   ...LimitsShape,
   allowlist: z.array(z.string().regex(PAYEE)).min(1).max(CUSTOM_VAULT_MAX_ALLOWLIST),
   /** One signature per order of `buildOpeningOrders`, for the nonces from 0. */
-  signatures: z.array(z.string().regex(ML_DSA_65_SIGNATURE_HEX)).min(1).max(4 + CUSTOM_VAULT_MAX_ALLOWLIST),
+  signatures: z.array(z.string().regex(ML_DSA_65_SIGNATURE_HEX)).min(1).max(5 + CUSTOM_VAULT_MAX_ALLOWLIST),
 });
 const STROOPS = z.string().regex(/^[1-9]\d{0,17}$/);
 const ASSET = z.enum(["XLM", "USDC"]).default("XLM");
 const signedOrder = <T extends z.ZodType>(action: T) =>
   z.object({
-    nonce: z.string().regex(/^\d{1,18}$/),
+    nonce: NONCE,
     guardianPublicKeyHex: z.string().regex(ML_DSA_65_PUBLIC_KEY_HEX),
     signatureHex: z.string().regex(ML_DSA_65_SIGNATURE_HEX),
     action,
@@ -116,10 +132,18 @@ const ActionSchema = signedOrder(
     z.object({ type: z.literal("follow_switch"), killSwitch: z.string().regex(CONTRACT_ID).nullable() }),
   ])
 );
-const SwitchActionSchema = signedOrder(z.object({ type: z.enum(["freeze_all", "resume_all"]) }));
+const SwitchActionSchema = signedOrder(
+  z.discriminatedUnion("type", [
+    z.object({ type: z.literal("freeze_all") }),
+    z.object({ type: z.literal("resume_all"), newCardHashHex: z.string().regex(HASH_HEX).nullish() }),
+    z.object({ type: z.literal("set_card"), cardHashHex: z.string().regex(HASH_HEX) }),
+    z.object({ type: z.literal("set_shared_cap"), capUsd: usd.max(CUSTOM_VAULT_MAX_DAILY_USD).nullable(), wallets: walletList }),
+  ])
+).extend({ cancelPendingOn: walletList.optional() });
 type SignedOrder = z.infer<typeof ActionSchema> | z.infer<typeof SwitchActionSchema>;
 type Limits = z.infer<z.ZodObject<typeof LimitsShape>>;
 
+const usdE7 = (n: number) => BigInt(Math.round(n * 1e7));
 const pkHashHex = (pk: Uint8Array) => bytesToHex(new Uint8Array(sha256(Buffer.from(pk))));
 
 /** Why these limits cannot be used, or null. */
@@ -139,8 +163,8 @@ function limitsProblem(l: Limits): string | null {
 
 const policyOf = (l: Limits) => ({
   agent: l.agent,
-  dailyUsdCapE7: BigInt(Math.round(l.dailyUsd * 1e7)),
-  perTxUsdCapE7: BigInt(Math.round(l.perTxUsd * 1e7)),
+  dailyUsdCapE7: usdE7(l.dailyUsd),
+  perTxUsdCapE7: usdE7(l.perTxUsd),
   minIntervalSecs: 0n,
   allowlist: l.allowlist,
   expiresAt: BigInt(l.expiresAt),
@@ -158,13 +182,14 @@ const policyOf = (l: Limits) => ({
 export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
   const { config, relay, rateLimit, recordSession } = deps;
   const { deployment, networkPassphrase } = config;
-  const { priceGuardId, xlmSacId, usdcSacId, batchId } = deployment.contracts;
+  const { priceGuardId, xlmSacId, usdcSacId, batchId, stopCardId } = deployment.contracts;
   const tokenIds = { XLM: xlmSacId, USDC: usdcSacId };
   const perIpPerHour = deps.limits?.perIpPerHour ?? DEPLOYS_PER_IP_PER_HOUR;
   const globalPerDay = deps.limits?.globalPerDay ?? DEPLOYS_PER_DAY;
   const mayDeploy = usage(perIpPerHour, globalPerDay);
   const mayTopUp = usage(TOP_UPS_PER_IP_PER_HOUR, TOP_UPS_PER_DAY);
   const mayAct = usage(ACTIONS_PER_IP_PER_HOUR, ACTIONS_PER_DAY);
+  const mayStop = usage(STOPS_PER_IP_PER_HOUR, STOPS_PER_DAY);
 
   /** The fee payer that deploys self-service vaults (contract IDs derive from it); null when there is none. */
   const deployer = ((): string | null => {
@@ -208,13 +233,14 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       priceGuardId,
       xlmSacId,
       usdcSacId,
+      stopCardId: stopCardId ?? null,
       treasuryWasmHash: deployment.wasmHashes.treasury,
       killSwitchWasmHash: deployment.wasmHashes.killSwitch,
       split: { coldBps: 7000, reserveBps: 2000, hotBps: 1000 },
       depositStroops: CUSTOM_VAULT_DEPOSIT_STROOPS.toString(),
       guardianAlgorithm: "ml-dsa-65",
       limits: { maxPerTxUsd: CUSTOM_VAULT_MAX_PER_TX_USD, maxDailyUsd: CUSTOM_VAULT_MAX_DAILY_USD, maxAllowlist: CUSTOM_VAULT_MAX_ALLOWLIST, perIpPerHour, globalPerDay },
-      sign: "buildOpeningOrders of @parsec/sdk: the agent's policy, XLM, USDC, who counts plain transfers, and any sub-account rules, at the nonces from 0",
+      sign: "buildOpeningOrders of @parsec/sdk: the agent's policy, XLM, USDC, who counts plain transfers, the shared cap, and any sub-account rules, at the nonces from 0",
       enabled: canOpen,
     });
   });
@@ -237,10 +263,21 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
     const orders = openingOrders(body.contractId, policyOf(body));
     const sigOk = body.signatures.length === orders.length && orders.every((o, i) => verifyPqAction(hexToBytes(body.signatures[i]!), pk, "ml-dsa-65", o.message));
     if (!sigOk) return res.status(401).json({ error: "ML-DSA-65 signatures do not verify for this wallet, policy and nonces" });
+    const { sharedCap } = body;
+    let switchOrder: { call: VaultActionCall; nonce: bigint; signature: Uint8Array } | undefined;
+    if (sharedCap) {
+      const nonce = BigInt(sharedCap.nonce);
+      const call = buildSwitchAction({ networkPassphrase, contractId: killSwitch.contractId, nonce, action: { type: "set_shared_cap", capUsdE7: usdE7(sharedCap.capUsd), wallets: [body.contractId] } });
+      const signature = hexToBytes(sharedCap.signatureHex);
+      if (!verifyPqAction(signature, pk, "ml-dsa-65", call.message)) return res.status(401).json({ error: "The signature for the shared cap does not verify" });
+      switchOrder = { call, nonce, signature };
+    }
     try {
       if (!killSwitch.saltHex) {
         const existing = await relay.readSwitch!(killSwitch.contractId);
         if (existing?.pkHashHex !== pkHashHex(pk)) return res.status(403).json({ error: "That kill switch does not belong to this key" });
+        if (existing.sharedCap && !sharedCap) return res.status(409).json({ error: "These wallets share one cap, so the new one has to join it", nonce: existing.nonce });
+        if (sharedCap && sharedCap.nonce !== existing.nonce) return res.status(409).json({ error: "The switch has moved on to another nonce", nonce: existing.nonce });
       }
       if (!mayDeploy(req.ip || "local")) {
         return res.status(429).json({ error: "Wallet limit reached; try again later", perIpPerHour, globalPerDay });
@@ -250,6 +287,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
         saltHex: body.saltHex,
         guardianPublicKey: pk,
         killSwitch,
+        ...(switchOrder ? { switchOrder } : {}),
         orders: orders.map((call, i) => ({ call, signature: hexToBytes(body.signatures[i]!) })),
       });
       for (const t of result.txs) record(result.contractId, "run", t, `per_tx_usd=${body.perTxUsd}; daily_usd=${body.dailyUsd}; kill_switch=${result.killSwitchId}`);
@@ -266,7 +304,8 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
     order: SignedOrder,
     contractId: string,
     call: VaultActionCall,
-    readOwner: (id: string) => Promise<{ pkHashHex: string; nonce: string } | null>
+    readOwner: (id: string) => Promise<{ pkHashHex: string; nonce: string } | null>,
+    cancelPendingOn: string[] = []
   ) {
     const pk = hexToBytes(order.guardianPublicKeyHex);
     const signature = hexToBytes(order.signatureHex);
@@ -280,7 +319,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       if (owner.nonce !== order.nonce) return res.status(409).json({ error: "This contract has moved on to another nonce", nonce: owner.nonce });
       if (!mayAct(req.ip || "local")) return res.status(429).json({ error: "Order limit reached; try again later" });
       const nonce = BigInt(order.nonce);
-      const done = await relay.submitVaultAction!({ contractId, call, nonce, publicKey: pk, signature });
+      const done = await relay.submitVaultAction!({ contractId, call, nonce, publicKey: pk, signature, ...(cancelPendingOn.length ? { cancelPendingOn } : {}) });
       record(contractId, call.method, done, `nonce=${nonce}; signed by the visitor's ML-DSA-65 key`);
       return res.status(200).json({ ...done, method: call.method, nextNonce: String(nonce + 1n) });
     } catch (err) {
@@ -337,11 +376,64 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
     const contractId = String(req.params.contractId ?? "");
     const parsed = SwitchActionSchema.safeParse(req.body);
     if (!CONTRACT_ID.test(contractId) || !parsed.success) {
-      return res.status(400).json({ error: "Expected /api/switches/<C...>/actions with a signed freeze_all or resume_all" });
+      return res.status(400).json({ error: "Expected /api/switches/<C...>/actions with a signed freeze_all, resume_all, set_card or set_shared_cap" });
     }
     if (!relay.submitVaultAction || !relay.readSwitch || !deployer) return res.status(503).json({ error: "Kill switches are not configured on this API" });
-    const call = buildSwitchAction({ networkPassphrase, contractId, nonce: BigInt(parsed.data.nonce), action: parsed.data.action });
-    return submitOrder(req, res, parsed.data, contractId, call, relay.readSwitch.bind(relay));
+    const { action: wanted, cancelPendingOn } = parsed.data;
+    let action: SwitchAction;
+    let call: VaultActionCall;
+    try {
+      switch (wanted.type) {
+        case "set_card":
+          // Always the shared contract: the fee payer pays for no call into code it does not know.
+          if (!stopCardId) return res.status(503).json({ error: "Stop cards are not configured on this API" });
+          action = { type: "set_card", card: { contractId: stopCardId, hashHex: wanted.cardHashHex } };
+          break;
+        case "set_shared_cap":
+          action = { type: "set_shared_cap", capUsdE7: wanted.capUsd === null ? null : usdE7(wanted.capUsd), wallets: wanted.wallets };
+          break;
+        default:
+          action = wanted;
+      }
+      call = buildSwitchAction({ networkPassphrase, contractId, nonce: BigInt(parsed.data.nonce), action });
+    } catch {
+      return res.status(400).json({ error: "The order names an address that is not a valid Stellar address" });
+    }
+    return submitOrder(req, res, parsed.data, contractId, call, relay.readSwitch.bind(relay), cancelPendingOn);
+  });
+
+  /** The card of any contract or account, whoever wrote it. */
+  app.get("/api/stop-cards/:owner", rateLimit, async (req, res) => {
+    const owner = String(req.params.owner ?? "");
+    if (!isStellarAddress(owner)) return res.status(400).json({ error: "Expected /api/stop-cards/<C... or G...>" });
+    if (!relay.readStopCard || !stopCardId) return res.status(503).json({ error: "Stop cards are not configured on this API" });
+    try {
+      const card = await relay.readStopCard(owner);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json({ owner, stopCardId, card });
+    } catch (err) {
+      return res.status(502).json({ error: err instanceof Error ? err.message : "The card could not be read" });
+    }
+  });
+
+  /** Uses a card. The secret on it is all it takes, and stopping is all it does. */
+  app.post("/api/stop-cards/:owner/stop", rateLimit, async (req, res) => {
+    const owner = String(req.params.owner ?? "");
+    const secretHex = z.string().regex(HASH_HEX).safeParse((req.body as { secretHex?: unknown } | undefined)?.secretHex);
+    if (!isStellarAddress(owner) || !secretHex.success) return res.status(400).json({ error: "Expected /api/stop-cards/<C... or G...>/stop with the secret from the card" });
+    if (!relay.readStopCard || !relay.stopByCard || !stopCardId || !deployer) return res.status(503).json({ error: "Stop cards are not configured on this API" });
+    try {
+      const card = await relay.readStopCard(owner);
+      if (!card) return res.status(404).json({ error: "This address has no stop card" });
+      if (card.hashHex !== pkHashHex(hexToBytes(secretHex.data))) return res.status(403).json({ error: "This card was replaced by a newer one" });
+      if (card.stoppedAt !== null) return res.status(200).json({ owner, stoppedAt: card.stoppedAt, already: true });
+      if (!mayStop(req.ip || "local")) return res.status(429).json({ error: "Too many stops from here; use the command on the card" });
+      const done = await relay.stopByCard(owner, secretHex.data);
+      record(stopCardId, "stop", done, `owner=${owner}; by stop card`);
+      return res.status(200).json({ owner, ...done, already: false });
+    } catch (err) {
+      return res.status(502).json({ error: err instanceof Error ? err.message : "The stop did not go through" });
+    }
   });
 
   app.get("/api/switches/:contractId", rateLimit, async (req, res) => {

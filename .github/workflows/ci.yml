@@ -35,9 +35,11 @@ jobs:
           name: wasm
           path: target/wasm32v1-none/release/*.wasm
       - uses: pnpm/action-setup@v4
+        if: github.ref_name != 'wasm-build'
         with:
           version: 10.28.0
       - uses: actions/setup-node@v4
+        if: github.ref_name != 'wasm-build'
         with:
           node-version: 22.14.0
           cache: pnpm

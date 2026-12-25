@@ -24,6 +24,7 @@ import type { BucketSnapshot, ParsecState, RedteamResult, SettleResult, StatsPay
 // Everything behind "All tools" and "Live Stats" loads when a visitor opens it.
 const tools = () => import("./components/tools.js");
 const DeployOwnVault = lazy(async () => ({ default: (await tools()).DeployOwnVault }));
+const CardForYourContract = lazy(async () => ({ default: (await tools()).CardForYourContract }));
 const X402Arena = lazy(async () => ({ default: (await tools()).X402Arena }));
 const AgentQuickConnect = lazy(async () => ({ default: (await tools()).AgentQuickConnect }));
 const CpuCostComparison = lazy(async () => ({ default: (await tools()).CpuCostComparison }));
@@ -139,7 +140,7 @@ function checkLinks(state: ParsecState | null) {
   ].flatMap(({ key, text }) => (proofs[key] ? [{ key, text, url: proofs[key].explorerUrl }] : []));
 }
 
-type AppView = { view: "main" | "stats" | "tools" | "check"; snapshot: string | null };
+type AppView = { view: "main" | "stats" | "tools" | "check" | "card"; snapshot: string | null };
 
 /** Public `?tab=` deep-link names (used by the Telegram bot's Mini App buttons) and the tab each opens. */
 const DEEP_LINK_TABS: Record<string, MissionTab | "proofs"> = {
@@ -169,8 +170,8 @@ function readView(): AppView {
   const stats = params.get("view") === "stats" || window.location.pathname.replace(/\/+$/, "") === "/stats";
   const snap = params.get("snapshot");
   const tools = params.get("view") === "tools" || readDeepLinkTab() !== null;
-  const check = params.get("view") === "check";
-  return { view: stats ? "stats" : check ? "check" : tools ? "tools" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
+  const page = params.get("view");
+  return { view: stats ? "stats" : page === "check" || page === "card" ? page : tools ? "tools" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
 }
 
 function writeUrl(params: Record<string, string | null>, push: boolean) {
@@ -979,6 +980,10 @@ export default function App() {
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
           <LedgerCheck state={state} stateError={stateError} onBack={() => openView("main")} />
         </main>
+      ) : appView.view === "card" ? (
+        <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+          <CardForYourContract />
+        </main>
       ) : appView.view === "main" ? (
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
         <div data-testid="hero">
@@ -1784,6 +1789,18 @@ export default function App() {
             >
               {appView.view === "stats" ? "Back to the agents" : "Live Stats"}
             </button>
+            {appView.view !== "card" && (
+              <button
+                type="button"
+                onClick={() => {
+                  openView("card");
+                  window.scrollTo(0, 0);
+                }}
+                className="whitespace-nowrap rounded-md border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-slate-200 hover:border-[#F59E0B]/60"
+              >
+                Stop card for your contract
+              </button>
+            )}
             <ContractsMenu state={state} onRefresh={() => void refreshState({ fresh: true })} />
             {/* Inside the Telegram Mini App the user is already in the bot, so the external link is hidden. */}
             {!inTelegram && (

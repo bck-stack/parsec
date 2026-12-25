@@ -596,6 +596,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
+name = "drip-example"
+version = "0.1.0"
+dependencies = [
+ "parsec-stop-card",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "dtor"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1295,6 +1303,7 @@ version = "0.1.0"
 dependencies = [
  "ml-dsa",
  "parsec-price-guard",
+ "parsec-stop-card",
  "parsec-treasury",
  "parsec-types",
  "soroban-sdk",
@@ -1325,6 +1334,15 @@ version = "0.1.0"
 dependencies = [
  "parsec-types",
  "soroban-sdk",
+]
+
+[[package]]
+name = "parsec-stop-card"
+version = "0.1.0"
+dependencies = [
+ "parsec-types",
+ "soroban-sdk",
+ "stellar-accounts",
 ]
 
 [[package]]

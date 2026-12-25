@@ -1,9 +1,12 @@
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
-use parsec_kill_switch::{ParsecKillSwitch, ParsecKillSwitchClient, SwitchError};
+use parsec_kill_switch::{CardOrder, ParsecKillSwitch, ParsecKillSwitchClient, SwitchError};
+use parsec_price_guard::{OracleConfig, ParsecPriceGuard};
+use parsec_stop_card::{CardError, ParsecStopCard, ParsecStopCardClient};
 use parsec_treasury::{ParsecTreasury, ParsecTreasuryClient, TreasuryError};
 use parsec_types::{
-    build_pq_action_message, compute_pk_hash, hash_bytes, PqKeyCommitment, PqParamSet,
-    PqSignaturePayload, SplitRule, PARSEC_MLDSA_CONTEXT,
+    build_leak_report_message, build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy,
+    Asset, PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
+    PARSEC_MLDSA_CONTEXT,
 };
 use soroban_sdk::{
     auth::{Context, ContractContext, CustomAccountInterface},
@@ -11,9 +14,10 @@ use soroban_sdk::{
     crypto::Hash,
     symbol_short,
     testutils::{Address as _, Ledger as _},
+    token::{Client as TokenClient, StellarAssetClient},
     vec,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, IntoVal, Map, String, Val, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, String, Val, Vec,
 };
 use stellar_accounts::smart_account::{
     self, AuthPayload, ContextRuleType, Signer, SmartAccountError,
@@ -62,29 +66,35 @@ fn sign(
 }
 
 fn switch(env: &Env) -> ParsecKillSwitchClient<'_> {
-    let id = env.register(ParsecKillSwitch, (commitment(env, OWNER),));
+    let id = env.register(
+        ParsecKillSwitch,
+        (commitment(env, OWNER), None::<CardOrder>),
+    );
     ParsecKillSwitchClient::new(env, &id)
 }
 
 fn turn(env: &Env, s: &ParsecKillSwitchClient, seed: [u8; 32], freeze: bool, nonce: u64) -> bool {
-    let (tag, word): (&[u8], &[u8]) = if freeze {
-        (b"freeze_all", b"FREEZE_ALL")
-    } else {
-        (b"resume_all", b"RESUME_ALL")
-    };
-    let sig = sign(
-        env,
-        &s.address,
-        seed,
-        tag,
-        &Bytes::from_slice(env, word),
-        nonce,
-    );
-    if freeze {
-        s.try_pq_freeze_all(&nonce, &sig).is_ok()
-    } else {
-        s.try_pq_resume_all(&nonce, &sig).is_ok()
+    if !freeze {
+        return resume(env, s, seed, None, nonce).is_ok();
     }
+    let word = Bytes::from_slice(env, b"FREEZE_ALL");
+    let sig = sign(env, &s.address, seed, b"freeze_all", &word, nonce);
+    s.try_pq_freeze_all(&nonce, &sig).is_ok()
+}
+
+fn resume(
+    env: &Env,
+    s: &ParsecKillSwitchClient,
+    seed: [u8; 32],
+    new_card: Option<BytesN<32>>,
+    nonce: u64,
+) -> Result<(), SwitchError> {
+    let mut word = Bytes::from_slice(env, b"RESUME_ALL");
+    word.append(&new_card.clone().to_xdr(env));
+    let sig = sign(env, &s.address, seed, b"resume_all", &word, nonce);
+    s.try_pq_resume_all(&new_card, &nonce, &sig)
+        .map(|_| ())
+        .map_err(|e| e.unwrap_or(SwitchError::PqAuthFailed))
 }
 
 #[test]
@@ -103,7 +113,7 @@ fn only_the_owner_turns_the_switch_and_each_signature_works_once() {
         0,
     );
     // A freeze signature does not resume, and cannot be used twice.
-    assert!(s.try_pq_resume_all(&0, &freeze).is_err());
+    assert!(s.try_pq_resume_all(&None, &0, &freeze).is_err());
     s.pq_freeze_all(&0, &freeze);
     assert!(s.is_lockdown_active());
     assert_eq!(
@@ -394,5 +404,328 @@ fn asking_the_switch_keeps_it_alive() {
             env.storage().instance().extend_ttl(200_000, 200_000)
         });
         assert!(!v.is_frozen());
+    }
+}
+
+fn secret(env: &Env, n: u8) -> (BytesN<32>, BytesN<32>) {
+    let secret = BytesN::from_array(env, &[n; 32]);
+    let hash = env.crypto().sha256(&Bytes::from(secret.clone())).into();
+    (secret, hash)
+}
+
+fn switch_with_card<'a>(
+    env: &Env,
+    cards: &ParsecStopCardClient,
+    hash: &BytesN<32>,
+) -> ParsecKillSwitchClient<'a> {
+    let card = CardOrder {
+        contract: cards.address.clone(),
+        hash: hash.clone(),
+    };
+    let id = env.register(ParsecKillSwitch, (commitment(env, OWNER), Some(card)));
+    ParsecKillSwitchClient::new(env, &id)
+}
+
+#[test]
+fn the_card_stops_every_vault_and_only_the_owner_with_a_new_card_opens_again() {
+    let env = Env::default();
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let (paper, hash) = secret(&env, 1);
+    let s = switch_with_card(&env, &cards, &hash);
+    let neighbour = switch_with_card(&env, &cards, &secret(&env, 9).1);
+    let (a, b) = (
+        vault(&env, Some(s.address.clone())),
+        vault(&env, Some(s.address.clone())),
+    );
+    assert!(!a.is_frozen() && !b.is_frozen());
+
+    // No signature of anybody, only the paper.
+    cards.stop(&s.address, &paper);
+    assert!(a.is_frozen() && b.is_frozen());
+    assert!(s.get_state().stopped_by_card);
+    assert!(!neighbour.is_lockdown_active());
+
+    // The owner's signature alone is not enough, and neither is a stranger with a new card.
+    let (new_paper, new_hash) = secret(&env, 2);
+    assert_eq!(
+        resume(&env, &s, OWNER, None, 0),
+        Err(SwitchError::CardNeeded)
+    );
+    assert!(resume(&env, &s, NEW_OWNER, Some(new_hash.clone()), 0).is_err());
+    assert!(resume(&env, &s, OWNER, Some(hash), 0).is_err());
+    assert!(a.is_frozen());
+
+    resume(&env, &s, OWNER, Some(new_hash), 0).unwrap();
+    assert!(!a.is_frozen() && !b.is_frozen());
+    assert_eq!(
+        cards.try_stop(&s.address, &paper),
+        Err(Ok(CardError::WrongSecret))
+    );
+    cards.stop(&s.address, &new_paper);
+    assert!(a.is_frozen());
+}
+
+#[test]
+fn a_lost_card_is_replaced_but_not_after_it_was_used() {
+    let env = Env::default();
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let s = switch(&env);
+    let set = |n: u8, nonce: u64| {
+        let card = CardOrder {
+            contract: cards.address.clone(),
+            hash: secret(&env, n).1,
+        };
+        let payload = card.clone().to_xdr(&env);
+        let sig = sign(&env, &s.address, OWNER, b"set_card", &payload, nonce);
+        s.try_pq_set_card(&card, &nonce, &sig).is_ok()
+    };
+    assert!(set(1, 0));
+    assert!(set(2, 1));
+    assert!(cards.try_stop(&s.address, &secret(&env, 1).0).is_err());
+    cards.stop(&s.address, &secret(&env, 2).0);
+    assert!(!set(3, 2));
+    assert!(s.is_lockdown_active());
+}
+
+#[test]
+fn a_card_contract_that_gives_no_answer_counts_as_stopped() {
+    let env = Env::default();
+    let cards = ParsecStopCardClient::new(&env, &env.register(ParsecStopCard, ()));
+    let s = switch_with_card(&env, &cards, &secret(&env, 1).1);
+    let v = vault(&env, Some(s.address.clone()));
+    assert!(!v.is_frozen());
+    env.as_contract(&s.address, || {
+        env.storage().instance().set(
+            &parsec_kill_switch::DataKey::CardContract,
+            &Address::generate(&env),
+        )
+    });
+    assert!(v.is_frozen());
+}
+
+#[contract]
+pub struct QuarterDollar;
+
+#[contractimpl]
+impl QuarterDollar {
+    pub fn decimals(_env: Env) -> u32 {
+        14
+    }
+    pub fn lastprice(env: Env, _asset: Asset) -> Option<PriceData> {
+        Some(PriceData {
+            price: 25_000_000_000_000,
+            timestamp: env.ledger().timestamp(),
+        })
+    }
+}
+
+fn shared_cap(
+    env: &Env,
+    s: &ParsecKillSwitchClient,
+    cap: Option<i128>,
+    wallets: Vec<Address>,
+    nonce: u64,
+) {
+    let mut payload = cap.to_xdr(env);
+    payload.append(&wallets.clone().to_xdr(env));
+    let sig = sign(env, &s.address, OWNER, b"shared_cap", &payload, nonce);
+    s.pq_set_shared_cap(&cap, &wallets, &nonce, &sig);
+}
+
+/// Two wallets with $10 a day each, and $12 a day together.
+#[test]
+fn separate_wallets_share_one_dollar_cap() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let s = switch(&env);
+    let oracle = env.register(QuarterDollar, ());
+    let guard = env.register(
+        ParsecPriceGuard,
+        (
+            commitment(&env, OWNER),
+            vec![
+                &env,
+                OracleConfig {
+                    oracle,
+                    max_staleness_secs: 300,
+                },
+            ],
+            1u32,
+            500u32,
+        ),
+    );
+    let token = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let (agent, shop, funder) = (
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+    );
+    StellarAssetClient::new(&env, &token).mint(&funder, &20_000_000_000);
+
+    let wallets: std::vec::Vec<ParsecTreasuryClient> = (0..2)
+        .map(|_| {
+            let id = env.register(
+                ParsecTreasury,
+                (
+                    commitment(&env, OWNER),
+                    guard.clone(),
+                    SplitRule {
+                        cold_bps: 0,
+                        reserve_bps: 0,
+                        hot_bps: 10_000,
+                    },
+                    0u64,
+                    Some(s.address.clone()),
+                ),
+            );
+            let v = ParsecTreasuryClient::new(&env, &id);
+            let order =
+                |tag: &[u8], payload: Bytes, nonce| sign(&env, &id, OWNER, tag, &payload, nonce);
+            let policy = AgentPolicy {
+                agent: agent.clone(),
+                daily_usd_cap_e7: 100_000_000,
+                per_tx_usd_cap_e7: 100_000_000,
+                min_interval_secs: 0,
+                allowlist: vec![&env, shop.clone()],
+                expires_at: 2_000_000,
+                revoked: false,
+                key_signs: true,
+            };
+            v.pq_set_agent_policy(
+                &policy,
+                &0,
+                &order(b"set_agent", policy.clone().to_xdr(&env), 0),
+            );
+            let xlm = symbol_short!("XLM");
+            let mut raw = token.clone().to_xdr(&env);
+            raw.append(&xlm.clone().to_xdr(&env));
+            v.pq_register_token(&token, &xlm, &1, &order(b"reg_token", raw, 1));
+            v.pq_share_budget(&true, &2, &order(b"share_cap", true.to_xdr(&env), 2));
+            v.deposit_muxed(&funder, MuxedAddress::from(id), &token, &10_000_000_000);
+            v
+        })
+        .collect();
+    let xlm_name = symbol_short!("XLM");
+    let pay = |v: &ParsecTreasuryClient, xlm: i128| {
+        v.try_agent_spend(
+            &agent,
+            &token,
+            MuxedAddress::from(shop.clone()),
+            &(xlm * 10_000_000),
+            &xlm_name,
+        )
+        .map(|_| ())
+        .map_err(|e| e.unwrap())
+    };
+
+    // Without a cap there is nothing to count.
+    assert_eq!(pay(&wallets[0], 0), Err(TreasuryError::InvalidAmount));
+    assert_eq!(s.get_shared_budget(), None);
+    s.charge(&wallets[0].address, &1);
+
+    // A wallet that the owner did not add is not counted, so it does not pay.
+    shared_cap(
+        &env,
+        &s,
+        Some(120_000_000),
+        vec![&env, wallets[0].address.clone()],
+        0,
+    );
+    assert_eq!(pay(&wallets[1], 1), Err(TreasuryError::SharedCapExceeded));
+    shared_cap(
+        &env,
+        &s,
+        Some(120_000_000),
+        vec![&env, wallets[1].address.clone()],
+        1,
+    );
+
+    // 40 XLM is $10. After it, the other wallet has $10 of its own and only $2 of the shared cap.
+    assert_eq!(pay(&wallets[0], 40), Ok(()));
+    assert_eq!(pay(&wallets[1], 9), Err(TreasuryError::SharedCapExceeded));
+    assert_eq!(pay(&wallets[1], 8), Ok(()));
+    assert_eq!(wallets[1].get_agent_daily_spend(&agent), 20_000_000);
+    let budget = s.get_shared_budget().unwrap();
+    assert_eq!(
+        (budget.cap_usd_e7, budget.spent_usd_e7),
+        (120_000_000, 120_000_000)
+    );
+    assert_eq!(TokenClient::new(&env, &token).balance(&shop), 480_000_000);
+
+    // Only the wallet itself can count: nobody uses up the cap from outside.
+    env.set_auths(&[]);
+    assert!(s.try_charge(&wallets[0].address, &0).is_err());
+    env.mock_all_auths();
+
+    env.ledger().set_timestamp(1_000_000 + 25 * 3_600);
+    assert_eq!(pay(&wallets[1], 40), Ok(()));
+    shared_cap(&env, &s, None, vec![&env], 2);
+    assert_eq!(pay(&wallets[0], 40), Ok(()));
+}
+
+/// Same inputs as packages/sdk/test/vault-actions.test.ts.
+#[test]
+fn switch_orders_match_sdk_vectors() {
+    let env = Env::default();
+    let passphrase = Bytes::from_slice(&env, b"Test SDF Network ; September 2015");
+    let network: BytesN<32> = env.crypto().sha256(&passphrase).into();
+    env.ledger().set_network_id(network.to_array());
+    let at = |s: &str| Address::from_str(&env, s);
+    let vault = at("CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA");
+    let xlm = at("CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC");
+    let payee = at("GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H");
+    let hash = BytesN::from_array(&env, &[0xab; 32]);
+    let joined = |parts: &[Bytes]| {
+        let mut all = Bytes::new(&env);
+        for part in parts {
+            all.append(part);
+        }
+        all
+    };
+    let payloads = [
+        joined(&[
+            Bytes::from_slice(&env, b"RESUME_ALL"),
+            Some(hash.clone()).to_xdr(&env),
+        ]),
+        CardOrder {
+            contract: xlm.clone(),
+            hash,
+        }
+        .to_xdr(&env),
+        joined(&[
+            Some(50_000_000i128).to_xdr(&env),
+            vec![&env, vault.clone(), xlm.clone()].to_xdr(&env),
+        ]),
+        joined(&[
+            None::<i128>.to_xdr(&env),
+            Vec::<Address>::new(&env).to_xdr(&env),
+        ]),
+        true.to_xdr(&env),
+        joined(&[
+            payee.clone().to_xdr(&env),
+            xlm.to_xdr(&env),
+            Bytes::from_array(&env, &50_000_000i128.to_be_bytes()),
+        ]),
+        build_leak_report_message(&env, &vault, &payee),
+    ];
+    let expected = [
+        "bacc4c38a4e0d6ba62f926e4a1ce093a88766cf42219e54ccd81953a869ceae0",
+        "794772fdd3d56691448ce446a5589a6ec2c961de18e03b0da23c2a0b4b1620f1",
+        "dde84d9810ec66952b280f99a7a49bdbab0f690bc6d080a831a97f2366accb13",
+        "f9fd76bc380638cadb86809ef587895a05601a1d35ef83d9e53e35040b31501c",
+        "cd2662154e6d76b2b2b92e70c0cac3ccf534f9b74eb5b89819ec509083d00a50",
+        "aa6a3edabfab8db789b528dd2f3f163659d4f9ccea11388f53bc8c99ccf9c895",
+        "8733e84a287d60f7460fe5ecdcc102aa3486fb24f386db04c1a0f66f9b6d0557",
+    ];
+    for (payload, expected) in payloads.iter().zip(expected) {
+        let got: std::string::String = hash_bytes(&env, payload)
+            .to_array()
+            .iter()
+            .map(|b| std::format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, expected);
     }
 }

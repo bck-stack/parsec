@@ -116,3 +116,21 @@ html[data-tg="1"] .parsec-header {
     max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) + var(--tg-content-area-inset-top, 0px)
   );
 }
+
+/* A stop card prints alone, whatever else is on the page. */
+@media print {
+  body:has(.print-card) * {
+    visibility: hidden;
+  }
+
+  .print-card,
+  .print-card * {
+    visibility: visible !important;
+  }
+
+  .print-card {
+    position: fixed;
+    inset: 0 auto auto 0;
+    print-color-adjust: exact;
+  }
+}

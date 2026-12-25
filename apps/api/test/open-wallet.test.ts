@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
-import { Account, Keypair, MuxedAccount } from "@stellar/stellar-sdk";
+import { Account, Keypair, MuxedAccount, hash } from "@stellar/stellar-sdk";
 import { buildOpeningOrders, buildSwitchAction, bytesToHex, computeDeployedContractId, generatePqKeypair, signPqAction } from "@parsec/sdk";
 import type { ApiConfig } from "../src/config.js";
 import type { ParsecRelay, WalletOpening } from "../src/relay.js";
@@ -23,30 +23,37 @@ const newId = (byte: number) => {
 };
 const WALLET = newId(1);
 const SWITCH = newId(2);
+const STOP_CARD = newId(3).contractId;
+const CARD_SECRET = "11".repeat(32);
+const CARD_HASH = bytesToHex(new Uint8Array(hash(Buffer.from(CARD_SECRET, "hex"))));
+const SWITCH_STATE = { pkHashHex: guardian.pkHashHex, nonce: "4", frozen: false, stoppedByCard: false, hasCard: true, sharedCap: null };
 
 function setup(over: Partial<ParsecRelay> = {}, opts: { feePayerSecret?: string; limits?: { perIpPerHour: number; globalPerDay: number } } = {}) {
   const openWallet = vi.fn(async (p: WalletOpening) => ({ contractId: p.contractId, killSwitchId: p.killSwitch.contractId, explorerUrl: "", txs: [{ label: "Wallet opened", ...TX }] }));
   const submitVaultAction = vi.fn(async () => ({ ...TX, cpuInstructions: 1 }));
   const collectDeposits = vi.fn(async () => [{ asset: "USDC" as const, amountStroops: "5", ...TX }]);
   const topUpWallet = vi.fn(async () => TX);
+  const stopByCard = vi.fn(async () => TX);
   const relay = {
     openWallet,
     submitVaultAction,
     collectDeposits,
     topUpWallet,
-    readSwitch: vi.fn(async () => ({ pkHashHex: guardian.pkHashHex, nonce: "4", frozen: false })),
+    readSwitch: vi.fn(async () => SWITCH_STATE),
+    readStopCard: vi.fn(async () => ({ hashHex: CARD_HASH, stoppedAt: null })),
+    stopByCard,
     readVaultGuardian: vi.fn(async () => ({ pkHashHex: guardian.pkHashHex, nonce: "4" })),
     ...over,
   } as unknown as ParsecRelay;
   const config = {
     networkPassphrase: NETWORK,
     feePayerSecret: opts.feePayerSecret ?? SPONSOR.secret(),
-    deployment: { contracts: { priceGuardId: XLM, xlmSacId: XLM, usdcSacId: USDC, batchId: XLM }, wasmHashes: { treasury: "ab", killSwitch: "cd" } },
+    deployment: { contracts: { priceGuardId: XLM, xlmSacId: XLM, usdcSacId: USDC, batchId: XLM, stopCardId: STOP_CARD }, wasmHashes: { treasury: "ab", killSwitch: "cd" } },
   } as unknown as ApiConfig;
   const app = express();
   app.use(express.json({ limit: "200kb" }));
   registerVaultRoutes(app, { config, relay, rateLimit: (_q, _s, next) => next(), recordSession: vi.fn(), limits: opts.limits });
-  return { app, openWallet, submitVaultAction, collectDeposits, topUpWallet };
+  return { app, openWallet, submitVaultAction, collectDeposits, topUpWallet, stopByCard };
 }
 
 function opening(over: Record<string, unknown> = {}, allowlist = [payee], key = guardian) {
@@ -87,15 +94,15 @@ describe("POST /api/vaults/deploy-custom", () => {
     const { app, openWallet } = setup();
     const res = await open(app, opening());
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ contractId: WALLET.contractId, killSwitchId: SWITCH.contractId, nextNonce: "4", guardianPkHashHex: guardian.pkHashHex });
+    expect(res.body).toMatchObject({ contractId: WALLET.contractId, killSwitchId: SWITCH.contractId, nextNonce: "5", guardianPkHashHex: guardian.pkHashHex });
     const sent = openWallet.mock.calls[0]![0];
     expect(sent.killSwitch).toEqual(SWITCH);
-    expect(sent.orders.map((o) => o.call.method)).toEqual(["pq_set_agent_policy", "pq_register_token", "pq_register_token", "pq_set_reconciler"]);
+    expect(sent.orders.map((o) => o.call.method)).toEqual(["pq_set_agent_policy", "pq_register_token", "pq_register_token", "pq_set_reconciler", "pq_share_budget"]);
   });
 
   it("adds a signed sub-account rule for a payee written as M...", async () => {
     const { app, openWallet } = setup();
-    expect((await open(app, opening({}, [subAccount]))).body.nextNonce).toBe("5");
+    expect((await open(app, opening({}, [subAccount]))).body.nextNonce).toBe("6");
     expect(openWallet.mock.calls[0]![0].orders.at(-1)!.call.method).toBe("pq_set_payee_ids");
   });
 
@@ -117,6 +124,23 @@ describe("POST /api/vaults/deploy-custom", () => {
     expect((await open(setup().app, opening(existing))).status).toBe(201);
     expect((await open(setup().app, opening(existing, [payee], stranger))).status).toBe(403);
     expect((await open(setup({ readSwitch: vi.fn(async () => null) }).app, opening(existing))).status).toBe(403);
+  });
+
+  it("puts a new wallet under the cap the others share, and refuses one that would stay outside", async () => {
+    const at = { killSwitch: { contractId: SWITCH.contractId } };
+    const capped = { readSwitch: vi.fn(async () => ({ ...SWITCH_STATE, sharedCap: { capUsd: 3, spentUsd: 1 } })) };
+    const join = (capUsd: number, nonce = "4") => {
+      const { message } = buildSwitchAction({ networkPassphrase: NETWORK, contractId: SWITCH.contractId, nonce: BigInt(nonce), action: { type: "set_shared_cap", capUsdE7: BigInt(capUsd * 1e7), wallets: [WALLET.contractId] } });
+      return { ...at, sharedCap: { capUsd, nonce, signatureHex: bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", message).signature) } };
+    };
+    const { app, openWallet } = setup(capped);
+    expect((await open(app, opening(at))).status).toBe(409);
+    expect((await open(app, opening(join(3, "3")))).status).toBe(409);
+    const forged = join(3);
+    expect((await open(app, opening({ ...forged, sharedCap: { ...forged.sharedCap, capUsd: 900 } }))).status).toBe(401);
+    expect(openWallet).not.toHaveBeenCalled();
+    expect((await open(app, opening(join(3)))).status).toBe(201);
+    expect(openWallet.mock.calls[0]![0].switchOrder!.call.method).toBe("pq_set_shared_cap");
   });
 
   it("limits how many wallets one visitor opens and is off without a fee payer", async () => {
@@ -149,6 +173,14 @@ describe("POST /api/switches/:contractId/actions", () => {
     expect(submitVaultAction).not.toHaveBeenCalled();
   });
 
+  it("cancels what was approved in the same transaction as a stop", async () => {
+    const { app, submitVaultAction } = setup();
+    const { message } = buildSwitchAction({ networkPassphrase: NETWORK, contractId: SWITCH.contractId, nonce: 4n, action: { type: "freeze_all" } });
+    const body = { nonce: "4", guardianPublicKeyHex: bytesToHex(guardian.publicKey), signatureHex: bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", message).signature), action: { type: "freeze_all" }, cancelPendingOn: [WALLET.contractId] };
+    expect((await request(app).post(`/api/switches/${SWITCH.contractId}/actions`).send(body)).status).toBe(200);
+    expect(submitVaultAction).toHaveBeenCalledWith(expect.objectContaining({ cancelPendingOn: [WALLET.contractId] }));
+  });
+
   it("reads the switch, and says 404 for any other contract", async () => {
     expect((await request(setup().app).get(`/api/switches/${SWITCH.contractId}`)).body).toMatchObject({ frozen: false, nonce: "4" });
     expect((await request(setup({ readSwitch: vi.fn(async () => null) }).app).get(`/api/switches/${XLM}`)).status).toBe(404);
@@ -171,5 +203,28 @@ describe("POST /api/vaults/custom/:contractId/deposits", () => {
     expect((await deposit(app, "mint")).status).toBe(400);
     expect((await deposit(app, "test_xlm")).status).toBe(404);
     expect(topUpWallet).not.toHaveBeenCalled();
+  });
+});
+
+describe("/api/stop-cards/:owner", () => {
+  const stop = (app: express.Express, secretHex: string, owner = SWITCH.contractId) => request(app).post(`/api/stop-cards/${owner}/stop`).send({ secretHex });
+
+  it("stops with nothing but the secret on the card", async () => {
+    const { app, stopByCard } = setup();
+    expect((await stop(app, CARD_SECRET)).body).toMatchObject({ owner: SWITCH.contractId, txHash: TX.txHash, already: false });
+    expect(stopByCard).toHaveBeenCalledWith(SWITCH.contractId, CARD_SECRET);
+    expect((await request(app).get(`/api/stop-cards/${SWITCH.contractId}`)).body.card).toEqual({ hashHex: CARD_HASH, stoppedAt: null });
+  });
+
+  it("sends nothing for a replaced card, a used one or an address without one", async () => {
+    const { app, stopByCard } = setup();
+    expect((await stop(app, "22".repeat(32))).status).toBe(403);
+    expect((await stop(app, "zz")).status).toBe(400);
+    expect((await stop(app, CARD_SECRET, "CABC")).status).toBe(400);
+    const used = setup({ readStopCard: vi.fn(async () => ({ hashHex: CARD_HASH, stoppedAt: 77 })) });
+    expect((await stop(used.app, CARD_SECRET)).body).toMatchObject({ already: true, stoppedAt: 77 });
+    expect((await stop(setup({ readStopCard: vi.fn(async () => null) }).app, CARD_SECRET)).status).toBe(404);
+    expect(stopByCard).not.toHaveBeenCalled();
+    expect(used.stopByCard).not.toHaveBeenCalled();
   });
 });

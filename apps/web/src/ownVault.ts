@@ -13,6 +13,7 @@ import {
   payeeOrders,
   withPayee,
 } from "@parsec/sdk/browser";
+import { cardHash, newCardSecret, readCard } from "./stopCard.js";
 import type { BucketSnapshot } from "./types.js";
 
 export type Asset = "XLM" | "USDC";
@@ -33,6 +34,16 @@ export interface OwnVault {
   usdcBuckets: BucketSnapshot | null;
 }
 
+export interface SwitchView {
+  contractId: string;
+  nonce: string;
+  frozen: boolean;
+  /** The card was used, so letting the agents work again makes a new one. */
+  stoppedByCard?: boolean;
+  /** One 24-hour cap over all wallets; null without one. */
+  sharedCap?: { capUsd: number; spentUsd: number } | null;
+}
+
 /**
  * The visitor as an owner: one ML-DSA-65 key that this browser makes and keeps, the wallets it opened,
  * and the one kill switch all of them follow. The first screen and the deploy tab show the same store.
@@ -41,7 +52,9 @@ export interface Owner {
   /** 32-byte ML-DSA-65 seed. It never leaves this browser unless the visitor downloads it. */
   seedHex: string;
   pkHashHex: string;
-  killSwitch: { contractId: string; nonce: string; frozen: boolean };
+  killSwitch: SwitchView;
+  /** Secret on the stop card. Whoever has it can stop the agents and do nothing else. */
+  cardSecretHex?: string;
   vaults: OwnVault[];
   /** Contract ID of the wallet on screen. */
   selected: string;
@@ -54,6 +67,7 @@ export interface DeployParams {
   networkPassphrase: string;
   xlmSacId: string;
   usdcSacId: string;
+  stopCardId?: string | null;
   limits: { maxPerTxUsd: number; maxDailyUsd: number; maxAllowlist: number; perIpPerHour: number; globalPerDay: number };
   enabled: boolean;
 }
@@ -74,6 +88,8 @@ const POLICY_DAYS = 30;
 /** Time the agent has to send a payment the owner approved. */
 const APPROVAL_SECS = 900;
 const LOG_LENGTH = 20;
+/** Most wallets that one order can name (`SWITCH_MAX_WALLETS` of the API). */
+const MAX_WALLETS = 10;
 const ALG = "ml-dsa-65";
 
 function saved(): Owner | null {
@@ -114,10 +130,11 @@ async function postJson<T>(url: string, body: unknown): Promise<{ res: Response;
   return { res, body: (await res.json()) as T & { error?: string } };
 }
 
+const toE7 = (usd: number) => BigInt(Math.round(usd * 1e7));
 const policyOf = (v: { agent: string; allowlist: string[]; perTxUsd: number; dailyUsd: number }, expiresAt: bigint) => ({
   agent: v.agent,
-  dailyUsdCapE7: BigInt(Math.round(v.dailyUsd * 1e7)),
-  perTxUsdCapE7: BigInt(Math.round(v.perTxUsd * 1e7)),
+  dailyUsdCapE7: toE7(v.dailyUsd),
+  perTxUsdCapE7: toE7(v.perTxUsd),
   minIntervalSecs: 0n,
   allowlist: v.allowlist,
   expiresAt,
@@ -178,7 +195,19 @@ export function createVault(input: { perTxUsd: number; dailyUsd: number; payees:
     const seed = owner ? hexToBytes(owner.seedHex) : crypto.getRandomValues(new Uint8Array(32));
     const guardian = generatePqKeypair(ALG, seed);
     const wallet = fresh();
-    const killSwitch = owner ? { contractId: owner.killSwitch.contractId } : fresh();
+    const cardSecretHex = owner ? owner.cardSecretHex : params.stopCardId ? newCardSecret() : undefined;
+    const killSwitch = owner ? { contractId: owner.killSwitch.contractId } : { ...fresh(), ...(cardSecretHex ? { cardHashHex: cardHash(cardSecretHex) } : {}) };
+    const sign = (message: Uint8Array) => bytesToHex(signPqAction(guardian.secretKey, ALG, message).signature);
+    // Wallets that share one cap take the new one in with them, in the same transaction.
+    const cap = owner?.killSwitch.sharedCap;
+    const join = (nonce: string) =>
+      cap && {
+        capUsd: cap.capUsd,
+        nonce,
+        signatureHex: sign(
+          buildSwitchAction({ networkPassphrase, contractId: killSwitch.contractId, nonce: BigInt(nonce), action: { type: "set_shared_cap", capUsdE7: toE7(cap.capUsd), wallets: [wallet.contractId] } }).message
+        ),
+      };
     const expiresAt = policyEnd();
     const agent = info.agentPublicKey;
     const orders = buildOpeningOrders({
@@ -191,7 +220,7 @@ export function createVault(input: { perTxUsd: number; dailyUsd: number; payees:
       ],
       reconciler: deployer,
     });
-    const { res, body } = await postJson<{ contractId: string; nextNonce: string; txs: Owner["log"] }>("/api/vaults/deploy-custom", {
+    const request = {
       ...wallet,
       killSwitch,
       guardianPublicKeyHex: bytesToHex(guardian.publicKey),
@@ -200,8 +229,11 @@ export function createVault(input: { perTxUsd: number; dailyUsd: number; payees:
       agent,
       allowlist: input.payees,
       expiresAt: expiresAt.toString(),
-      signatures: orders.map((o) => bytesToHex(signPqAction(guardian.secretKey, ALG, o.message).signature)),
-    });
+      signatures: orders.map((o) => sign(o.message)),
+    };
+    const send = (nonce: string) => postJson<{ contractId: string; nextNonce: string; txs: Owner["log"]; nonce?: string }>("/api/vaults/deploy-custom", { ...request, sharedCap: join(nonce) || undefined });
+    let { res, body } = await send(owner?.killSwitch.nonce ?? "0");
+    if (cap && res.status === 409 && body.nonce) ({ res, body } = await send(body.nonce));
     if (!res.ok) throw new Error(body.error ?? `The wallet could not be opened (HTTP ${res.status})`);
     const vault: OwnVault = { ...input, agent, contractId: wallet.contractId, nonce: body.nextNonce, frozen: false, buckets: null, usdcBuckets: null };
     update({
@@ -209,6 +241,7 @@ export function createVault(input: { perTxUsd: number; dailyUsd: number; payees:
         seedHex: bytesToHex(seed),
         pkHashHex: guardian.pkHashHex,
         killSwitch: owner?.killSwitch ?? { contractId: killSwitch.contractId, nonce: "0", frozen: false },
+        ...(cardSecretHex ? { cardSecretHex } : {}),
         vaults: [...(owner?.vaults ?? []), vault],
         selected: vault.contractId,
         log: [...[...body.txs].reverse(), ...(owner?.log ?? [])].slice(0, LOG_LENGTH),
@@ -225,8 +258,9 @@ interface Inspection {
   buckets: BucketSnapshot | null;
   usdcBuckets?: BucketSnapshot | null;
   policy: { perTxUsd: number; dailyUsd: number; allowlist?: string[] } | null;
-  killSwitch?: { contractId: string; nonce: string; frozen: boolean } | null;
+  killSwitch?: SwitchView | null;
 }
+const viewOf = ({ contractId, nonce, frozen, stoppedByCard, sharedCap }: SwitchView): SwitchView => ({ contractId, nonce, frozen, stoppedByCard, sharedCap });
 const inspect = async (contractId: string, agent: string): Promise<Inspection | null> => {
   const res = await fetch(`/api/vaults/custom/${contractId}?agent=${agent}`).catch(() => null);
   return res?.ok ? ((await res.json()) as Inspection) : null;
@@ -245,13 +279,12 @@ export async function refreshVault() {
     ...(seen.policy ? { perTxUsd: seen.policy.perTxUsd, dailyUsd: seen.policy.dailyUsd } : {}),
   });
   if (seen.killSwitch && seen.killSwitch.contractId === store.owner?.killSwitch.contractId) {
-    const { contractId, nonce, frozen } = seen.killSwitch;
-    patchOwner({ killSwitch: { contractId, nonce, frozen } });
+    patchOwner({ killSwitch: viewOf(seen.killSwitch) });
   }
 }
 
 /** Signs an order for the nonce a contract is at and hands it to the API to submit. */
-async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => Uint8Array, action: unknown, label: string): Promise<{ nextNonce: string }> {
+async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => Uint8Array, action: unknown, label: string, more: object = {}): Promise<{ nextNonce: string }> {
   const { generatePqKeypair, signPqAction } = await loadPqSigning();
   const guardian = generatePqKeypair(ALG, hexToBytes(store.owner!.seedHex));
   const send = (at: string) =>
@@ -260,6 +293,7 @@ async function signed(url: string, nonce: string, messageAt: (nonce: bigint) => 
       guardianPublicKeyHex: bytesToHex(guardian.publicKey),
       signatureHex: bytesToHex(signPqAction(guardian.secretKey, ALG, messageAt(BigInt(at))).signature),
       action,
+      ...more,
     });
   let { res, body } = await send(nonce);
   // Another tab, or an answer that got lost, moved the contract on: sign again for the nonce it is at.
@@ -291,16 +325,61 @@ export const freezeWallet = (frozen: boolean) =>
     return orderWallet({ type }, { type }, frozen ? "This wallet frozen" : "This wallet unfrozen", { frozen });
   });
 
-/** One signature that stops every wallet of this owner in the same ledger, or lets all of them go. */
+/** One order to the switch. `sent` is the same action in the API's JSON. */
+async function orderSwitch(action: SwitchAction, sent: unknown, label: string, patch: Partial<SwitchView>, more?: object) {
+  const { networkPassphrase } = current().params;
+  const { killSwitch } = store.owner!;
+  const at = (nonce: bigint) => buildSwitchAction({ networkPassphrase, contractId: killSwitch.contractId, nonce, action }).message;
+  const { nextNonce } = await signed(`/api/switches/${killSwitch.contractId}/actions`, killSwitch.nonce, at, sent, label, more);
+  patchOwner({ killSwitch: { ...store.owner!.killSwitch, nonce: nextNonce, ...patch } });
+}
+
+const walletIds = () => store.owner!.vaults.map((v) => v.contractId).slice(-MAX_WALLETS);
+
+/**
+ * One signature that stops every wallet of this owner in the same ledger, or lets all of them go.
+ * Payments that were approved and not made yet end with the stop. After a stop by card the old
+ * secret is on the ledger, so letting go comes with a new card.
+ */
 export function turnSwitch(frozen: boolean) {
   const type = frozen ? "freeze_all" : "resume_all";
   return run(type, async () => {
-    const { params } = current();
+    current();
+    await refreshVault(); // Somebody may have used the card since this page last looked.
     const { killSwitch } = store.owner!;
-    const { networkPassphrase } = params;
-    const at = (nonce: bigint) => buildSwitchAction({ networkPassphrase, contractId: killSwitch.contractId, nonce, action: { type } }).message;
-    const { nextNonce } = await signed(`/api/switches/${killSwitch.contractId}/actions`, killSwitch.nonce, at, { type }, frozen ? "All agents stopped" : "All agents working again");
-    patchOwner({ killSwitch: { ...killSwitch, nonce: nextNonce, frozen } });
+    if (frozen && killSwitch.frozen) return;
+    const secret = !frozen && killSwitch.stoppedByCard ? newCardSecret() : null;
+    const action: SwitchAction = frozen ? { type: "freeze_all" } : { type: "resume_all", newCardHashHex: secret && cardHash(secret) };
+    await orderSwitch(action, action, frozen ? "All agents stopped" : "All agents working again", { frozen, stoppedByCard: false }, { cancelPendingOn: walletIds() });
+    if (secret) patchOwner({ cardSecretHex: secret });
+  });
+}
+
+/** A new stop card. The old one stops working with it. */
+export function replaceCard() {
+  return run("set_card", async () => {
+    const { params } = current();
+    if (!params.stopCardId) throw new Error("This API has no stop card contract");
+    const secret = newCardSecret();
+    const card = { contractId: params.stopCardId, hashHex: cardHash(secret) };
+    await orderSwitch({ type: "set_card", card }, { type: "set_card", cardHashHex: card.hashHex }, "New stop card made", {});
+    patchOwner({ cardSecretHex: secret });
+  });
+}
+
+/** One cap for what all wallets spend together in 24 hours; null takes it away. */
+export function setSharedCap(capUsd: number | null) {
+  return run("set_shared_cap", async () => {
+    const { params } = current();
+    if (capUsd !== null && !(capUsd > 0 && capUsd <= params.limits.maxDailyUsd)) throw new Error(`The cap must be between $0 and $${params.limits.maxDailyUsd}`);
+    const wallets = capUsd === null ? [] : walletIds();
+    await orderSwitch(
+      { type: "set_shared_cap", capUsdE7: capUsd === null ? null : toE7(capUsd), wallets },
+      { type: "set_shared_cap", capUsd, wallets },
+      capUsd === null ? "Shared cap removed" : `All wallets together: $${capUsd} in 24 hours`,
+      {}
+    );
+    await refreshVault();
   });
 }
 
@@ -410,6 +489,7 @@ interface KeyFile {
   guardianSeedHex: string;
   guardianPkHashHex: string;
   killSwitch: string;
+  stopCardSecretHex?: string;
   wallets: Array<Pick<OwnVault, "contractId" | "agent" | "payees" | "ownAgentSecret"> & { nextPqNonce: number }>;
 }
 
@@ -420,6 +500,7 @@ export function keyFileOf(owner: Owner): KeyFile {
     guardianSeedHex: owner.seedHex,
     guardianPkHashHex: owner.pkHashHex,
     killSwitch: owner.killSwitch.contractId,
+    ...(owner.cardSecretHex ? { stopCardSecretHex: owner.cardSecretHex } : {}),
     wallets: owner.vaults.map(({ contractId, agent, payees, ownAgentSecret, nonce }) => ({ contractId, agent, payees, ownAgentSecret, nextPqNonce: Number(nonce) })),
   };
 }
@@ -445,12 +526,12 @@ export function restoreKey(text: string) {
     if (!/^[0-9a-f]{64}$/i.test(file?.guardianSeedHex ?? "") || !Array.isArray(file.wallets) || !file.killSwitch) throw new Error("That is not a Parsec key file");
     const { generatePqKeypair } = await loadPqSigning();
     const { pkHashHex } = generatePqKeypair(ALG, hexToBytes(file.guardianSeedHex));
-    let killSwitch = { contractId: file.killSwitch, nonce: "0", frozen: false };
+    let killSwitch: SwitchView = { contractId: file.killSwitch, nonce: "0", frozen: false };
     const vaults: OwnVault[] = [];
     for (const w of file.wallets) {
       const seen = await inspect(w.contractId, w.agent);
       if (seen?.guardianPkHashHex !== pkHashHex || !seen.policy) continue;
-      if (seen.killSwitch?.contractId === killSwitch.contractId) killSwitch = { contractId: killSwitch.contractId, nonce: seen.killSwitch.nonce, frozen: seen.killSwitch.frozen };
+      if (seen.killSwitch?.contractId === killSwitch.contractId) killSwitch = viewOf(seen.killSwitch);
       vaults.push({
         contractId: w.contractId,
         agent: w.agent,
@@ -464,8 +545,12 @@ export function restoreKey(text: string) {
         usdcBuckets: seen.usdcBuckets ?? null,
       });
     }
+    // A card replaced after the file was saved is worth nothing.
+    const secret = file.stopCardSecretHex ?? "";
+    const card = /^[0-9a-f]{64}$/i.test(secret) ? await readCard(killSwitch.contractId).catch(() => null) : null;
+    const cardIsCurrent = Boolean(card?.card && !card.card.stoppedAt && card.card.hashHex === cardHash(secret));
     if (vaults.length === 0) throw new Error("No wallet on Stellar Testnet belongs to this key");
-    update({ owner: { seedHex: file.guardianSeedHex.toLowerCase(), pkHashHex, killSwitch, vaults, selected: vaults[0]!.contractId, log: [] } });
+    update({ owner: { seedHex: file.guardianSeedHex.toLowerCase(), pkHashHex, killSwitch, ...(cardIsCurrent ? { cardSecretHex: file.stopCardSecretHex } : {}), vaults, selected: vaults[0]!.contractId, log: [] } });
   });
 }
 

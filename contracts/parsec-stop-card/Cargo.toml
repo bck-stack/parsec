@@ -1,0 +1,17 @@
+[package]
+name = "parsec-stop-card"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+parsec-types = { workspace = true }
+# The policy interface of OpenZeppelin smart accounts: this contract can be attached to any of them.
+stellar-accounts = { git = "https://github.com/OpenZeppelin/stellar-contracts", rev = "bb10b0a51dd331e6cacb6adf7bf87b706e413a12" }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

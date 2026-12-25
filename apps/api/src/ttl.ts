@@ -45,6 +45,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     ["x402Vault", c.x402VaultId],
     ["redstoneAdapter", c.redstoneAdapterId],
     ["batch", c.batchId],
+    ["stopCard", c.stopCardId],
   ];
   (c.fleetVaults ?? []).slice(c.treasuryVaults.length).forEach((id, i) => {
     instances.push([`fleetVault${c.treasuryVaults.length + i + 1}`, id]);

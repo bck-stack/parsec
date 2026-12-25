@@ -18,3 +18,4 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 ml-dsa = { workspace = true }
 parsec-price-guard = { path = "../parsec-price-guard" }
 parsec-treasury = { path = "../parsec-treasury" }
+parsec-stop-card = { path = "../parsec-stop-card" }

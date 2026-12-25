@@ -292,10 +292,39 @@ pub trait PriceGuardTrait {
     fn convert_to_usd_e7(env: Env, asset: Asset, token_amount_e7: i128) -> i128;
 }
 
+/// First bytes of what a leaked agent key signs to report itself.
+pub const LEAK_REPORT_CONTEXT: &[u8] = b"parsec/leaked-key/v1";
+
+/// What a leaked agent key signs: this network, this vault, and who gets the reward. The recipient
+/// is inside, so nobody can copy a report out of the mempool and send it for themselves.
+pub fn build_leak_report_message(env: &Env, vault: &Address, finder: &Address) -> Bytes {
+    let mut msg = Bytes::from_slice(env, LEAK_REPORT_CONTEXT);
+    let net_id: BytesN<32> = env.ledger().network_id();
+    msg.append(&Bytes::from_array(env, &net_id.to_array()));
+    msg.append(&vault.to_xdr(env));
+    msg.append(&finder.to_xdr(env));
+    msg
+}
+
 /// The part of `parsec-fleet-manager` a vault asks before it lets an agent spend.
 #[contractclient(name = "FleetFreezeClient")]
 pub trait FleetFreezeTrait {
     fn is_lockdown_active(env: Env) -> bool;
+}
+
+/// The part of `parsec-kill-switch` a vault tells about a spend when its owner gave all of their
+/// wallets one dollar cap. An error means the payment does not fit, or was not counted.
+#[contractclient(name = "SharedBudgetClient")]
+pub trait SharedBudgetTrait {
+    fn charge(env: Env, wallet: Address, usd_e7: i128);
+}
+
+/// `parsec-stop-card`: one contract that keeps a stop card for any other contract.
+#[contractclient(name = "StopCardClient")]
+pub trait StopCardTrait {
+    fn register(env: Env, owner: Address, card_hash: BytesN<32>);
+    fn reopen(env: Env, owner: Address, new_card_hash: BytesN<32>);
+    fn is_stopped(env: Env, owner: Address) -> bool;
 }
 
 const SECONDS_PER_HOUR: u64 = 3_600;

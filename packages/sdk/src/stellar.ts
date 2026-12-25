@@ -213,6 +213,8 @@ export const TREASURY_ERRORS: Record<number, string> = {
   27: "InvalidValidity",
   28: "FleetNotReadable",
   29: "TooManyPayeeIds",
+  30: "SharedCapExceeded",
+  31: "NotFrozen",
 };
 
 export const SWITCH_ERRORS: Record<number, string> = {
@@ -223,6 +225,24 @@ export const SWITCH_ERRORS: Record<number, string> = {
   5: "SignerMissing",
   6: "AlreadyAttached",
   7: "NotAttached",
+  8: "CardNeeded",
+  9: "NoCardContract",
+  10: "SharedCapExceeded",
+  11: "NotAWallet",
+  12: "InvalidAmount",
+  13: "NotUnderSwitch",
+};
+
+export const CARD_ERRORS: Record<number, string> = {
+  1: "NoCard",
+  2: "WrongSecret",
+  3: "Stopped",
+  4: "NotStopped",
+  5: "CardUsed",
+  6: "SignerMissing",
+  7: "NotUnderCard",
+  8: "AlreadyAttached",
+  9: "NotAttached",
 };
 
 export const LOCKDOWN_ERRORS: Record<number, string> = {
@@ -285,7 +305,8 @@ export type ParsecErrorDomain =
   | "GuardError"
   | "ChannelError"
   | "FleetError"
-  | "SwitchError";
+  | "SwitchError"
+  | "CardError";
 
 const ERROR_TABLES: Record<ParsecErrorDomain, Record<number, string>> = {
   TreasuryError: TREASURY_ERRORS,
@@ -294,6 +315,7 @@ const ERROR_TABLES: Record<ParsecErrorDomain, Record<number, string>> = {
   ChannelError: CHANNEL_ERRORS,
   FleetError: FLEET_ERRORS,
   SwitchError: SWITCH_ERRORS,
+  CardError: CARD_ERRORS,
 };
 
 export interface DecodedContractError {

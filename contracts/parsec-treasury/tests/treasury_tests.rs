@@ -5,8 +5,9 @@ use parsec_treasury::{
     TreasuryError,
 };
 use parsec_types::{
-    build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy, Asset, Bucket, KeySignature,
-    PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData, SplitRule,
+    build_leak_report_message, build_pq_action_message, compute_pk_hash, hash_bytes, AgentPolicy,
+    Asset, Bucket, KeySignature, PqKeyCommitment, PqParamSet, PqSignaturePayload, PriceData,
+    SplitRule,
 };
 use soroban_sdk::{
     address_payload::AddressPayload,
@@ -3783,8 +3784,245 @@ fn test_an_approval_does_not_outlive_its_time_a_revocation_or_a_freeze() {
         5,
     );
     f.treasury.pq_lift_lockdown(&5, &off);
+    assert_eq!(
+        pay(1_000_000),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
 
-    let revoke = sign_action(&f, b"rev_agent", &k.address.clone().to_xdr(&f.env), 6);
-    f.treasury.pq_revoke_agent(&k.address, &6, &revoke);
+    approve_payment(&f, &k.address, &shop, 1_000_000, 1_003_600, 6);
+    let revoke = sign_action(&f, b"rev_agent", &k.address.clone().to_xdr(&f.env), 7);
+    f.treasury.pq_revoke_agent(&k.address, &7, &revoke);
     assert!(pay(1_000_000).is_err());
+}
+
+/// A switch that says whatever the test told it.
+#[contract]
+pub struct SaysFrozen;
+
+#[contractimpl]
+impl SaysFrozen {
+    pub fn set(env: Env, frozen: bool) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("frozen"), &frozen);
+    }
+    pub fn is_lockdown_active(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&symbol_short!("frozen"))
+            .unwrap_or(false)
+    }
+}
+
+fn register_token(f: &Fixture, nonce: u64) {
+    let xlm = symbol_short!("XLM");
+    let mut raw = f.token_id.clone().to_xdr(&f.env);
+    raw.append(&xlm.clone().to_xdr(&f.env));
+    let sig = sign_action(f, b"reg_token", &raw, nonce);
+    f.treasury
+        .pq_register_token(&f.token_id, &xlm, &nonce, &sig);
+}
+
+/// The guardian's own allowance, as it happens on the network: auth check, then the token call.
+fn allow(f: &Fixture, spender: &Address, amount: i128) {
+    assert_eq!(
+        pq_check_auth(f, vec![&f.env, approve_ctx(f, spender, amount)]),
+        Ok(())
+    );
+    f.token.approve(&f.treasury_id, spender, &amount, &10_000);
+}
+
+#[test]
+fn test_the_vaults_own_freeze_ends_every_open_allowance() {
+    let f = setup_fixture();
+    register_token(&f, 0);
+    deposit_for_agent(&f, 100_000, 1);
+    let (one, two) = (Address::generate(&f.env), Address::generate(&f.env));
+    allow(&f, &one, 30_000);
+    allow(&f, &two, 10_000);
+    f.token.transfer_from(&one, &f.treasury_id, &one, &12_000);
+    assert_tracked(&f, 30_000, 20_000, 10_000);
+
+    let on = sign_action(
+        &f,
+        b"lockdown",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"),
+        1,
+    );
+    f.treasury.pq_activate_lockdown(&1, &on);
+
+    // Neither can pull another stroop, and what was left is back in the savings.
+    for spender in [&one, &two] {
+        assert_eq!(f.token.allowance(&f.treasury_id, spender), 0);
+        assert!(f
+            .token
+            .try_transfer_from(spender, &f.treasury_id, spender, &1)
+            .is_err());
+    }
+    assert_buckets(&f, 58_000, 20_000, 10_000);
+    assert_eq!(f.token.balance(&f.treasury_id), 88_000);
+}
+
+#[test]
+fn test_after_a_stop_by_a_switch_anybody_may_cancel_what_is_pending() {
+    let f = setup_fixture();
+    let (k, _) = setup_agent_key(&f, true);
+    register_token(&f, 1);
+    let switch = f.env.register(SaysFrozen, ());
+    let fleet = Some(switch.clone());
+    let sig = sign_action(&f, b"set_fleet", &fleet.clone().to_xdr(&f.env), 2);
+    f.treasury.pq_set_fleet(&fleet, &2, &sig);
+    let shop = MuxedAddress::from(Address::generate(&f.env));
+    approve_payment(&f, &k.address, &shop, 1_000_000, 1_003_600, 3);
+    let spender = Address::generate(&f.env);
+    allow(&f, &spender, 5_000);
+
+    // While the vault works, nobody but its owner touches what is open.
+    f.env.set_auths(&[]);
+    assert_eq!(
+        f.treasury.try_cancel_pending(),
+        Err(Ok(TreasuryError::NotFrozen))
+    );
+    let open = || {
+        f.treasury
+            .get_payment_approval(&k.address, &f.token_id, &shop, &1_000_000)
+    };
+    assert_eq!(open(), Some(1_003_600));
+
+    SaysFrozenClient::new(&f.env, &switch).set(&true);
+    f.treasury.cancel_pending();
+    SaysFrozenClient::new(&f.env, &switch).set(&false);
+    assert_eq!(open(), None);
+    assert_eq!(f.token.allowance(&f.treasury_id, &spender), 0);
+    f.env.mock_all_auths();
+    let sig = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    assert_eq!(
+        check_keys(
+            &f,
+            &[sig],
+            vec![&f.env, transfer_ctx(&f, &f.token_id, &shop, 1_000_000)]
+        ),
+        Err(Ok(TreasuryError::RecipientNotAllowlisted))
+    );
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
+}
+
+fn set_reward(f: &Fixture, agent: &Address, amount: i128, nonce: u64) -> Result<(), TreasuryError> {
+    let mut raw = agent.clone().to_xdr(&f.env);
+    raw.append(&f.token_id.clone().to_xdr(&f.env));
+    raw.append(&Bytes::from_array(&f.env, &amount.to_be_bytes()));
+    let sig = sign_action(f, b"leak_reward", &raw, nonce);
+    f.treasury
+        .try_pq_set_leak_reward(agent, &f.token_id, &amount, &nonce, &sig)
+        .map(|_| ())
+        .map_err(|e| e.unwrap())
+}
+
+fn leak_signature(f: &Fixture, k: &AgentKey, finder: &Address) -> BytesN<64> {
+    use ed25519_dalek::Signer as _;
+    let msg = build_leak_report_message(&f.env, &f.treasury_id, finder);
+    let bytes: std::vec::Vec<u8> = msg.iter().collect();
+    BytesN::from_array(&f.env, &k.key.sign(&bytes).to_bytes())
+}
+
+fn public_key(f: &Fixture, k: &AgentKey) -> BytesN<32> {
+    BytesN::from_array(&f.env, &k.key.verifying_key().to_bytes())
+}
+
+#[test]
+fn test_a_leaked_key_can_be_reported_once_and_never_pays_again() {
+    let f = setup_fixture();
+    let (k, to) = setup_agent_key(&f, true);
+    assert_eq!(
+        set_reward(&f, &k.address, 700_000_001, 1),
+        Err(TreasuryError::InsufficientBucketBalance)
+    );
+    set_reward(&f, &k.address, 50_000_000, 1).unwrap();
+    let held = f.treasury.get_bucket_balances(&f.token_id);
+    assert_eq!(
+        (held.cold_pq, held.total_tracked),
+        (650_000_000, 1_000_000_000)
+    );
+    // The reward is not a deposit that somebody forgot to count.
+    assert_eq!(
+        f.treasury.try_reconcile_direct_muxed_deposit(
+            &1,
+            &f.token_id,
+            &1,
+            &BytesN::from_array(&f.env, &[1; 32])
+        ),
+        Err(Ok(TreasuryError::InsufficientUntrackedBalance))
+    );
+
+    let finder = Address::generate(&f.env);
+    let copycat = Address::generate(&f.env);
+    let sig = leak_signature(&f, &k, &finder);
+    f.env.set_auths(&[]);
+    // The signature names its recipient: a copy of it pays nobody else.
+    assert!(f
+        .treasury
+        .try_report_leaked_key(&public_key(&f, &k), &copycat, &sig)
+        .is_err());
+    let paid = f
+        .treasury
+        .report_leaked_key(&public_key(&f, &k), &finder, &sig);
+    assert_eq!(paid.unwrap().amount, 50_000_000);
+    assert_eq!(f.token.balance(&finder), 50_000_000);
+    assert_eq!(f.token.balance(&f.treasury_id), 950_000_000);
+    assert_eq!(f.treasury.get_leak_reward(&k.address), None);
+    assert_eq!(
+        f.treasury
+            .try_report_leaked_key(&public_key(&f, &k), &finder, &sig),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
+
+    let mine = key_signature(&f.env, &k, &KEY_PAYLOAD);
+    assert!(check_keys(
+        &f,
+        &[mine],
+        vec![&f.env, transfer_ctx(&f, &f.token_id, &to, 1)]
+    )
+    .is_err());
+}
+
+#[test]
+fn test_only_a_registered_key_of_a_running_vault_can_report_itself() {
+    let f = setup_fixture();
+    let (k, _) = setup_agent_key(&f, true);
+    set_reward(&f, &k.address, 1_000, 1).unwrap();
+    let finder = Address::generate(&f.env);
+    let stranger = agent_key(&f.env, 77);
+    assert_eq!(
+        f.treasury.try_report_leaked_key(
+            &public_key(&f, &stranger),
+            &finder,
+            &leak_signature(&f, &stranger, &finder)
+        ),
+        Err(Ok(TreasuryError::AgentNotFound))
+    );
+    let mine = leak_signature(&f, &k, &f.treasury_id);
+    assert_eq!(
+        f.treasury
+            .try_report_leaked_key(&public_key(&f, &k), &f.treasury_id, &mine),
+        Err(Ok(TreasuryError::InvalidDestination))
+    );
+
+    // Frozen means that no agent key moves money, not even this way.
+    let on = sign_action(
+        &f,
+        b"lockdown",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"),
+        2,
+    );
+    f.treasury.pq_activate_lockdown(&2, &on);
+    let sig = leak_signature(&f, &k, &finder);
+    assert_eq!(
+        f.treasury
+            .try_report_leaked_key(&public_key(&f, &k), &finder, &sig),
+        Err(Ok(TreasuryError::VaultLockedDown))
+    );
+
+    // The guardian takes the reward back whenever they like.
+    set_reward(&f, &k.address, 0, 3).unwrap();
+    assert_buckets(&f, 700_000_000, 200_000_000, 100_000_000);
 }

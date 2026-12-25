@@ -36,10 +36,26 @@ export type VaultAction =
   | { type: "follow_switch"; killSwitch: string | null }
   | { type: "register_token"; tokenId: string; symbol: string }
   /** Who may count money that arrived by a plain transfer. */
-  | { type: "set_reconciler"; reconciler: string };
+  | { type: "set_reconciler"; reconciler: string }
+  /** Count agent payments against the dollar cap that all wallets under the same switch share. */
+  | { type: "share_budget"; shares: boolean }
+  /** What the savings pay to whoever reports the leaked key of `agent`. 0 takes the reward back. */
+  | { type: "leak_reward"; agent: string; tokenId: string; amountStroops: bigint };
 
 /** Orders to a `parsec-kill-switch`. */
-export type SwitchAction = { type: "freeze_all" } | { type: "resume_all" };
+export type SwitchAction =
+  | { type: "freeze_all" }
+  /** After a stop by card this needs the hash of a new card, because the old secret is public. */
+  | { type: "resume_all"; newCardHashHex?: string | null }
+  | { type: "set_card"; card: StopCardOrder }
+  /** One 24-hour cap for all wallets together, and wallets to add to it. null takes the cap away. */
+  | { type: "set_shared_cap"; capUsdE7: bigint | null; wallets: string[] };
+
+/** The `parsec-stop-card` contract and the SHA-256 of the secret on the card. */
+export interface StopCardOrder {
+  contractId: string;
+  hashHex: string;
+}
 
 export interface VaultActionCall {
   /** Contract entry point. */
@@ -61,16 +77,25 @@ const text = (s: string) => sha256(new TextEncoder().encode(s));
 const xdrOf = (v: xdr.ScVal) => new Uint8Array(v.toXDR());
 const address = (a: string) => Address.fromString(a).toScVal();
 const u64 = (n: bigint) => nativeToScVal(n, { type: "u64" });
+const i128 = (n: bigint) => nativeToScVal(n, { type: "i128" });
+const bytes32 = (hex: string) => {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error("Expected 32 bytes as hex");
+  return xdr.ScVal.scvBytes(Buffer.from(hex, "hex"));
+};
+const symbolMap = (fields: Array<[string, xdr.ScVal]>) =>
+  xdr.ScVal.scvMap(fields.map(([k, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val })));
+
+/** A stop card the way the contracts take it. */
+export const stopCardScVal = (card: StopCardOrder) => symbolMap([["contract", address(card.contractId)], ["hash", bytes32(card.hashHex)]]);
 
 function paymentApprovalScVal(p: PaymentApproval): xdr.ScVal {
-  const fields: Array<[string, xdr.ScVal]> = [
+  return symbolMap([
     ["agent", address(p.agent)],
-    ["amount", nativeToScVal(p.amountStroops, { type: "i128" })],
+    ["amount", i128(p.amountStroops)],
     ["to", address(p.to)],
     ["token", address(p.tokenId)],
     ["valid_until", u64(p.validUntil)],
-  ];
-  return xdr.ScVal.scvMap(fields.map(([k, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val })));
+  ]);
 }
 
 const order = (at: SignedAt, method: string, actionTag: string, args: xdr.ScVal[], payloadHash: Uint8Array): VaultActionCall => ({
@@ -96,7 +121,7 @@ export function buildVaultAction(params: SignedAt & { action: VaultAction }): Va
       return call(
         "pq_withdraw",
         "withdraw",
-        [address(action.to), address(action.tokenId), xdr.ScVal.scvU32(bucketToU32(action.bucket)), nativeToScVal(action.amountStroops, { type: "i128" })],
+        [address(action.to), address(action.tokenId), xdr.ScVal.scvU32(bucketToU32(action.bucket)), i128(action.amountStroops)],
         buildPqWithdrawPayloadHash({ recipient: action.to, tokenId: action.tokenId, bucket: action.bucket, amountStroops: action.amountStroops })
       );
     case "set_payee_ids":
@@ -114,15 +139,49 @@ export function buildVaultAction(params: SignedAt & { action: VaultAction }): Va
       );
     case "set_reconciler":
       return plain("pq_set_reconciler", "set_recon", [address(action.reconciler)]);
+    case "share_budget":
+      return plain("pq_share_budget", "share_cap", [xdr.ScVal.scvBool(action.shares)]);
+    case "leak_reward": {
+      const args = [address(action.agent), address(action.tokenId)];
+      const amount = new Uint8Array(16);
+      new DataView(amount.buffer).setBigUint64(8, action.amountStroops);
+      return call("pq_set_leak_reward", "leak_reward", [...args, i128(action.amountStroops)], sha256(concatBytes(...args.map(xdrOf), amount)));
+    }
   }
 }
 
 /** The same for a kill switch: `contractId` and `nonce` are those of the switch. */
 export function buildSwitchAction(params: SignedAt & { action: SwitchAction }): VaultActionCall {
   const { action, ...at } = params;
-  return action.type === "freeze_all"
-    ? order(at, "pq_freeze_all", "freeze_all", [], text("FREEZE_ALL"))
-    : order(at, "pq_resume_all", "resume_all", [], text("RESUME_ALL"));
+  switch (action.type) {
+    case "freeze_all":
+      return order(at, "pq_freeze_all", "freeze_all", [], text("FREEZE_ALL"));
+    case "resume_all": {
+      const card = action.newCardHashHex ? bytes32(action.newCardHashHex) : xdr.ScVal.scvVoid();
+      return order(at, "pq_resume_all", "resume_all", [card], sha256(concatBytes(new TextEncoder().encode("RESUME_ALL"), xdrOf(card))));
+    }
+    case "set_card": {
+      const card = stopCardScVal(action.card);
+      return order(at, "pq_set_card", "set_card", [card], sha256(xdrOf(card)));
+    }
+    case "set_shared_cap": {
+      const args = [action.capUsdE7 === null ? xdr.ScVal.scvVoid() : i128(action.capUsdE7), xdr.ScVal.scvVec(action.wallets.map(address))];
+      return order(at, "pq_set_shared_cap", "shared_cap", args, sha256(concatBytes(...args.map(xdrOf))));
+    }
+  }
+}
+
+/**
+ * What the holder of a leaked agent key signs to collect the reward. It names the vault and who gets
+ * paid, so a copied signature is worth nothing to anybody else.
+ */
+export function buildLeakReportMessage(params: { networkPassphrase: string; contractId: string; finder: string }): Uint8Array {
+  return concatBytes(
+    new TextEncoder().encode("parsec/leaked-key/v1"),
+    new Uint8Array(hash(Buffer.from(params.networkPassphrase))),
+    xdrOf(address(params.contractId)),
+    xdrOf(address(params.finder))
+  );
 }
 
 /** An approved payee as people write it, split into what the policy and `set_payee_ids` take. */
@@ -182,6 +241,8 @@ export function buildOpeningOrders(params: {
     { type: "set_limits", policy: { ...policy, allowlist } },
     ...tokens.map((t): VaultAction => ({ type: "register_token", ...t })),
     { type: "set_reconciler", reconciler },
+    // So that one signature on the switch is enough to cap all wallets together later.
+    { type: "share_budget", shares: true },
     ...orders,
   ];
   return actions.map((action, i) => buildVaultAction({ networkPassphrase, contractId, nonce: BigInt(i), action }));

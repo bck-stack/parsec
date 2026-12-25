@@ -12,12 +12,15 @@ import {
   forgetOwner,
   freezeWallet,
   refreshVault,
+  replaceCard,
   selectVault,
+  setSharedCap,
   turnSwitch,
   useOwnVault,
   withdrawSavings,
 } from "../ownVault.js";
 import { ConnectAgent } from "./ConnectAgent.js";
+import { PaperCard, useCardWatch } from "./StopCard.js";
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
@@ -43,9 +46,74 @@ function Section({ title, testId, children }: { title: string; testId?: string; 
   );
 }
 
+function CardOnScreen({ owner, stopCardId }: { owner: Owner; stopCardId: string }) {
+  useCardWatch(owner.killSwitch.contractId, () => void refreshVault());
+  return <PaperCard owner={owner.killSwitch.contractId} secretHex={owner.cardSecretHex!} stopCardId={stopCardId} />;
+}
+
+/** The stop on paper, for whoever stands next to the owner's desk. */
+function StopCard({ owner, stopCardId }: { owner: Owner; stopCardId: string }) {
+  const { busy } = useOwnVault();
+  const [open, setOpen] = useState(false);
+  if (owner.killSwitch.stoppedByCard) return <p className="text-sm text-slate-200">Stopped with the card. Its secret is public now, so letting your agents work again also makes a new card.</p>;
+  return (
+    <div className="space-y-3 border-t border-slate-800 pt-3 text-sm">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {owner.cardSecretHex && (
+          <button type="button" className="font-medium text-[#F59E0B] underline" onClick={() => setOpen(!open)} aria-expanded={open} data-testid="show-card">
+            {open ? "Hide the stop card" : "Print a stop card"}
+          </button>
+        )}
+        <button type="button" disabled={busy !== null || owner.killSwitch.frozen} className="text-xs text-slate-400 underline disabled:opacity-50" onClick={() => void replaceCard()} data-testid="replace-card">
+          {busy === "set_card" ? "Signing..." : owner.cardSecretHex ? "Lost it? Make a new one" : "Make a stop card"}
+        </button>
+      </div>
+      {open && owner.cardSecretHex ? (
+        <CardOnScreen owner={owner} stopCardId={stopCardId} />
+      ) : (
+        <p className="text-xs leading-relaxed text-slate-400">Give it to someone you trust. Whoever scans it can stop your agents without your key, and can do nothing else.</p>
+      )}
+    </div>
+  );
+}
+
+/** What all wallets may spend together. Each one keeps its own limits below it. */
+function SharedCap({ owner }: { owner: Owner }) {
+  const { busy } = useOwnVault();
+  const cap = owner.killSwitch.sharedCap;
+  const [value, setValue] = useState(String(cap?.capUsd ?? ""));
+  if (owner.vaults.length < 2 && !cap) return null;
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2 border-t border-slate-800 pt-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void setSharedCap(Number(value));
+      }}
+      data-testid="shared-cap"
+    >
+      <label className="min-w-0 flex-1 basis-40 text-xs text-slate-400">
+        All wallets together, per 24 hours, $
+        <input className={FIELD} inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="no shared limit" data-testid="shared-cap-usd" />
+      </label>
+      <button type="submit" disabled={busy !== null || !value || Number(value) === cap?.capUsd} className={BUTTON}>
+        {busy === "set_shared_cap" ? "Signing..." : "Sign"}
+      </button>
+      {cap && (
+        <p className="basis-full text-xs text-slate-400">
+          <span className="mono-tabular text-slate-200">${cap.spentUsd.toFixed(2)}</span> of ${cap.capUsd} spent in the last 24 hours.{" "}
+          <button type="button" disabled={busy !== null} className="underline disabled:opacity-50" onClick={() => void setSharedCap(null).then(() => setValue(""))}>
+            Take it away
+          </button>
+        </p>
+      )}
+    </form>
+  );
+}
+
 /** The one control for every wallet of this owner. */
 function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
-  const { busy } = useOwnVault();
+  const { busy, params } = useOwnVault();
   const { frozen, contractId } = owner.killSwitch;
   const working = busy === "freeze_all" || busy === "resume_all";
   const count = owner.vaults.length;
@@ -68,6 +136,8 @@ function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
           {shortHash(contractId, 6, 4)}
         </a>
       </p>
+      {params?.stopCardId && <StopCard owner={owner} stopCardId={params.stopCardId} />}
+      <SharedCap owner={owner} />
     </div>
   );
 }

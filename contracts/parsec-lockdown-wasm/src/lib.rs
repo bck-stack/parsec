@@ -37,6 +37,10 @@ pub enum DataKey {
     Reconciler,
     /// Spenders the guardian approved on a token, with each allowance's expiration ledger.
     PqSpenders(Address),
+    /// Every registered token, so a stop can end what is pending in each of them.
+    Tokens,
+    /// Counts the times pending payments were cancelled. Part of the hash of an approved payment.
+    ApprovalEpoch,
 }
 
 #[contracttype]
@@ -77,6 +81,15 @@ pub struct AgentRevokedEvent {
     #[topic]
     pub agent: Address,
     pub nonce: u64,
+}
+
+/// Same event as `parsec-treasury`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCancelledEvent {
+    pub epoch: u64,
+    /// Allowances that could still have pulled money, now ended.
+    pub allowances_ended: u32,
 }
 
 #[contract]
@@ -127,6 +140,69 @@ fn record_pq_spender(
     }
     put_persistent(env, &key, &live);
     Ok(())
+}
+
+/// Same as in `parsec-treasury`: approved payments and unused allowances of before the freeze end
+/// here, and what an allowance had left goes back to `ColdPq`.
+fn cancel_pending(env: &Env) {
+    let storage = env.storage().instance();
+    let epoch: u64 = storage
+        .get(&DataKey::ApprovalEpoch)
+        .unwrap_or(0u64)
+        .saturating_add(1);
+    storage.set(&DataKey::ApprovalEpoch, &epoch);
+
+    let vault = env.current_contract_address();
+    let mut allowances_ended = 0u32;
+    let tokens: Vec<Address> = storage.get(&DataKey::Tokens).unwrap_or(Vec::new(env));
+    for token in tokens.iter() {
+        let key = DataKey::PqSpenders(token.clone());
+        let Some(spenders) = env.storage().persistent().get::<_, Map<Address, u32>>(&key) else {
+            continue;
+        };
+        let client = token::Client::new(env, &token);
+        let mut left: Map<Address, u32> = Map::new(env);
+        let mut returned: i128 = 0;
+        for (spender, expires) in spenders.iter() {
+            let open = match client.try_allowance(&vault, &spender) {
+                Ok(Ok(open)) => open,
+                _ => {
+                    left.set(spender, expires);
+                    continue;
+                }
+            };
+            if open <= 0 {
+                continue;
+            }
+            match client.try_approve(&vault, &spender, &0, &env.ledger().sequence()) {
+                Ok(Ok(())) => {
+                    returned = returned.saturating_add(open);
+                    allowances_ended += 1;
+                }
+                _ => left.set(spender, expires),
+            }
+        }
+        if left.is_empty() {
+            env.storage().persistent().remove(&key);
+        } else {
+            put_persistent(env, &key, &left);
+        }
+        if returned > 0 {
+            for key in [
+                DataKey::BucketBalance(Bucket::ColdPq, token.clone()),
+                DataKey::TotalTracked(token.clone()),
+            ] {
+                let held: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+                put_persistent(env, &key, &held.saturating_add(returned));
+            }
+        }
+    }
+    bump_instance_ttl(env);
+    PendingCancelledEvent {
+        epoch,
+        allowances_ended,
+    }
+    .publish(env);
 }
 
 /// Mirror of `parsec-treasury`'s PQ bucket firewall, so a vault swapped to the lockdown image
@@ -292,6 +368,11 @@ impl ParsecLockdownVault {
 
     pub fn is_frozen(_env: Env) -> bool {
         true
+    }
+
+    /// Anybody may ask for it, because it can only take away.
+    pub fn cancel_pending(env: Env) {
+        cancel_pending(&env);
     }
 
     pub fn deposit_muxed(

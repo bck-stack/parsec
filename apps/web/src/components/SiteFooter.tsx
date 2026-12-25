@@ -69,7 +69,7 @@ function HeaderTelemetry({ data, loading, failed }: { data: Telemetry | null; lo
         ·
       </span>{" "}
       <span className="whitespace-nowrap">
-        Reflector XLM{" "}
+        XLM{" "}
         <span className="mono-tabular text-[#F59E0B]" title={data.xlmTitle} data-testid="header-xlm">
           {data.xlm === null ? "-" : `$${data.xlm.toFixed(4)}`}
         </span>{" "}

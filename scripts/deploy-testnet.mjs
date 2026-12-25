@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  NOBODYS_ED25519,
+  NOBODYS_P256,
   ParsecRpcClient,
   StellarSdk,
   StreamSession,
@@ -17,6 +19,8 @@ import {
   bytesToHex,
   contractErrorCodeFromEvents,
   decodeContractError,
+  drillKeypair,
+  drillP256Hex,
   encodeSubAccountAddress,
   extractCpuInstructions,
   generatePqKeypair,
@@ -57,9 +61,17 @@ const USDC_SAC_ID = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const REFLECTOR_ORACLE_ID = "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63";
 /** RedStone multi-feed adapter on Testnet, read through `parsec-redstone-adapter`. */
 const REDSTONE_MULTI_FEED_ID = "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3";
-/** Reflector publishes every 5 minutes; RedStone pushes on price moves and at least once a day. */
+/** Chainlink data feeds on Testnet, read through `parsec-chainlink-adapter`. */
+const CHAINLINK_PROXY_ID = "CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4";
+/**
+ * How old a price may be. Reflector publishes every 5 minutes. The other two write when the price
+ * moves: over the week before 25 December 2026 the longest pause was 6 hours for RedStone and 3.7
+ * hours for Chainlink's XLM feed. Chainlink writes the dollar coins once a day, so for those the
+ * other two have to agree.
+ */
 const REFLECTOR_STALENESS_SECS = 3_600;
-const REDSTONE_STALENESS_SECS = 90_000;
+const REDSTONE_STALENESS_SECS = 8 * 3_600;
+const CHAINLINK_STALENESS_SECS = 4 * 3_600;
 const MIN_ORACLE_QUORUM = 2;
 const MAX_ORACLE_DEVIATION_BPS = 500;
 /** Test USDC the sponsor buys on the Testnet exchange for the vaults that pay other companies. */
@@ -70,6 +82,10 @@ const SHOWCASE_VAULTS = 3;
 const FLEET_SIZE = 101;
 /** The 20% reserve of every vault stays locked for 90 days. */
 const RESERVE_LOCK_SECS = 90 * 86_400;
+/** Test XLM for whoever proves that a signature method is broken. */
+const ALARM_REWARD_STROOPS = 10_000_000_000n;
+/** About two minutes: a drill of the alarm falls quiet by itself. */
+const DRILL_LEDGERS = 24;
 const CLI_ALIAS = process.env.PARSEC_STELLAR_CLI_ALIAS || "parsec-dev";
 /** Fleet upgrade timelock: 14 days (1,209,600 s). */
 const FLEET_UPGRADE_TIMELOCK_SECS = 1_209_600;
@@ -465,8 +481,10 @@ async function main() {
     console.log(`  [proof] ${label}: ${txHash}`);
   }
 
-  // 1. Upload every WASM. The kill switch is only uploaded: each owner opens an instance of their own.
-  const wasmDir = path.join(ROOT, "target/wasm32v1-none/release");
+  // 1. Upload every WASM, built in the official image by scripts/build-contracts.mjs. The kill switch is
+  // only uploaded: each owner opens an instance of their own.
+  const wasmDir = path.join(ROOT, "target/ledger");
+  const { commit, sha256: sourceSha256 } = JSON.parse(fs.readFileSync(path.join(wasmDir, "source.json"), "utf8"));
   console.log("Uploading the Soroban WASMs to Stellar Testnet...");
   const wasmHashes = {
     priceGuard: stellarUpload(path.join(wasmDir, "parsec_price_guard.wasm")),
@@ -478,15 +496,20 @@ async function main() {
     killSwitch: stellarUpload(path.join(wasmDir, "parsec_kill_switch.wasm")),
     batch: stellarUpload(path.join(wasmDir, "parsec_batch.wasm")),
     stopCard: stellarUpload(path.join(wasmDir, "parsec_stop_card.wasm")),
+    chainlinkAdapter: stellarUpload(path.join(wasmDir, "parsec_chainlink_adapter.wasm")),
+    hiddenLimits: stellarUpload(path.join(wasmDir, "parsec_hidden_limits.wasm")),
+    usdPolicy: stellarUpload(path.join(wasmDir, "parsec_usd_policy.wasm")),
   };
   console.log("WASM Hashes:", wasmHashes);
 
-  // 2. parsec-price-guard over two independent oracle networks: Reflector (SEP-40) and RedStone
-  // (through parsec-redstone-adapter). Both must be fresh and agree, otherwise spends fail closed.
+  // 2. parsec-price-guard over three independent oracle networks: Reflector (SEP-40), RedStone and
+  // Chainlink (through an adapter each). Two must be fresh and agree, otherwise spends fail closed.
   // Its only admin is the ML-DSA-65 vault custody guardian.
   console.log("Deploying parsec-redstone-adapter...");
   const redstoneAdapterId = stellarDeploy(wasmHashes.redstoneAdapter, ["--redstone", REDSTONE_MULTI_FEED_ID]);
   console.log("parsec-redstone-adapter:", redstoneAdapterId);
+  const chainlinkAdapterId = stellarDeploy(wasmHashes.chainlinkAdapter, ["--proxy", CHAINLINK_PROXY_ID]);
+  console.log("parsec-chainlink-adapter:", chainlinkAdapterId);
   console.log("Deploying parsec-price-guard...");
   const priceGuardId = stellarDeploy(wasmHashes.priceGuard, [
     "--guardian",
@@ -495,6 +518,7 @@ async function main() {
     JSON.stringify([
       { oracle: REFLECTOR_ORACLE_ID, max_staleness_secs: REFLECTOR_STALENESS_SECS },
       { oracle: redstoneAdapterId, max_staleness_secs: REDSTONE_STALENESS_SECS },
+      { oracle: chainlinkAdapterId, max_staleness_secs: CHAINLINK_STALENESS_SECS },
     ]),
     "--min_quorum",
     String(MIN_ORACLE_QUORUM),
@@ -503,7 +527,17 @@ async function main() {
   ]);
   console.log("parsec-price-guard:", priceGuardId);
 
-  // 3. parsec-fleet-manager
+  // 3. One shared stop card contract for everybody. It has no administrator. Its signature alarm asks
+  // for a signature of two keys that nobody has, and pays whoever makes one. The drill is the same
+  // code with keys that everybody has, for trying it out.
+  const deployStopCard = (ed25519, p256, drillLedgers) =>
+    stellarDeploy(wasmHashes.stopCard, ["--alarm", JSON.stringify({ ed25519, p256, drill_ledgers: drillLedgers })]);
+  const stopCardId = deployStopCard(NOBODYS_ED25519, NOBODYS_P256, null);
+  console.log("parsec-stop-card:", stopCardId);
+  const drillStopCardId = deployStopCard(bytesToHex(new Uint8Array(drillKeypair().rawPublicKey())), drillP256Hex(), DRILL_LEDGERS);
+  console.log("parsec-stop-card for drills:", drillStopCardId);
+
+  // 3b. parsec-fleet-manager. The signature alarm locks the fleet too.
   console.log("Deploying parsec-fleet-manager...");
   const fleetManagerId = stellarDeploy(wasmHashes.fleetManager, [
     "--guardian",
@@ -517,15 +551,28 @@ async function main() {
     // 14 days: whoever holds a vault has two weeks to see a proposed upgrade before it runs.
     "--timelock_secs",
     String(FLEET_UPGRADE_TIMELOCK_SECS),
+    "--alarm",
+    JSON.stringify(stopCardId),
   ]);
   console.log("parsec-fleet-manager:", fleetManagerId);
 
   // parsec-batch opens self-service wallets: it runs a list of deploys and calls in one transaction.
   const batchId = stellarDeploy(wasmHashes.batch, []);
   console.log("parsec-batch:", batchId);
-  // One shared stop card contract for everybody. It has no administrator and takes no settings.
-  const stopCardId = stellarDeploy(wasmHashes.stopCard, []);
-  console.log("parsec-stop-card:", stopCardId);
+  // Two contracts that serve every account: limits an agent proves without showing them, and dollar
+  // limits for smart accounts built on OpenZeppelin's code. Neither has an administrator.
+  const hiddenLimitsId = stellarDeploy(wasmHashes.hiddenLimits, []);
+  console.log("parsec-hidden-limits:", hiddenLimitsId);
+  const usdPolicyId = stellarDeploy(wasmHashes.usdPolicy, []);
+  console.log("parsec-usd-policy:", usdPolicyId);
+  {
+    const { txHash } = await invoke(server, kp, XLM_SAC_ID, "transfer", [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(stopCardId).toScVal(),
+      nativeToScVal(ALARM_REWARD_STROOPS, { type: "i128" }),
+    ]);
+    record(null, "transfer (1,000 XLM set aside for whoever raises the signature alarm)", txHash);
+  }
 
   const client = new ParsecRpcClient({
     rpcUrl: RPC_URL,
@@ -606,10 +653,11 @@ async function main() {
   };
   for (const [vi, vaultId] of vaults.entries()) await setReconciler(vaultId, `vault #${vi + 1}`);
 
-  // 4d. x402 vault: the same treasury WASM as a normal (non-ExternalRef) contract, because x402
-  // clients simulate in recording mode and Protocol 30 cannot record an ExternalRef account yet.
-  // Agent payments from it go only to the merchant. It keeps its own code, so it asks the fleet
-  // manager before every payment whether the fleet is frozen.
+  // 4d. x402 vault: the same treasury WASM as a normal (non-ExternalRef) contract. The stock
+  // `@x402/stellar` client simulates in recording mode, and Protocol 30 cannot record an ExternalRef
+  // account yet. Parsec's own client writes the authorization itself and pays from fleet vaults.
+  // This vault keeps its own code, so it asks the fleet manager before every payment whether the
+  // fleet is frozen.
   console.log("Deploying the normal-Wasm x402 vault...");
   const x402VaultId = stellarDeploy(wasmHashes.treasury, [
     "--guardian",
@@ -678,25 +726,27 @@ async function main() {
     record(null, `deposit_muxed (Vault ${vi === 0 ? "Beta" : "Gamma"} W... #4021, 5 XLM -> 70/20/10)`, txHash);
   }
 
-  // 6c. Fund the x402 vault (100 XLM and 10 USDC -> 70/20/10) and register its two agents, $1 per
-  // payment and $5 per day. The hosted agent may also buy from two sellers that have nothing to do
-  // with Parsec, so the vault is seen paying strangers through their own facilitators.
+  // 6c. Fund the x402 vault with 100 XLM, and the fleet vault of the hosted live agent with 100 XLM and
+  // 10 USDC. Each gets its agent, $1 per payment and $5 per day. The hosted agent may also buy from a
+  // seller that has nothing to do with Parsec, so a fleet vault is seen paying a stranger through the
+  // stranger's own facilitator.
+  const liveVaultId = await deployFleetVault(SHOWCASE_VAULTS + 1);
+  await registerTokens(liveVaultId, "live agent's fleet vault");
+  await setReconciler(liveVaultId, "live agent's fleet vault");
   {
-    const { txHash } = await invoke(server, kp, x402VaultId, "deposit_muxed", [
-      Address.fromString(sponsor).toScVal(),
-      Address.fromString(encodeSubAccountAddress(x402VaultId, 4021)).toScVal(),
-      Address.fromString(XLM_SAC_ID).toScVal(),
-      nativeToScVal(1_000_000_000n, { type: "i128" }),
-    ]);
-    record(null, "deposit_muxed (x402 vault W... #4021, 100 XLM -> 70/20/10)", txHash);
+    const deposit = async (vaultId, token, amount, label) => {
+      const { txHash } = await invoke(server, kp, vaultId, "deposit_muxed", [
+        Address.fromString(sponsor).toScVal(),
+        Address.fromString(encodeSubAccountAddress(vaultId, 4021)).toScVal(),
+        Address.fromString(token).toScVal(),
+        nativeToScVal(amount, { type: "i128" }),
+      ]);
+      record(null, `deposit_muxed (${label} -> 70/20/10)`, txHash);
+    };
+    await deposit(x402VaultId, XLM_SAC_ID, 1_000_000_000n, "x402 vault W... #4021, 100 XLM");
+    await deposit(liveVaultId, XLM_SAC_ID, 1_000_000_000n, "live agent's fleet vault W... #4021, 100 XLM");
     await buyTestUsdc(server, kp, "20");
-    const usdc = await invoke(server, kp, x402VaultId, "deposit_muxed", [
-      Address.fromString(sponsor).toScVal(),
-      Address.fromString(encodeSubAccountAddress(x402VaultId, 4021)).toScVal(),
-      Address.fromString(USDC_SAC_ID).toScVal(),
-      nativeToScVal(100_000_000n, { type: "i128" }),
-    ]);
-    record(null, "deposit_muxed (x402 vault W... #4021, 10 USDC -> 70/20/10)", usdc.txHash);
+    await deposit(liveVaultId, USDC_SAC_ID, 100_000_000n, "live agent's fleet vault W... #4021, 10 USDC");
     for (const seller of FOREIGN_SELLERS) foreignSellers.push({ ...seller, payTo: (await readPrice(seller.url)).payTo });
     const policy = buildAgentPolicyScVal({
       agent,
@@ -721,11 +771,11 @@ async function main() {
       client,
       vaultKp,
       networkPassphrase: NETWORK_PASSPHRASE,
-      vaultId: x402VaultId,
+      vaultId: liveVaultId,
       agent: hostedAgent,
       payee: [merchant, ...foreignSellers.map((s) => s.payTo)],
     });
-    record(null, "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant and an outside seller)", hosted.txHash);
+    record(null, "pq_set_agent_policy (hosted live agent on its fleet vault, $1/tx, $5/day, allowlist = merchant and an outside seller)", hosted.txHash);
   }
 
   // 7. ML-DSA-65 signed pq_set_agent_policy + one bounded agent_spend proof
@@ -1073,11 +1123,11 @@ async function main() {
   }
 
   // 10. ML-DSA-65 activate_fleet_lockdown -> verify lockdown image + #100 -> restore
-  // The CPU cost is simulated with 3 registered vaults first, then 22 more vaults join the fleet and
+  // The CPU cost is simulated with 4 registered vaults first, then 97 more vaults join the fleet and
   // the same call is submitted, so the two numbers show that the cost does not grow with the fleet.
   let mldsaLockdownCpu = 0;
-  let lockdownCpuAt3 = 0;
-  const fleetVaults = [...vaults];
+  let lockdownCpuAt4 = 0;
+  const fleetVaults = [...vaults, liveVaultId];
   let lockdownVerification = null;
   {
     const status = await client.getFleetStatus();
@@ -1091,15 +1141,15 @@ async function main() {
         new Uint8Array(sha256(Buffer.from("FLEET_LOCKDOWN", "utf8")))
       ),
     ];
-    lockdownCpuAt3 = await simulateCpu(
+    lockdownCpuAt4 = await simulateCpu(
       server,
       kp,
       fleetManagerId,
       "activate_fleet_lockdown",
       lockArgs(BigInt(status.pq_nonce ?? 0))
     );
-    console.log(`  [verify] activate_fleet_lockdown at ${vaults.length} vaults: ${lockdownCpuAt3} CPU (simulated)`);
-    for (let i = vaults.length + 1; i <= FLEET_SIZE; i++) fleetVaults.push(await deployFleetVault(i));
+    console.log(`  [verify] activate_fleet_lockdown at ${fleetVaults.length} vaults: ${lockdownCpuAt4} CPU (simulated)`);
+    for (let i = fleetVaults.length + 1; i <= FLEET_SIZE; i++) fleetVaults.push(await deployFleetVault(i));
     const lockNonce = BigInt((await client.getFleetStatus()).pq_nonce ?? 0);
     const locked = await invoke(server, kp, fleetManagerId, "activate_fleet_lockdown", lockArgs(lockNonce));
     mldsaLockdownCpu = locked.cpuInsns;
@@ -1182,9 +1232,10 @@ async function main() {
   // each a funded account that pays its own fees. 40 XLM per vault gives every agent 4 XLM to spend,
   // $0.05 per payment and $5 per day, to the merchant only.
   const fleetAgents = [];
+  const firstOwn = fleetVaults.indexOf(liveVaultId) + 1;
   for (const [i, key] of fleetAgentKeys(secret).entries()) {
-    const vaultId = fleetVaults[SHOWCASE_VAULTS + i];
-    const name = `fleet vault #${SHOWCASE_VAULTS + i + 1}`;
+    const vaultId = fleetVaults[firstOwn + i];
+    const name = `fleet vault #${firstOwn + i + 1}`;
     await fundWithFriendbot(server, key.publicKey());
     await registerTokens(vaultId, name);
     const { txHash } = await invoke(server, kp, vaultId, "deposit_muxed", [
@@ -1273,6 +1324,8 @@ async function main() {
     rpcUrl: RPC_URL,
     networkPassphrase: NETWORK_PASSPHRASE,
     deployedAt: new Date().toISOString(),
+    // What the contracts were built from: `node scripts/build-contracts.mjs` makes the same bytes again.
+    source: { commit, sha256: sourceSha256 },
     sponsorPublicKey: sponsor,
     // Separate agent key (public key only); its secret stays in the local .env.
     agentPublicKey: agent,
@@ -1285,8 +1338,8 @@ async function main() {
     foreignSellers,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
     fleetSize: fleetVaults.length,
-    fleetLockdownCpu: { vaults3: lockdownCpuAt3, full: mldsaLockdownCpu },
-    oracleQuorum: { minQuorum: MIN_ORACLE_QUORUM, sources: ["Reflector", "RedStone"] },
+    fleetLockdownCpu: { vaults4: lockdownCpuAt4, full: mldsaLockdownCpu },
+    oracleQuorum: { minQuorum: MIN_ORACLE_QUORUM, sources: ["Reflector", "RedStone", "Chainlink"] },
     // Public commitments only (SHA-256 of each ML-DSA-65 public key); the live guard check flags
     // any on-chain guardian that differs from them. `guardianPkHashHex` is the vault custody
     // guardian, kept for older readers.
@@ -1302,9 +1355,15 @@ async function main() {
       fleetVaults,
       x402VaultId,
       batchId,
+      liveVaultId,
       stopCardId,
+      drillStopCardId,
+      hiddenLimitsId,
+      usdPolicyId,
       redstoneAdapterId,
       redstoneMultiFeedId: REDSTONE_MULTI_FEED_ID,
+      chainlinkAdapterId,
+      chainlinkProxyId: CHAINLINK_PROXY_ID,
       xlmSacId: XLM_SAC_ID,
       usdcSacId: USDC_SAC_ID,
       reflectorOracleId: REFLECTOR_ORACLE_ID,

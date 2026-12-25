@@ -31,7 +31,7 @@ export interface DeploymentInfo {
    * it is limited by the vaults' on-chain policies.
    */
   agentPublicKey?: string;
-  /** Key of the hosted live agent, derived from the API's server secret; registered on the x402 vault only. */
+  /** Key of the hosted live agent, derived from the API's server secret; registered on the live vault only. */
   hostedAgentPublicKey?: string;
   /**
    * Independent Testnet merchant (public key only): the payee of the live agent spends and of the
@@ -44,10 +44,12 @@ export interface DeploymentInfo {
   fleetAgents?: Array<{ vaultId: string; agent: string }>;
   /** Number of CAP-85 vaults registered under `parsec-fleet-manager` (101 on the live deployment). */
   fleetSize?: number;
-  /** Live `activate_fleet_lockdown` CPU at 3 vaults (simulated) and at the full fleet (submitted). */
-  fleetLockdownCpu?: { vaults3: number; full: number };
+  /** Live `activate_fleet_lockdown` CPU at 4 vaults (simulated) and at the full fleet (submitted). */
+  fleetLockdownCpu?: { vaults4: number; full: number };
   /** Live price guard quorum: `min_quorum` and the oracle networks behind it. */
   oracleQuorum?: { minQuorum: number; sources: string[] };
+  /** A second stop card contract whose alarm key everybody has, and one wallet behind it. */
+  alarmDrill?: { stopCardId: string; killSwitchId: string; vaultId: string; agent: string; payee: string };
   contracts: {
     priceGuardId: string;
     fleetManagerId: string;
@@ -58,10 +60,16 @@ export interface DeploymentInfo {
     fleetVaults?: string[];
     /** Normal-Wasm Parsec vault used for the live x402 payments (Proof #14) and as P30 Control A. */
     x402VaultId?: string;
+    /** The fleet vault that the hosted live agent pays from. */
+    liveVaultId?: string;
     /** `parsec-redstone-adapter` (SEP-40 view over the RedStone multi-feed adapter). */
     redstoneAdapterId?: string;
     /** Live RedStone multi-feed adapter the parsec adapter reads. */
     redstoneMultiFeedId?: string;
+    /** `parsec-chainlink-adapter` (SEP-40 view over Chainlink's feeds). */
+    chainlinkAdapterId?: string;
+    /** `parsec-usd-policy`: dollar limits for a smart account built on OpenZeppelin's contracts. */
+    usdPolicyId?: string;
     /** `parsec-batch`: opens a self-service wallet in one transaction. */
     batchId?: string;
     /** `parsec-hidden-limits`: keeps what agents showed of limits that are not on the ledger. */
@@ -79,6 +87,9 @@ export interface DeploymentInfo {
     channel: string;
     fleetManager: string;
     redstoneAdapter?: string;
+    chainlinkAdapter?: string;
+    usdPolicy?: string;
+    hiddenLimits?: string;
     killSwitch?: string;
     batch?: string;
     stopCard?: string;

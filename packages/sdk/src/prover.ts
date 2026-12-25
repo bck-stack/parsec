@@ -5,7 +5,7 @@ import { groth16 } from "snarkjs";
 import { type HiddenLimits, type ShownLimits, encodeProof, hiddenLimitsInputs, hiddenLimitsRoot, limitsToShow, showLimitsArgs } from "./hidden-limits.js";
 import { invokeAs } from "./invoke.js";
 import { bytesToHex } from "./pq-payloads.js";
-import { ParsecRpcClient } from "./stellar.js";
+import { ParsecRpcClient } from "./rpc-client.js";
 
 /**
  * Proofs about hidden limits in Node. A module of its own (`@parsec/sdk/prover`), because browsers load

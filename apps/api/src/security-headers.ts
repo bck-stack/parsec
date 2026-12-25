@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { STELLAR_TESTNET } from "@parsec/sdk";
+import { STELLAR_PUBLIC, STELLAR_TESTNET } from "@parsec/sdk";
 import type { NextFunction, Request, Response } from "express";
 
 /**
@@ -23,8 +23,8 @@ export const SPA_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  // The ledger check runs in the visitor's browser and asks Stellar's public servers.
-  `connect-src 'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl}`,
+  // The ledger check and the address view run in the visitor's browser and ask Stellar's public servers.
+  `connect-src 'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_PUBLIC.horizonUrl}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

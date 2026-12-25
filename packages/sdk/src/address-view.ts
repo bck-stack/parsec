@@ -1,6 +1,6 @@
 import { Address, Contract, StrKey, type rpc, xdr } from "@stellar/stellar-sdk";
 import { bytesToHex } from "./pq-payloads.js";
-import { ParsecRpcClient } from "./stellar.js";
+import { ParsecRpcClient } from "./rpc-client.js";
 
 /**
  * What one stolen key could take from an address, read from the ledger. For an account of Stellar's own
@@ -100,7 +100,7 @@ export async function readContract(contractId: string, known: KnownParsec, agent
   const [stopped, buckets, policy, spent] = await Promise.all([
     view<boolean>("is_frozen"),
     Promise.all(known.tokens.map((t) => client.getBucketBalances(contractId, t.contractId))),
-    who ? view<{ per_tx_usd_cap_e7: bigint; daily_usd_cap_e7: bigint; allowlist: string[]; revoked: boolean; hidden: [string] } | null>("get_agent_policy", who) : null,
+    who ? view<{ per_tx_usd_cap_e7: bigint; daily_usd_cap_e7: bigint; allowlist: string[]; revoked: boolean; hidden?: [string] } | null>("get_agent_policy", who) : null,
     who ? view<bigint>("get_agent_daily_spend", who) : 0n,
   ]);
   const amounts = (of: (b: (typeof buckets)[number]) => bigint) =>
@@ -117,7 +117,7 @@ export async function readContract(contractId: string, known: KnownParsec, agent
       spentTodayUsd: usd(spent),
       payees: policy.allowlist.length,
       revoked: policy.revoked,
-      hidden: policy.hidden[0] === "Yes",
+      hidden: policy.hidden?.[0] === "Yes",
     },
   };
 }

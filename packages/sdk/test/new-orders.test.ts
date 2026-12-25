@@ -1,9 +1,6 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
-import { p256 } from "@noble/curves/nist.js";
 import { hash } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import {
-  ALARM_SENTENCE,
   type FleetAction,
   NOBODYS_ED25519,
   NOBODYS_P256,
@@ -15,10 +12,14 @@ import {
   buildSwitchAction,
   bytesToHex,
   cardPolicyParams,
+  drillKeypair,
+  drillP256Hex,
   encodeSubAccountAddress,
   hiddenLimitsInputs,
   hiddenLimitsRoot,
   newLimitsSalt,
+  nobodysKeys,
+  signDrill,
   usdTermsScVal,
 } from "../src/index.js";
 
@@ -80,32 +81,19 @@ describe("what the contracts read", () => {
 });
 
 describe("the keys of the alarm", () => {
-  const sentence = (method: string, i: number) => new Uint8Array(hash(Buffer.from(`${ALARM_SENTENCE}:${method}:${i}`)));
-  const first = (make: (i: number) => string | null) => {
-    for (let i = 0; ; i++) {
-      const point = make(i);
-      if (point) return point;
-    }
-  };
-  const orNull = <T>(f: () => T) => {
-    try {
-      return f();
-    } catch {
-      return null;
-    }
-  };
-
   it("come out of the sentence, so nobody has their private keys", () => {
-    const ed = first((i) => orNull(() => bytesToHex(ed25519.Point.fromBytes(sentence("ed25519", i)).multiply(8n).toBytes())));
-    expect(ed).toBe(NOBODYS_ED25519);
-    const p = first((i) =>
-      orNull(() => {
-        const point = p256.Point.fromBytes(new Uint8Array([2, ...sentence("p256", i)]));
-        point.assertValidity();
-        return bytesToHex(point.toBytes(false));
-      })
-    );
-    expect(p).toBe(NOBODYS_P256);
+    const made = nobodysKeys();
+    expect([made.ed25519.hex, made.p256.hex]).toEqual([NOBODYS_ED25519, NOBODYS_P256]);
+    expect(nobodysKeys("another sentence").ed25519.hex).not.toBe(NOBODYS_ED25519);
+  });
+
+  it("are not the ones of a drill, which everybody can sign with", () => {
+    const at = { networkPassphrase: NETWORK, contractId: VAULT, finder: PAYEE };
+    const drill = drillKeypair();
+    expect(drill.verify(Buffer.from(buildAlarmMessage(at)), Buffer.from(signDrill(at)))).toBe(true);
+    expect(drill.verify(Buffer.from(buildAlarmMessage({ ...at, finder: XLM })), Buffer.from(signDrill(at)))).toBe(false);
+    expect(bytesToHex(new Uint8Array(drill.rawPublicKey()))).not.toBe(NOBODYS_ED25519);
+    expect(drillP256Hex()).not.toBe(NOBODYS_P256);
   });
 });
 

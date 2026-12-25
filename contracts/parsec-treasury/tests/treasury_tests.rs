@@ -4559,3 +4559,45 @@ fn hidden_limits_pass_nothing_on_to_a_helper() {
         Err(Ok(TreasuryError::BeyondOwnBudget))
     );
 }
+
+/// Whoever stole an agent key would like the owner's next order to fail. The number of that order
+/// moves only with a valid ML-DSA signature, so nothing sent by others can use it up.
+#[test]
+fn nobody_else_can_use_up_the_number_of_the_owners_next_order() {
+    let f = setup_fixture();
+    let (k, _) = setup_agent_key(&f, true);
+    let nonce = f.treasury.get_nonce();
+    let raw = k.address.clone().to_xdr(&f.env);
+    // Signed before the attack, as an owner does who has the order ready.
+    let ready = sign_action(&f, b"rev_agent", &raw, nonce);
+
+    let msg = build_pq_action_message(
+        &f.env,
+        &f.treasury_id,
+        &Bytes::from_slice(&f.env, b"rev_agent"),
+        nonce,
+        &hash_bytes(&f.env, &raw),
+    );
+    let strangers = sign_65(&f.env, [0x77; 32], &msg);
+    let other_order = sign_action(&f, b"set_recon", &raw, nonce);
+    for wrong in [strangers, other_order] {
+        assert!(f
+            .treasury
+            .try_pq_revoke_agent(&k.address, &nonce, &wrong)
+            .is_err());
+    }
+    for number in [nonce + 1, u64::MAX] {
+        assert!(f
+            .treasury
+            .try_pq_revoke_agent(&k.address, &number, &ready)
+            .is_err());
+    }
+    assert_eq!(f.treasury.get_nonce(), nonce);
+
+    f.treasury.pq_revoke_agent(&k.address, &nonce, &ready);
+    assert_eq!(f.treasury.get_nonce(), nonce + 1);
+    assert!(f
+        .treasury
+        .try_pq_revoke_agent(&k.address, &nonce, &ready)
+        .is_err());
+}

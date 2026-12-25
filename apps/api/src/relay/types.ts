@@ -1,4 +1,4 @@
-import type { GuardQuote, LiveGuardObservation, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
+import type { GuardQuote, LiveGuardObservation, PriceSource, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
 import type { TtlStatus } from "../ttl.js";
 
 export type RedteamAttack =
@@ -229,6 +229,8 @@ export interface ParsecRelay {
   observeGuard?(source: LiveGuardObservation["source"]): Promise<LiveGuardObservation>;
   /** Live protocol version, ledger and Reflector XLM + USDC quotes for /api/stats. */
   getLiveTelemetry?(): Promise<LiveTelemetry>;
+  /** Each source behind the price guard, for XLM and USDC. */
+  getPriceSources?(): Promise<NamedPriceSource[]>;
   /** Live-until ledgers of every contract instance, WASM code and live persistent data entry. */
   getTtlStatus?(): Promise<TtlStatus>;
   /** Runs `job` in the fee payer's submission queue: the network takes one pending transaction per account. */
@@ -259,6 +261,12 @@ export interface ParsecRelay {
   readStopCard?(owner: string): Promise<StopCardState | null>;
   /** Uses a card. Whoever holds the secret may, and nobody can undo it but the owner. */
   stopByCard?(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }>;
+  /** The alarm of a stop card contract: its keys, when it was raised and what it pays. */
+  readAlarm?(stopCardId: string): Promise<AlarmState>;
+  /** Raises the alarm with an Ed25519 signature over `buildAlarmMessage`. */
+  raiseAlarm?(p: { stopCardId: string; finder: string; signatureHex: string }): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }>;
+  /** What a vault would say to a payment right now. Nothing is sent. */
+  tryPayment?(p: TrialPayment): Promise<TrialAnswer | null>;
   /** Opens self-service wallets in one transaction. Every order in it carries the visitor's signature. */
   openWallets?(params: WalletOpening): Promise<OpenedWallets>;
   /** Pays 20 more test XLM into a self-service wallet. */
@@ -319,6 +327,30 @@ export interface StopCardState {
   hashHex: string;
   /** Ledger in which the card was used; null while it is unused. */
   stoppedAt: number | null;
+}
+
+export interface AlarmState {
+  ed25519Hex: string;
+  p256Hex: string;
+  /** null in earnest: such an alarm stays. */
+  drillLedgers: number | null;
+  /** Ledger of the alarm that is on. */
+  raisedAt: number | null;
+  latestLedger: number;
+  reward: Array<{ code: string; amount: number }>;
+}
+
+export interface TrialPayment {
+  vaultId: string;
+  agent: string;
+  payee: string;
+  amountStroops: bigint;
+}
+
+export interface TrialAnswer {
+  allowed: boolean;
+  errorCode: string;
+  errorName: string;
 }
 
 /** One wallet of an opening. */
@@ -387,6 +419,12 @@ export interface LiveTelemetry {
   latestLedger: number | null;
   xlm: GuardQuote | null;
   usdc: (GuardQuote & { depegHealthy: boolean }) | null;
+}
+
+/** One price source, and what it says about each asset. */
+export interface NamedPriceSource extends PriceSource {
+  name: string;
+  asset: string;
 }
 
 export interface GuardedPriceResult {

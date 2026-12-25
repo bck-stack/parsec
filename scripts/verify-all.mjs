@@ -168,11 +168,11 @@ async function main() {
     const status = await client.getFleetStatus();
     assert(Number(status.fleet_size) === c.fleetVaults.length, `fleet manager reports ${status.fleet_size} vaults, recorded ${c.fleetVaults.length}`);
     assert(status.lockdown_active === false, "the fleet is in lockdown");
-    const { vaults3, full } = deploy.fleetLockdownCpu;
-    const growth = (full - vaults3) / vaults3;
+    const { vaults4, full } = deploy.fleetLockdownCpu;
+    const growth = (full - vaults4) / vaults4;
     assert(Math.abs(growth) < 0.05, `lockdown CPU moved ${(growth * 100).toFixed(1)}% between 3 and ${c.fleetVaults.length} vaults`);
     await proofsSucceeded("activateFleetLockdown", "restoreFleetNormal");
-    return `${status.fleet_size} vaults, 1 lockdown tx: ${vaults3.toLocaleString("en-US")} CPU at 3 vaults, ${full.toLocaleString("en-US")} at ${c.fleetVaults.length} (${(growth * 100).toFixed(2)}%)`;
+    return `${status.fleet_size} vaults, 1 lockdown tx: ${vaults4.toLocaleString("en-US")} CPU at 4 vaults, ${full.toLocaleString("en-US")} at ${c.fleetVaults.length} (${(growth * 100).toFixed(2)}%)`;
   });
 
   await check("4. Proof txs __check_auth + recovery pq_withdraw", async () => {

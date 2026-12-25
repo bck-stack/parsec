@@ -72,7 +72,7 @@ export function PolicySimulator({ xlmPriceUsd }: PolicySimulatorProps) {
           <input
             type="text"
             value={recipient}
-            placeholder="Default: sponsor account (allowlisted)"
+            placeholder="Empty: the approved shop"
             onChange={(e) => setRecipient(e.target.value)}
             className="mono-tabular mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-xs text-[#F4F1EA] placeholder:text-slate-400 focus:border-[#F59E0B] focus:outline-none"
           />

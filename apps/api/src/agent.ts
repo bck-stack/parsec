@@ -24,7 +24,7 @@ import { signModelRequest } from "./server-keys.js";
  *
  * The model reads a visitor's message and may call `pay`, or buy a payee report from the x402
  * resource `/api/x402/payee-report` and use it in its answer. Either way the money moves in a real
- * `SAC.transfer` from the x402 vault signed with the agent's own key, so the answer to "may it
+ * `SAC.transfer` from its vault signed with the agent's own key, so the answer to "may it
  * spend this?" always comes from the vault contract, never from the prompt or from this server.
  */
 export const AGENT_MAX_MESSAGE_CHARS = 400;
@@ -399,7 +399,7 @@ export function firstAvailableModel(models: AgentModel[]): AgentModel {
   };
 }
 
-/** Pays from the x402 vault: the vault's own `__check_auth` accepts or refuses each transfer. */
+/** Pays from a Parsec vault: the vault's own `__check_auth` accepts or refuses each transfer. */
 export function createVaultWallet(opts: {
   agentSecret: string;
   vaultId: string;

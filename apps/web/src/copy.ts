@@ -103,10 +103,10 @@ export const COPY: Record<UiMode, ModeCopy> = {
   technical: {
     heroTitle: "Inject it. Take its seed. __check_auth still says no.",
     heroSubtitle:
-      "Dollar caps, payees and the freeze live in the vault contract. The agent signs as an ordinary Ed25519 account or a CAP-71 delegate; the owner signs with ML-DSA-65 and stops every vault through one contract each of them asks before it pays.",
+      "Dollar caps, payees and the freeze live in the vault contract. The agent signs with an Ed25519 key, as an ordinary account does; the owner signs with ML-DSA-65 and stops every vault through one contract each of them asks before it pays.",
     heroPoints: [
-      ["USD caps in __check_auth.", "#13 per payment, #14 per 24 hours, priced by a Reflector + RedStone quorum of 2."],
-      ["Unmodified @x402/stellar.", "The agent signs as an ordinary Stellar account or CAP-71 delegate, any facilitator settles."],
+      ["USD caps in __check_auth.", "#13 per payment, #14 per 24 hours, priced by 2 of 3: Reflector, RedStone, Chainlink."],
+      ["Unmodified @x402/stellar.", "The agent signs as an ordinary Stellar account does, and any facilitator settles."],
       ["OpenZeppelin policy.", "parsec-kill-switch implements the stellar-accounts Policy trait."],
     ],
     checkTitle: "On-chain evidence",
@@ -115,7 +115,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
     toolsTitle: "Tools and proof ledger",
     lifecycle: "AI Agent Treasury Guard lifecycle",
     tabs: {
-      redteam: ["1. AI Agent Spend Firewall", "CAP-71 caps + x402 Attack Arena"],
+      redteam: ["1. AI Agent Spend Firewall", "Dollar caps + x402 attack arena"],
       qday: ["2. 101-Vault PQ Lockdown", "ML-DSA-65 + CAP-85, O(1), 1 ledger"],
       deploy: ["3. Deploy Your Own Vault", "Browser ML-DSA-65 + USD caps"],
       stream: ["4. Proof Ledger + HTTP 402", "MPP channel + 0-CDN recovery"],

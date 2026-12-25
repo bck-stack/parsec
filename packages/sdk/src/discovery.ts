@@ -172,6 +172,8 @@ export const PARSEC_CLI_COMMANDS: readonly CliCommandSpec[] = [
   { usage: "parsec discover <origin>", description: "Fetch /.well-known/parsec.json from a Parsec API" },
   { usage: "parsec fleet status", description: "Inspect the CAP-85 fleet and its vaults" },
   { usage: "parsec fleet lockdown --seed <64-hex>", description: "Sign (not submit) an ML-DSA-65 fleet lockdown message" },
+  { usage: "parsec address <G...|C...> [--agent <G...>] [--public]", description: "What one stolen key could take from an account or a Parsec wallet. Reads only; --public asks the public network" },
+  { usage: "parsec alarm", description: "Make the two keys of the signature alarm again from their sentence and compare them with the contract" },
   { usage: "parsec demo", description: "Print a live network summary" },
 ];
 
@@ -184,7 +186,7 @@ export interface ApiEndpointSpec {
 
 export const PARSEC_API_ENDPOINTS: readonly ApiEndpointSpec[] = [
   { method: "GET", path: "/api/health", contentType: "application/json", description: "Liveness probe" },
-  { method: "GET", path: "/api/state", contentType: "application/json", description: "Live ledger, contracts, Reflector XLM and USDC prices, fleet and vault buckets" },
+  { method: "GET", path: "/api/state", contentType: "application/json", description: "Live ledger, contracts, XLM and USDC prices, fleet and vault buckets" },
   { method: "POST", path: "/api/mpp/inference", contentType: "application/json", description: "HTTP 402 pay-per-token gate: Stellar-MPP challenge without a voucher; with Authorization: Stellar-Voucher, the Ed25519 voucher is verified against the on-chain channel key and the paid tokens are returned (text by a hosted language model; `source` says when it was unavailable and a fixed text was used)" },
   { method: "GET", path: "/api/mpp/session", contentType: "application/json", description: "Channel cursor, rate, on-chain Ed25519 commitment key, and whether the server can countersign session vouchers" },
   { method: "POST", path: "/api/mpp/session", contentType: "application/json", description: "Register an ephemeral Ed25519 session key { sessionPkHex }; returns sessionId and the cursor. Vouchers signed with it are verified against it and settled with a server countersign (no voucher seed is ever published)" },
@@ -203,6 +205,8 @@ export const PARSEC_API_ENDPOINTS: readonly ApiEndpointSpec[] = [
   { method: "POST", path: "/api/switches/:contractId/actions", contentType: "application/json", description: "One signed order for every wallet behind the switch: freeze_all, resume_all, set_card or set_shared_cap. cancelPendingOn names wallets whose open approvals end in the same transaction" },
   { method: "GET", path: "/api/stop-cards/:owner", contentType: "application/json", description: "The stop card of any contract or account, whoever wrote it" },
   { method: "POST", path: "/api/stop-cards/:owner/stop", contentType: "application/json", description: "Use a stop card: { secretHex }. The secret on the card is all it takes, and stopping is all it does" },
+  { method: "GET", path: "/api/alarm", contentType: "application/json", description: "The signature alarm: its two keys, its reward, whether it was raised, and the drill with the state of one wallet behind it" },
+  { method: "POST", path: "/api/alarm/drill", contentType: "application/json", description: "Raise the alarm of the drill: { finder, signatureHex }, signed with the drill key that everybody has. It falls quiet by itself" },
   { method: "GET", path: "/api/open-key", contentType: "application/json", description: "The wallet whose agent key is public: the key, its limits, what is left today, the reward and the last attempts" },
   { method: "POST", path: "/api/open-key/attempts", contentType: "application/json", description: "Send one payment you signed with the public key: { transaction }. Returns paid or refused with the contract error and the transaction" },
   { method: "GET", path: "/api/leaked-keys/:vaultId/:agent", contentType: "application/json", description: "Whether a Parsec wallet knows this agent key, whether it was revoked, and the reward for handing it in" },

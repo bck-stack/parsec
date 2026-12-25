@@ -192,6 +192,9 @@ importers:
 
   packages/sdk:
     dependencies:
+      '@noble/curves':
+        specifier: 2.5.2
+        version: 2.5.2
       '@noble/post-quantum':
         specifier: 0.8.0
         version: 0.8.0
@@ -205,9 +208,6 @@ importers:
         specifier: 0.8.1
         version: 0.8.1
     devDependencies:
-      '@noble/curves':
-        specifier: 2.5.2
-        version: 2.5.2
       '@types/node':
         specifier: ^22.13.10
         version: 22.20.8

@@ -1,6 +1,6 @@
 /**
  * On-chain registration of the keys the hosted API derives from its server secret
- * (apps/api/src/server-keys.ts): the live agent on the x402 vault, the fleet agents and the MPP
+ * (apps/api/src/server-keys.ts): the live agent on its fleet vault, the fleet agents and the MPP
  * channel signer.
  */
 import { buildAgentPolicyScVal, buildPqActionMessage, buildPqKeyCommitmentScValStruct, buildPqSignatureScVal, signPqAction } from "../../packages/sdk/dist/index.js";

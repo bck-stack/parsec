@@ -112,12 +112,12 @@ describe("FleetTopology 25-vault proof", () => {
         mode="technical"
         state={state({
           fleet: { fleetSize: 25, lockdownActive: false } as never,
-          fleetLockdownCpu: { vaults3: 3_960_000, full: 3_961_000 },
+          fleetLockdownCpu: { vaults4: 3_960_000, full: 3_961_000 },
         })}
       />
     );
     expect(screen.getByText(/25 vaults frozen in 1 ledger/, { selector: "span" })).toBeTruthy();
     expect(screen.getByText(/22 more on the same pointer/)).toBeTruthy();
-    expect(screen.getByText(/3,960,000 @ 3 vaults/)).toBeTruthy();
+    expect(screen.getByText(/3,960,000 @ 4 vaults/)).toBeTruthy();
   });
 });

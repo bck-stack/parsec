@@ -201,7 +201,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
         </span>
         {lockdownCpu ? (
           <span className="mono-tabular text-slate-400">
-            live CPU: {lockdownCpu.vaults3.toLocaleString("en-US")} @ 3 vaults vs{" "}
+            live CPU: {lockdownCpu.vaults4.toLocaleString("en-US")} @ 4 vaults vs{" "}
             {lockdownCpu.full.toLocaleString("en-US")} @ {fleetSize} vaults (O(1))
           </span>
         ) : null}

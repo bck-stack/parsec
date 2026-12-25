@@ -6,7 +6,9 @@ import {
   bytesToHex,
   decodeContractError,
   encodeSubAccountAddress,
+  hexToBytes,
   parseContractErrorCode,
+  raiseAlarmArgs,
   sendSigned,
   showLimitsArgs,
   withFreshSequence,
@@ -15,7 +17,7 @@ import {
 } from "@parsec/sdk";
 import { type SubmittedTx, DEFAULT_SPLIT, explorerTxUrl } from "./fee-payer.js";
 import { Observer } from "./observer.js";
-import type { VaultActionParams, VaultOrders, AgentKeyState, LeakReport, KillSwitchState, StopCardState, WalletOpening, OpenedWallets, LimitsProof, CollectedDeposit, CustomVaultInspection } from "./types.js";
+import type { AlarmState, TrialPayment, TrialAnswer, VaultActionParams, VaultOrders, AgentKeyState, LeakReport, KillSwitchState, StopCardState, WalletOpening, OpenedWallets, LimitsProof, CollectedDeposit, CustomVaultInspection } from "./types.js";
 
 /** Test XLM in every new self-service vault: 2 for the agent, 14 in savings, 4 time-locked. */
 export const CUSTOM_VAULT_DEPOSIT_STROOPS = 200_000_000n;
@@ -219,8 +221,14 @@ export abstract class Wallets extends Observer {
   public async readStopCard(owner: string): Promise<StopCardState | null> {
     const { stopCardId } = this.cfg.deployment.contracts;
     if (!stopCardId) return null;
-    const card = await this.rpcClient.readContractView<{ hash: Uint8Array; stopped_at: number | null } | null>(stopCardId, "get_card", [Address.fromString(owner).toScVal()]);
-    return card ? { hashHex: bytesToHex(new Uint8Array(card.hash)), stoppedAt: card.stopped_at === null || card.stopped_at === undefined ? null : Number(card.stopped_at) } : null;
+    const [card, alarmAt] = await Promise.all([
+      this.rpcClient.readContractView<{ hash: Uint8Array; stopped_at: number | null; made_at: number } | null>(stopCardId, "get_card", [Address.fromString(owner).toScVal()]),
+      this.rpcClient.readContractView<number | null>(stopCardId, "alarm_raised_at"),
+    ]);
+    if (!card) return null;
+    // An alarm stops every card that was there before it.
+    const byAlarm = alarmAt && alarmAt >= card.made_at ? alarmAt : null;
+    return { hashHex: bytesToHex(new Uint8Array(card.hash)), stoppedAt: card.stopped_at ?? byAlarm };
   }
 
   public async stopByCard(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }> {
@@ -300,6 +308,57 @@ export abstract class Wallets extends Observer {
     return { txHash, explorerUrl: explorerTxUrl(txHash) };
   }
 
+  /** Simulated with any account as the source, so nothing is sent and no key is needed. */
+  public async tryPayment(p: TrialPayment): Promise<TrialAnswer | null> {
+    const tx = new TransactionBuilder(new Account(this.agentPublicKey(), "0"), { fee: "100000", networkPassphrase: this.cfg.networkPassphrase })
+      .addOperation(
+        new Contract(p.vaultId).call(
+          "agent_spend",
+          Address.fromString(p.agent).toScVal(),
+          Address.fromString(this.cfg.deployment.contracts.xlmSacId).toScVal(),
+          Address.fromString(p.payee).toScVal(),
+          nativeToScVal(p.amountStroops, { type: "i128" }),
+          nativeToScVal("XLM", { type: "symbol" })
+        )
+      )
+      .setTimeout(30)
+      .build();
+    const sim = await this.rpcClient.server.simulateTransaction(tx).catch(() => null);
+    if (!sim) return null;
+    if (!rpc.Api.isSimulationError(sim)) return { allowed: true, errorCode: "NONE", errorName: "NONE" };
+    const code = parseContractErrorCode(String(sim.error));
+    return code === undefined
+      ? { allowed: false, errorCode: "SorobanHostError", errorName: "SorobanHostError" }
+      : { allowed: false, errorCode: `ContractError #${code}`, errorName: decodeContractError(code, "TreasuryError").qualifiedName };
+  }
+
+  public async readAlarm(stopCardId: string): Promise<AlarmState> {
+    const { xlmSacId, usdcSacId } = this.cfg.deployment.contracts;
+    const me = Address.fromString(stopCardId).toScVal();
+    const held = async (code: string, token: string) => ({ code, amount: Number(await this.rpcClient.readContractView<bigint>(token, "balance", [me]).catch(() => 0n)) / 1e7 });
+    const [terms, raisedAt, latest, ...reward] = await Promise.all([
+      this.rpcClient.readContractView<{ ed25519: Uint8Array; p256: Uint8Array; drill_ledgers: number | null }>(stopCardId, "get_alarm_terms"),
+      this.rpcClient.readContractView<number | null>(stopCardId, "alarm_raised_at"),
+      this.rpcClient.server.getLatestLedger(),
+      held("XLM", xlmSacId),
+      held("USDC", usdcSacId),
+    ]);
+    return {
+      ed25519Hex: bytesToHex(new Uint8Array(terms.ed25519)),
+      p256Hex: bytesToHex(new Uint8Array(terms.p256)),
+      drillLedgers: terms.drill_ledgers ?? null,
+      raisedAt: raisedAt ?? null,
+      latestLedger: latest.sequence,
+      reward: reward.filter((r) => r.amount > 0),
+    };
+  }
+
+  public async raiseAlarm(p: { stopCardId: string; finder: string; signatureHex: string }): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }> {
+    const args = raiseAlarmArgs({ method: "Ed25519", signature: hexToBytes(p.signatureHex), finder: p.finder, rewards: [] });
+    const { txHash, ledger, cpuInstructions } = await this.submitContractTx(p.stopCardId, "raise_alarm", args, "Signature alarm of the drill");
+    return { txHash, explorerUrl: explorerTxUrl(txHash), ledger, cpuInstructions };
+  }
+
   public async inspectCustomVault(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection> {
     const { contractId, agent, recipient } = params;
     const { xlmSacId, usdcSacId } = this.cfg.deployment.contracts;
@@ -329,32 +388,8 @@ export abstract class Wallets extends Observer {
     const killSwitch = switchId ? await this.readSwitch(switchId).catch(() => null) : null;
     let overCapSimulation: CustomVaultInspection["overCapSimulation"] = null;
     if (policy && xlmSacId) {
-      // Read-only: 20 XLM to an allowlisted recipient, simulated with the policy's agent as source.
-      const source = new Account(this.agentPublicKey(), "0");
-      const tx = new TransactionBuilder(source, { fee: "100000", networkPassphrase: this.cfg.networkPassphrase })
-        .addOperation(
-          new Contract(contractId).call(
-            "agent_spend",
-            Address.fromString(agent).toScVal(),
-            Address.fromString(xlmSacId).toScVal(),
-            Address.fromString(recipient).toScVal(),
-            nativeToScVal(200_000_000n, { type: "i128" }),
-            nativeToScVal("XLM", { type: "symbol" })
-          )
-        )
-        .setTimeout(30)
-        .build();
-      const sim = await this.rpcClient.server.simulateTransaction(tx).catch(() => null);
-      if (sim) {
-        const err = rpc.Api.isSimulationError(sim) ? String(sim.error) : null;
-        const code = err ? parseContractErrorCode(err) : undefined;
-        overCapSimulation = {
-          amountXlm: 20,
-          allowed: err === null,
-          errorCode: err === null ? "NONE" : code === undefined ? "SorobanHostError" : `ContractError #${code}`,
-          errorName: err === null ? "NONE" : code === undefined ? "SorobanHostError" : decodeContractError(code, "TreasuryError").qualifiedName,
-        };
-      }
+      const answer = await this.tryPayment({ vaultId: contractId, agent, payee: recipient, amountStroops: 200_000_000n });
+      overCapSimulation = answer && { amountXlm: 20, ...answer };
     }
     return {
       contractId,

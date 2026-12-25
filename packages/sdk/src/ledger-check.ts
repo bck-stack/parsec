@@ -7,6 +7,8 @@ import { bytesToHex } from "./pq-payloads.js";
  */
 
 /** Stellar's public Testnet servers, the only hosts besides its own that the web app may connect to. */
+/** The public network, for reading only: Parsec runs on Testnet. */
+export const STELLAR_PUBLIC = { horizonUrl: "https://horizon.stellar.org" } as const;
 export const STELLAR_TESTNET = { rpcUrl: "https://soroban-testnet.stellar.org", horizonUrl: "https://horizon-testnet.stellar.org" } as const;
 
 const NATIVE_DECIMALS = 7;

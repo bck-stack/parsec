@@ -1,5 +1,5 @@
 // Registers the two hot keys the hosted API derives from its server secret on an existing deployment:
-//   1. the live agent's CAP-71 key on the x402 vault (guardian-signed AgentPolicy: $1/tx, $5/day, one payee)
+//   1. the live agent's CAP-71 key on its fleet vault (guardian-signed AgentPolicy: $1/tx, $5/day, one payee)
 //   2. a new MPP channel whose voucher signer is the derived channel key
 // A key that is already registered is left alone. Run it on the operator's machine: it needs
 // PARSEC_VAULT_GUARDIAN_SEED_HEX and PARSEC_FEE_PAYER_SECRET from the local .env. Build the API first.
@@ -68,12 +68,12 @@ if (deploy.hostedAgentPublicKey === agent) {
     client,
     vaultKp,
     networkPassphrase: deploy.networkPassphrase,
-    vaultId: deploy.contracts.x402VaultId,
+    vaultId: deploy.contracts.liveVaultId,
     agent,
     payee: deploy.merchantPublicKey,
   });
   deploy.hostedAgentPublicKey = agent;
-  save("pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant)", txHash);
+  save("pq_set_agent_policy (hosted live agent on its fleet vault, $1/tx, $5/day, allowlist = merchant)", txHash);
 }
 
 const channelKey = deriveServerKeypair(secret, "mpp-channel");

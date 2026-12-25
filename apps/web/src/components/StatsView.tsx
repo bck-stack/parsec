@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { type LiveGuardRun, STATS_HASH_FIELD, canonicalJson, sha256Hex } from "@parsec/sdk/browser";
 import { COPY, type UiMode } from "../copy.js";
-import { copyText, formatInt, formatXlm, shortHash } from "../format.js";
-import type { StatsPayload } from "../types.js";
+import { contractUrl, copyText, formatInt, formatXlm, shortHash } from "../format.js";
+import type { PriceSourceView, StatsPayload } from "../types.js";
 
 type VerifyState = { status: "idle" } | { status: "verified" | "mismatch"; computed: string; via: string };
 
@@ -26,6 +26,54 @@ function Counter({ label, value, sub, tone = "text-[#F4F1EA]", testId }: { label
         {sub}
       </div>
     </div>
+  );
+}
+
+/** "4 min", "3.2 h": how old a price is. */
+function age(secs: number): string {
+  if (secs < 90) return `${Math.max(0, Math.round(secs))} s`;
+  return secs < 5_400 ? `${Math.round(secs / 60)} min` : `${(secs / 3_600).toFixed(1)} h`;
+}
+
+/** Every source behind the price guard, with the age of its last answer. */
+function PriceSources({ sources, at }: { sources: PriceSourceView[]; at: number }) {
+  if (sources.length === 0) return null;
+  return (
+    <section className="space-y-2" data-testid="price-sources">
+      <h2 className="text-sm font-semibold text-[#F4F1EA]">Where the prices come from</h2>
+      <div className="overflow-hidden rounded-lg border border-slate-800">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-[#090C12] text-[10px] uppercase tracking-wide text-slate-400">
+            <tr>
+              <th className="px-2.5 py-2 font-medium">Source</th>
+              <th className="px-2.5 py-2 font-medium">Price</th>
+              <th className="px-2.5 py-2 font-medium">Age</th>
+              <th className="px-2.5 py-2 font-medium">Counts up to</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800">
+            {sources.map((s) => {
+              const old = s.updatedAt === null ? null : at - s.updatedAt;
+              const counts = old !== null && old <= s.maxAgeSecs;
+              return (
+                <tr key={s.contractId + s.asset}>
+                  <td className="px-2.5 py-1.5">
+                    <a className="text-slate-200 underline decoration-slate-600 hover:text-[#F59E0B]" href={contractUrl(s.contractId)} target="_blank" rel="noreferrer">
+                      {s.name}
+                    </a>{" "}
+                    <span className="text-slate-400">{s.asset}</span>
+                  </td>
+                  <td className="mono-tabular px-2.5 py-1.5 text-[#F59E0B]">{s.priceUsd === null ? "-" : `$${s.priceUsd.toFixed(4)}`}</td>
+                  <td className={`mono-tabular whitespace-nowrap px-2.5 py-1.5 ${counts ? "text-[#10B981]" : "text-[#EF4444]"}`}>{old === null ? "no answer" : age(old)}</td>
+                  <td className="mono-tabular whitespace-nowrap px-2.5 py-1.5 text-slate-400">{age(s.maxAgeSecs)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-slate-400">Two have to agree within the limit. An older price does not count, and without two that agree no agent can pay.</p>
+    </section>
   );
 }
 
@@ -244,7 +292,7 @@ export function StatsView({
             <Counter
               label={plain ? "Smart contracts live" : "Deployed contracts"}
               value={String(payload.contracts.deployed)}
-              sub="price guard, RedStone adapter, fleet manager, channel, vaults"
+              sub="price guard, adapters, fleet manager, channel, vaults"
               testId="stats-contracts"
             />
             <Counter label={plain ? "Recorded proofs" : "Proof txs"} value={String(payload.proofs.count)} sub="all SUCCESS on Testnet" testId="stats-proofs" />
@@ -280,7 +328,7 @@ export function StatsView({
               testId="stats-mpp"
             />
             <Counter
-              label="Reflector XLM / USDC"
+              label="XLM / USDC"
               value={xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-"}
               tone="text-[#F59E0B]"
               sub={usdc ? `USDC $${usdc.priceUsd.toFixed(4)} ${usdc.depegHealthy ? "(depeg-guarded)" : "(DEPEG ALERT)"}` : "USDC -"}
@@ -307,6 +355,8 @@ export function StatsView({
               {payload.liveErrors.length === 0 ? "all live sources answered" : `live errors: ${payload.liveErrors.join("; ")}`}
             </div>
           </div>
+
+          <PriceSources sources={payload.prices.sources ?? []} at={Date.parse(payload.generatedAt) / 1_000} />
 
           {lastRun && (
             <div
@@ -351,13 +401,13 @@ export function StatsView({
               <table className="w-full table-fixed text-left text-xs" data-testid="run-log">
                 <thead className="bg-[#090C12] text-[10px] uppercase tracking-wide text-slate-400">
                   <tr>
-                    <th className="w-[6%] px-2.5 py-2 font-medium">Run</th>
-                    <th className="w-[17%] px-2.5 py-2 font-medium">Finished (UTC)</th>
-                    <th className="w-[10%] px-2.5 py-2 font-medium">Ledger</th>
-                    <th className="w-[9%] px-2.5 py-2 font-medium">XLM</th>
-                    <th className="w-[9%] px-2.5 py-2 font-medium">USDC</th>
-                    <th className="w-[8%] px-2.5 py-2 font-medium">Checks</th>
-                    <th className="w-[41%] px-2.5 py-2 font-medium">SHA-256 fingerprint</th>
+                    <th className="w-[6%] max-sm:w-[14%] px-2.5 py-2 font-medium">Run</th>
+                    <th className="w-[17%] max-sm:w-[30%] px-2.5 py-2 font-medium">Finished (UTC)</th>
+                    <th className="w-[10%] max-sm:hidden px-2.5 py-2 font-medium">Ledger</th>
+                    <th className="w-[9%] max-sm:hidden px-2.5 py-2 font-medium">XLM</th>
+                    <th className="w-[9%] max-sm:hidden px-2.5 py-2 font-medium">USDC</th>
+                    <th className="w-[8%] max-sm:w-[18%] px-2.5 py-2 font-medium">Checks</th>
+                    <th className="w-[41%] max-sm:w-auto px-2.5 py-2 font-medium">SHA-256 fingerprint</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
@@ -371,10 +421,12 @@ export function StatsView({
                     hb.runLog.map((r) => (
                       <tr key={`${r.id}-${r.fingerprint}`} className={r.source === "api-session" ? "bg-[#F59E0B]/5" : undefined}>
                         <td className="mono-tabular truncate px-2.5 py-1.5 text-slate-300">{r.id}</td>
-                        <td className="mono-tabular truncate px-2.5 py-1.5 text-slate-400">{timeUtc(r.finishedAt)}</td>
-                        <td className="mono-tabular truncate px-2.5 py-1.5 text-slate-300">{formatInt(r.latestLedger)}</td>
-                        <td className="mono-tabular truncate px-2.5 py-1.5 text-[#F59E0B]">${r.xlmUsd.toFixed(4)}</td>
-                        <td className="mono-tabular truncate px-2.5 py-1.5 text-slate-300">${r.usdcUsd.toFixed(4)}</td>
+                        <td className="mono-tabular truncate px-2.5 py-1.5 text-slate-400"><span className="sm:hidden">{timeUtc(r.finishedAt).slice(5, 16)}</span>
+                          <span className="max-sm:hidden">{timeUtc(r.finishedAt)}</span>
+                        </td>
+                        <td className="mono-tabular truncate max-sm:hidden px-2.5 py-1.5 text-slate-300">{formatInt(r.latestLedger)}</td>
+                        <td className="mono-tabular truncate max-sm:hidden px-2.5 py-1.5 text-[#F59E0B]">${r.xlmUsd.toFixed(4)}</td>
+                        <td className="mono-tabular truncate max-sm:hidden px-2.5 py-1.5 text-slate-300">${r.usdcUsd.toFixed(4)}</td>
                         <td className={`mono-tabular truncate px-2.5 py-1.5 ${r.verified ? "text-[#10B981]" : "text-[#EF4444]"}`}>
                           {r.passed}/{r.total}
                         </td>

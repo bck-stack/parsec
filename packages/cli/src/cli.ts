@@ -2,8 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
+  ALARM_SENTENCE,
   PARSEC_CLI_COMMANDS,
   ParsecRpcClient,
+  STELLAR_PUBLIC,
+  STELLAR_TESTNET,
+  nobodysKeys,
+  readAccount,
+  readContract,
   type PqAlgorithm,
   buildPqActionMessage,
   bytesToHex,
@@ -107,7 +113,11 @@ export interface CliDeployments {
     fleetManagerId?: string;
     channelId?: string;
     treasuryVaults?: string[];
+    stopCardId?: string;
+    xlmSacId?: string;
+    usdcSacId?: string;
   };
+  wasmHashes?: { treasury?: string };
 }
 
 export function loadDeployments(): CliDeployments {
@@ -130,7 +140,11 @@ export function loadDeployments(): CliDeployments {
             process.env.PARSEC_FLEET_MANAGER_ID || raw.contracts?.fleetManagerId,
           channelId: process.env.PARSEC_CHANNEL_ID || raw.contracts?.channelId,
           treasuryVaults: raw.contracts?.treasuryVaults ?? [],
+          stopCardId: raw.contracts?.stopCardId,
+          xlmSacId: raw.contracts?.xlmSacId,
+          usdcSacId: raw.contracts?.usdcSacId,
         },
+        wasmHashes: raw.wasmHashes,
       };
     }
   }
@@ -682,6 +696,50 @@ export async function runCliCommand(
         return 0;
       }
       throw new Error("Usage: parsec fleet <status|lockdown>");
+    }
+
+    case "address": {
+      const address = parsed.positional[0] ?? "";
+      const { agent } = parsed.flags;
+      if (!/^[GC][A-Z2-7]{55}$/.test(address) || (agent !== undefined && !/^G[A-Z2-7]{55}$/.test(String(agent)))) {
+        throw new Error("Usage: parsec address <G...|C...> [--agent <G...>] [--public]");
+      }
+      if (address.startsWith("G")) {
+        const horizon = parsed.flags.public === true ? STELLAR_PUBLIC.horizonUrl : STELLAR_TESTNET.horizonUrl;
+        io.log(JSON.stringify(await readAccount(address, horizon, io.fetchImpl), null, 2));
+        return 0;
+      }
+      const { fleetManagerId, xlmSacId, usdcSacId } = deployments.contracts;
+      const treasury = deployments.wasmHashes?.treasury;
+      if (!treasury || !fleetManagerId || !xlmSacId || !usdcSacId) throw new Error("Run it where deployments/testnet.json is, so a Parsec wallet can be told from other contracts");
+      const view = await readContract(
+        address,
+        {
+          rpcUrl: deployments.rpcUrl,
+          networkPassphrase: deployments.networkPassphrase,
+          treasuryWasmHash: treasury,
+          fleetManagerId,
+          tokens: [{ code: "XLM", contractId: xlmSacId }, { code: "USDC", contractId: usdcSacId }],
+        },
+        typeof agent === "string" ? agent : undefined
+      );
+      io.log(JSON.stringify(view, null, 2));
+      return 0;
+    }
+
+    case "alarm": {
+      const { stopCardId } = deployments.contracts;
+      if (!stopCardId) throw new Error("No stop card contract in deployments/testnet.json");
+      const client = new ParsecRpcClient({ rpcUrl: deployments.rpcUrl, networkPassphrase: deployments.networkPassphrase });
+      const [terms, raisedAt] = await Promise.all([
+        client.readContractView<{ ed25519: Uint8Array; p256: Uint8Array }>(stopCardId, "get_alarm_terms"),
+        client.readContractView<number | null>(stopCardId, "alarm_raised_at"),
+      ]);
+      const made = nobodysKeys();
+      const onLedger = { ed25519: bytesToHex(new Uint8Array(terms.ed25519)), p256: bytesToHex(new Uint8Array(terms.p256)) };
+      const same = onLedger.ed25519 === made.ed25519.hex && onLedger.p256 === made.p256.hex;
+      io.log(JSON.stringify({ contractId: stopCardId, sentence: ALARM_SENTENCE, onLedger, madeHere: { ed25519: made.ed25519.hex, p256: made.p256.hex }, same, raisedAt: raisedAt ?? null }, null, 2));
+      return same ? 0 : 1;
     }
 
     case "demo": {

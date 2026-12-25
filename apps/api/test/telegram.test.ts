@@ -561,7 +561,7 @@ describe("Content-Security-Policy and framing", () => {
       expect(csp).toBe(SPA_CSP);
       expect(csp).toContain("default-src 'self'");
       expect(csp).toContain("script-src 'self';");
-      expect(csp).toContain("connect-src 'self' https://soroban-testnet.stellar.org https://horizon-testnet.stellar.org;");
+      expect(csp).toContain("connect-src 'self' https://soroban-testnet.stellar.org https://horizon-testnet.stellar.org https://horizon.stellar.org;");
       expect(csp).toContain("frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
       expect(csp).not.toMatch(/script-src[^;]*(https?:|'unsafe-inline'|'unsafe-eval')/);
       expect(res.headers["x-frame-options"]).toBeUndefined();

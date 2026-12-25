@@ -123,8 +123,7 @@ export function FirewallTab({ state, mode }: { state: ParsecState | null; mode: 
             ))}
           </div>
           <p className="text-xs text-slate-400">
-            The agent is registered on Vault Alpha with a guardian-signed policy: $1.00 per tx, $5.00 per
-            day, allowlist = sponsor only.
+            The agent has a policy that the owner signed: $1.00 per payment, $5.00 per day, and one approved shop.
           </p>
           <ErrorNote message={redteamError} />
         </Panel>

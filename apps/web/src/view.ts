@@ -1,6 +1,7 @@
 import type { MissionTab } from "./copy.js";
 
-export type AppView = { view: "main" | "stats" | "tools" | "check" | "card"; snapshot: string | null };
+const PAGES = ["check", "card", "address", "alarm"] as const;
+export type AppView = { view: "main" | "stats" | "tools" | (typeof PAGES)[number]; snapshot: string | null };
 
 /** Public `?tab=` deep-link names (used by the Telegram bot's Mini App buttons) and the tab each opens. */
 const DEEP_LINK_TABS: Record<string, MissionTab | "proofs"> = {
@@ -31,7 +32,7 @@ export function readView(): AppView {
   const snap = params.get("snapshot");
   const tools = params.get("view") === "tools" || readDeepLinkTab() !== null;
   const page = params.get("view");
-  return { view: stats ? "stats" : page === "check" || page === "card" ? page : tools ? "tools" : "main", snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
+  return { view: stats ? "stats" : PAGES.find((p) => p === page) ?? (tools ? "tools" : "main"), snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
 }
 
 export function writeUrl(params: Record<string, string | null>, push: boolean) {

@@ -39,7 +39,7 @@ export function selectChannelSeed(params: { configuredHex: string; feePayerSecre
   return candidates.find((seed) => bytesToHex(ed25519PublicKeyFromSeed(seed)) === want) ?? null;
 }
 
-/** The agent key registered on the x402 vault: the derived one, else `PARSEC_AGENT_SECRET`; undefined when neither is registered. */
+/** The agent key registered on the live vault: the derived one, else `PARSEC_AGENT_SECRET`; undefined when neither is registered. */
 export function selectAgentSecret(params: { configured?: string; feePayerSecret: string; registered: Array<string | undefined> }): string | undefined {
   const candidates: string[] = [];
   if (StrKey.isValidEd25519SecretSeed(params.feePayerSecret)) candidates.push(deriveServerKeypair(params.feePayerSecret, "x402-agent").secret());

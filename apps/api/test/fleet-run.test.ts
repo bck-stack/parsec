@@ -3,7 +3,8 @@ import express from "express";
 import request from "supertest";
 import type { ApiConfig } from "../src/config.js";
 import { SorobanDataBuilder } from "@stellar/stellar-sdk";
-import { type FleetPayment, FleetRunner, alsoReadCode, fleetAgentKeys, registerFleetRunRoutes } from "../src/fleet-run.js";
+import { type FleetPayment, FleetRunner, fleetAgentKeys, registerFleetRunRoutes } from "../src/fleet-run.js";
+import { alsoReadCode } from "../src/submit.js";
 import type { ParsecRelay } from "../src/relay.js";
 
 const AGENTS = ["A", "B", "C"].map((n) => ({ vaultId: `C${n}`, agent: `G${n}` }));

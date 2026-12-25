@@ -39,17 +39,19 @@ export interface ParsecState {
   activeChannelId: string;
   sampleMuxedAddress?: string;
   deployedAt?: string | null;
-  /** Sponsor (demo agent) public key: the only allowlisted recipient on Vault Alpha. */
+  /** Account that pays the fees of the demo, and the agent of the first three fleet vaults. */
   sponsorPublicKey?: string | null;
   mldsaLockdownCpuInstructions?: number;
   ed25519BaselineCpu?: number;
   proofs?: Record<string, ProofTx>;
   /** Independent Testnet merchant: payee of the live agent spends and of the x402 agent-service. */
   merchantPublicKey?: string | null;
+  /** One fleet vault with an agent of its own, as an example. */
+  fleetAgents?: Array<{ vaultId: string; agent: string }>;
   /** CAP-85 vaults under the fleet manager (101 on the live deployment). */
   fleetSize?: number | null;
   /** Live lockdown CPU measured at 3 and at all vaults (O(1) proof). */
-  fleetLockdownCpu?: { vaults3: number; full: number } | null;
+  fleetLockdownCpu?: { vaults4: number; full: number } | null;
   /** Live dual-oracle quorum (Reflector + RedStone) recorded at deploy. */
   oracleQuorum?: { minQuorum: number; sources: string[] } | null;
   contracts: {
@@ -61,6 +63,7 @@ export interface ParsecState {
     x402VaultId?: string;
     redstoneAdapterId?: string;
     xlmSacId: string;
+    usdcSacId: string;
     reflectorOracleId: string;
   };
   wasmHashes?: {
@@ -168,6 +171,17 @@ export interface P30AuthVerification {
   elapsedMs: number;
 }
 
+/** One source behind the price guard, and what it says now. */
+export interface PriceSourceView {
+  name: string;
+  asset: string;
+  contractId: string;
+  priceUsd: number | null;
+  /** Unix seconds. */
+  updatedAt: number | null;
+  maxAgeSecs: number;
+}
+
 export interface GuardQuoteView {
   priceUsd: number;
   priceE7: string;
@@ -215,7 +229,7 @@ export interface StatsPayload {
     ledgerRange: [number, number] | null;
     runLog: RunLogEntry[];
   };
-  prices: { XLM: GuardQuoteView | null; USDC: GuardQuoteView | null; fingerprint: string | null };
+  prices: { XLM: GuardQuoteView | null; USDC: GuardQuoteView | null; sources?: PriceSourceView[]; fingerprint: string | null };
   mpp: {
     channelId: string | null;
     lastSeq: number | null;

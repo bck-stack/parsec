@@ -4,6 +4,7 @@ import { confirmSigned, contractErrorCodeFromEvents, decodeContractError, parseC
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
 import { UsageLimit } from "./limits.js";
+import { alsoReadCode } from "./submit.js";
 import type { ParsecRelay } from "./relay.js";
 import { deriveServerKeypair } from "./server-keys.js";
 
@@ -116,19 +117,6 @@ export class FleetRunner {
   }
 }
 
-/** Stroops on top of the simulated resource fee, for reading one more entry. */
-const EXTRA_ENTRY_FEE = 20_000n;
-
-/**
- * Adds the freeze image to what the transaction may read. A freeze can reach the ledger while a payment
- * is on its way: the vault then runs that image, and without its code in the footprint the network
- * stops the call before the contract can answer #100.
- */
-export function alsoReadCode(data: SorobanDataBuilder, wasmHash: string): SorobanDataBuilder {
-  const code = xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, "hex") }));
-  const fee = BigInt(data.build().resourceFee);
-  return data.setReadOnly([...data.getReadOnly(), code]).setResourceFee(fee + EXTRA_ENTRY_FEE);
-}
 
 /** One `agent_spend` signed and paid for by the agent's own account. */
 export function createFleetPayer(opts: {

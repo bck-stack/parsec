@@ -1,6 +1,6 @@
 import { Address, Keypair, Networks, SorobanDataBuilder, type Transaction, TransactionBuilder, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { paymentOwnKeys, readRefusal, withRpcRetry } from "@parsec/sdk";
-import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
+import { alsoReadCode, firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 
 /**
  * Puts a payment the vault refuses on the ledger.
@@ -60,6 +60,8 @@ export function createRefusalRecorder(opts: {
   rpcUrl: string;
   networkPassphrase: string;
   submit: <T>(job: () => Promise<T>) => Promise<T>;
+  /** For fleet vaults: the code they run during a freeze, so that a frozen one can answer too. */
+  lockdownWasmHash?: string;
 }): RefusalRecorder {
   const payer = Keypair.fromSecret(opts.feePayerSecret);
   const server = withRpcRetry(new rpc.Server(opts.rpcUrl));
@@ -90,7 +92,7 @@ export function createRefusalRecorder(opts: {
       const own = paymentOwnKeys({ vaultId, agent, ...transfer }).filter((k) => !listed.has(k.toXDR("base64")));
       // A payment that passed its simulation and was refused later is the remembered one itself, and the network takes no key twice.
       const nonce = nonceKey(vaultId, authNonceOf(refused));
-      const data = good
+      const data = (opts.lockdownWasmHash ? alsoReadCode(good, opts.lockdownWasmHash) : good)
         .setReadOnly([...good.getReadOnly(), ...own])
         .setReadWrite([...good.getReadWrite(), ...(listed.has(nonce.toXDR("base64")) ? [] : [nonce])])
         .build();

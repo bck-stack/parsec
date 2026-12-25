@@ -160,6 +160,16 @@ describe("createRefusalRecorder", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("lists the freeze code for a fleet vault, so that a frozen one can answer", async () => {
+    const sent = node("FAILED", [errorEvent(VAULT, 100)]);
+    const r = createRefusalRecorder({ feePayerSecret: payer.secret(), rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, submit: (job) => job(), lockdownWasmHash: "ab".repeat(32) });
+    r.remember(VAULT, await payment(1n, "11", [balance]));
+    expect(await r.record({ vaultId: VAULT, agent: agent.publicKey(), transactionXdr: await payment(9n, "77", []), probe: async () => null })).toMatchObject({ errorCode: 100 });
+    const data = (sent[0]!.toEnvelope() as unknown as { v1: { tx: { ext: { sorobanData: xdr.SorobanTransactionData } } } }).v1.tx.ext.sorobanData;
+    const codes = new SorobanDataBuilder(data).getReadOnly().filter((k) => k.type === "contractCode");
+    expect(codes).toHaveLength(1);
+  });
+
   it("names the authorization once when the refused payment is the one that passed a moment before", async () => {
     const sent = node("FAILED", [errorEvent(VAULT, 24)]);
     const transactionXdr = await payment(9n, "66", [balance, nonceOf("66")]);

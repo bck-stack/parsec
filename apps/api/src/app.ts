@@ -5,6 +5,7 @@ import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { type AgentModel, createGatewayModel, createOpenRouterModel, firstAvailableModel } from "./agent.js";
 import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
+import { registerAlarmRoutes } from "./alarm-routes.js";
 import { createAuditLog } from "./audit-routes.js";
 import type { ApiConfig } from "./config.js";
 import { type ServerContext, errText } from "./context.js";
@@ -108,7 +109,8 @@ export interface CreateAppOptions {
 }
 
 const STATE_CACHE_TTL_MS = 15_000;
-const STATE_CACHE_MAX_STALE_MS = 5 * 60_000;
+/** The page shows an old state at once and asks again a moment later; see `X-Parsec-Cache`. */
+const STATE_CACHE_MAX_STALE_MS = 60 * 60_000;
 
 export function createApp(opts: CreateAppOptions): express.Express {
   const app = express();
@@ -295,6 +297,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
   registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession, xlmPriceUsd: getMeteringPriceUsd });
 
+  registerAlarmRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, recordSession });
   registerDemoRoutes(app, ctx, actions);
   registerWebhookRoutes(app, ctx);
   registerMcpRoutes(app, ctx, actions);

@@ -244,11 +244,16 @@ export async function payThroughPublicFacilitator(params: {
   const signer = { ...createEd25519Signer(params.agentSecret, X402_NETWORK), address: vaultId };
   const signed = await new ExactStellarClient(signer, { url: params.rpcUrl }).createPaymentPayload(X402_VERSION, requirements);
   const paymentPayload = { ...signed, accepted: requirements, resource: { url: params.resourceUrl } };
+  return settleElsewhere(paymentPayload, requirements, params.facilitatorUrl);
+}
+
+/** Lets a facilitator of somebody else check a signed payment and send it. */
+export async function settleElsewhere(paymentPayload: PaymentPayload, paymentRequirements: PaymentRequirements, facilitatorUrl = PUBLIC_FACILITATOR_URL): Promise<SettleResponse> {
   const ask = async <T>(step: "verify" | "settle"): Promise<T> => {
-    const res = await fetch(`${params.facilitatorUrl ?? PUBLIC_FACILITATOR_URL}/${step}`, {
+    const res = await fetch(`${facilitatorUrl}/${step}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ x402Version: X402_VERSION, paymentPayload, paymentRequirements: requirements }),
+      body: JSON.stringify({ x402Version: X402_VERSION, paymentPayload, paymentRequirements }),
       signal: AbortSignal.timeout(45_000),
     });
     if (!res.ok) throw new Error(`${step}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);

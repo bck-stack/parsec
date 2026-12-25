@@ -46,6 +46,12 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     ["redstoneAdapter", c.redstoneAdapterId],
     ["batch", c.batchId],
     ["stopCard", c.stopCardId],
+    ["alarmDrill", deploy.alarmDrill?.stopCardId],
+    ["alarmDrillVault", deploy.alarmDrill?.vaultId],
+    ["alarmDrillSwitch", deploy.alarmDrill?.killSwitchId],
+    ["chainlinkAdapter", c.chainlinkAdapterId],
+    ["hiddenLimits", c.hiddenLimitsId],
+    ["usdPolicy", c.usdPolicyId],
   ];
   (c.fleetVaults ?? []).slice(c.treasuryVaults.length).forEach((id, i) => {
     instances.push([`fleetVault${c.treasuryVaults.length + i + 1}`, id]);
@@ -76,6 +82,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     out.push({ name, kind: "data", ref: contractId, key: persistentKey(contractId, key), required: false });
   const funded: Array<[string, string]> = c.treasuryVaults.map((id, i) => [vaultNames[i] ?? `vault${i + 1}`, id]);
   if (c.x402VaultId) funded.push(["x402Vault", c.x402VaultId]);
+  if (c.liveVaultId) funded.push(["liveVault", c.liveVaultId]);
   funded.forEach(([v, vaultId]) => {
     add(`${v} SubAccount #4021`, vaultId, dataKey("SubAccount", sampleId));
     for (const [symbol, token] of [["XLM", xlm], ["USDC", usdc]] as const) {
@@ -96,7 +103,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
       add(`${v} CAP-71 agent DelegateSigner`, vaultId, dataKey("DelegateSigner", cap71Agent));
       add(`${v} CAP-71 agent AgentLastTx`, vaultId, dataKey("AgentLastTx", cap71Agent));
     }
-    if (hostedAgent && vaultId === c.x402VaultId) {
+    if (hostedAgent && vaultId === (c.liveVaultId ?? c.x402VaultId)) {
       add(`${v} hosted agent AgentPolicy`, vaultId, dataKey("AgentPolicyKey", hostedAgent));
       add(`${v} hosted agent DelegateSigner`, vaultId, dataKey("DelegateSigner", hostedAgent));
       add(`${v} hosted agent AgentLastTx`, vaultId, dataKey("AgentLastTx", hostedAgent));

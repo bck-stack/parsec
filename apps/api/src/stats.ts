@@ -7,6 +7,7 @@ import {
   sealStatsPayload,
   verifyLiveGuardRun,
 } from "@parsec/sdk";
+import type { NamedPriceSource } from "./relay.js";
 import type { TtlStatus } from "./ttl.js";
 
 export const MAX_SESSION_RUNS = 100;
@@ -81,12 +82,16 @@ export interface StatsInputs {
     xlm: { priceUsd: number; priceE7: string; timestampMedian: string; sourcesUsed: number; spreadBps: number } | null;
     usdc: { priceUsd: number; priceE7: string; timestampMedian: string; sourcesUsed: number; spreadBps: number; depegHealthy: boolean } | null;
   };
+  priceSources?: NamedPriceSource[];
   contracts: {
     priceGuardId: string;
     fleetManagerId: string;
     channelId: string;
     treasuryVaults: string[];
     redstoneAdapterId?: string;
+    chainlinkAdapterId?: string;
+    hiddenLimitsId?: string;
+    usdPolicyId?: string;
     batchId?: string;
     stopCardId?: string;
     x402VaultId?: string;
@@ -143,7 +148,7 @@ export function buildStatsPayload(i: StatsInputs) {
       xlmSpent: "0",
       runLog,
     },
-    prices: { ...prices, fingerprint: prices.XLM && prices.USDC ? fingerprint(prices) : null },
+    prices: { ...prices, sources: i.priceSources ?? [], fingerprint: prices.XLM && prices.USDC ? fingerprint(prices) : null },
     mpp: {
       channelId: i.channel?.channelId ?? null,
       lastSeq: i.channel?.lastSeq ?? null,

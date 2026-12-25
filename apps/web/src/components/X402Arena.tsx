@@ -80,7 +80,7 @@ export function X402Arena({ state, mode }: X402ArenaProps) {
       <p className="leading-relaxed text-slate-400">
         {plain
           ? "A paid API asks the agent for money with a standard HTTP 402. The wallet itself decides: 0.05 XLM to the approved shop goes through, a tricked agent paying 20 XLM or a stranger is refused by the contract before any coin moves."
-          : "Real x402 v2 (exact, stellar:testnet): PAYMENT-REQUIRED from @x402/stellar, a CAP-71 delegated XLM SAC.transfer signed by the agent for the normal-Wasm Parsec vault, verified and fee-sponsored by the @x402/stellar facilitator. The vault's __check_auth enforces the merchant-only allowlist and the $1/tx cap (Reflector + RedStone quorum 2) and debits AgentHot."}
+          : "Real x402 v2 (exact, stellar:testnet): PAYMENT-REQUIRED from @x402/stellar, an XLM SAC.transfer out of the Parsec vault that the agent signs with its own Ed25519 key, verified and fee-sponsored by the @x402/stellar facilitator. The vault's __check_auth enforces the merchant-only allowlist and the $1/tx cap (2 of 3 price sources have to agree) and debits AgentHot."}
       </p>
       <div className="flex flex-wrap gap-2">
         <button
@@ -124,7 +124,7 @@ export function X402Arena({ state, mode }: X402ArenaProps) {
             <p className="mt-1 text-[11px] text-slate-400">
               {key === "inject"
                 ? "The same flow with 20 XLM: the vault's __check_auth rejects it with #13 PerTxCapExceeded (see Proof #14 below)."
-                : "The agent signs this as a CAP-71 delegate of the vault; the facilitator settles it on Testnet."}
+                : "The agent signs this for the vault with its own Ed25519 key; the facilitator settles it on Testnet."}
             </p>
           </div>
         ) : null

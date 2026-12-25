@@ -57,7 +57,8 @@ const RETRY_SECS = 15;
 export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   const { config, relay } = deps;
   const { deployment } = config;
-  const { x402VaultId, xlmSacId } = deployment.contracts;
+  const { xlmSacId } = deployment.contracts;
+  const sharedVaultId = deployment.contracts.liveVaultId ?? deployment.contracts.x402VaultId;
   const merchant = isStellarAddress(deployment.merchantPublicKey) ? deployment.merchantPublicKey : null;
   const agentSecret = config.agentSecret ?? (config.feePayerSecret ? undefined : config.local?.agentSecret);
   const agentPublicKey = agentSecret ? Keypair.fromSecret(agentSecret).publicKey() : null;
@@ -66,7 +67,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   const withFeePayer = <T>(job: () => Promise<T>): Promise<T> => (relay.withFeePayer ? relay.withFeePayer(job) : job());
   const seller = deployment.foreignSellers?.find((s) => s.url === PRICE_SELLER.url);
   const refusals = feePayerSecret
-    ? createRefusalRecorder({ feePayerSecret, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase, submit: withFeePayer })
+    ? createRefusalRecorder({ feePayerSecret, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase, submit: withFeePayer, lockdownWasmHash: deployment.wasmHashes?.lockdown })
     : undefined;
 
   const walletFor = (vaultId: string, maxSubmitStroops?: bigint): AgentWallet =>
@@ -84,7 +85,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     });
 
   const canPay = () => Boolean(agentSecret && merchant && xlmSacId && deps.getModel() && deps.getFacilitator());
-  const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.openWallets : x402VaultId) : deps.agentRuntime !== null);
+  const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.openWallets : sharedVaultId) : deps.agentRuntime !== null);
 
   // A copy without secrets: one vault per process, made on the first message and kept until exit.
   let localVault: Promise<string> | null = null;
@@ -103,13 +104,13 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   let sharedWallet: AgentWallet | null = null;
   /** The vault a message pays from. `null` when `vaultId` names no vault that works for this agent. */
   async function openVault(vaultId: string | undefined): Promise<{ vaultId: string | null; model: AgentModel; wallet: AgentWallet } | null> {
-    if (deps.agentRuntime) return { vaultId: x402VaultId ?? null, ...deps.agentRuntime };
+    if (deps.agentRuntime) return { vaultId: sharedVaultId ?? null, ...deps.agentRuntime };
     const model = deps.getModel()!;
     if (vaultId) {
       const vault = await relay.readAgentVault?.(vaultId, agentPublicKey!);
       return vault ? { vaultId, model, wallet: walletFor(vaultId) } : null;
     }
-    const id = usesLocalVault ? await openLocalVault() : x402VaultId!;
+    const id = usesLocalVault ? await openLocalVault() : sharedVaultId!;
     sharedWallet ??= walletFor(id, usesLocalVault ? undefined : AGENT_MAX_SUBMIT_STROOPS);
     return { vaultId: id, model, wallet: sharedWallet };
   }
@@ -117,7 +118,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   let refilling = false;
   /** Visitors drain the demo vault's `AgentHot`; the sponsor deposits again before it is empty. */
   async function refillShared(vaultId: string | null): Promise<void> {
-    if (!vaultId || refilling || !relay.refillSharedVault || (vaultId !== x402VaultId && vaultId !== localVaultId)) return;
+    if (!vaultId || refilling || !relay.refillSharedVault || (vaultId !== sharedVaultId && vaultId !== localVaultId)) return;
     refilling = true;
     try {
       const topUp = await relay.refillSharedVault(vaultId);
@@ -157,7 +158,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       enabled: enabled(),
-      vaultId: usesLocalVault ? localVaultId : (x402VaultId ?? null),
+      vaultId: usesLocalVault ? localVaultId : (sharedVaultId ?? null),
       /** True while the first message still has to deploy this copy's own vault. */
       firstRunSetup: usesLocalVault && localVaultId === null,
       agentPublicKey,

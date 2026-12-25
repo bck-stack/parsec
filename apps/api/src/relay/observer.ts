@@ -1,6 +1,5 @@
-import { Account, Address, Keypair, Operation, TransactionBuilder, hash as sha256, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Keypair, Operation, TransactionBuilder, authorizeEntry, hash as sha256, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import {
-  authorizeEntry,
   buildPqSignatureScVal,
   bytesToHex,
   encodeSubAccountAddress,
@@ -16,7 +15,7 @@ import {
 import { type TtlStatus, buildTtlTargets, summarizeTtl } from "../ttl.js";
 import { ED25519_BASELINE_CPU, toBucketSnapshot } from "./fee-payer.js";
 import { SharedDemo } from "./shared-demo.js";
-import type { SimulateSpendResult, ContractEventRecord, ContractEventsResult, P30AuthVerification, LiveTelemetry, GuardedPriceResult } from "./types.js";
+import type { SimulateSpendResult, ContractEventRecord, ContractEventsResult, P30AuthVerification, LiveTelemetry, NamedPriceSource, GuardedPriceResult } from "./types.js";
 
 /** Compact, JSON-safe text for an event topic or value (bigints as strings, bytes as hex). */
 export function scValToText(val: xdr.ScVal): string {
@@ -165,6 +164,7 @@ export abstract class Observer extends SharedDemo {
       deployedAt: this.cfg.deployment.deployedAt ?? null,
       sponsorPublicKey: this.cfg.deployment.sponsorPublicKey ?? null,
       merchantPublicKey: this.cfg.deployment.merchantPublicKey ?? null,
+      fleetAgents: (this.cfg.deployment.fleetAgents ?? []).slice(0, 1),
       fleetSize: this.cfg.deployment.fleetSize ?? null,
       fleetLockdownCpu: this.cfg.deployment.fleetLockdownCpu ?? null,
       oracleQuorum: this.cfg.deployment.oracleQuorum ?? null,
@@ -473,6 +473,16 @@ export abstract class Observer extends SharedDemo {
       sourcesUsed: Number(price.sources_used),
       spreadBps: Number(price.spread_bps),
     };
+  }
+
+  public async getPriceSources(): Promise<NamedPriceSource[]> {
+    const { reflectorOracleId, redstoneAdapterId, chainlinkAdapterId } = this.cfg.deployment.contracts;
+    const names: Record<string, string> = { [reflectorOracleId]: "Reflector" };
+    if (redstoneAdapterId) names[redstoneAdapterId] = "RedStone";
+    if (chainlinkAdapterId) names[chainlinkAdapterId] = "Chainlink";
+    const assets = ["XLM", "USDC"];
+    const read = await Promise.all(assets.map((asset) => this.rpcClient.readPriceSources(asset)));
+    return read.flatMap((sources, i) => sources.map((s) => ({ ...s, asset: assets[i]!, name: names[s.contractId] ?? "Other source" })));
   }
 
   public async getLiveTelemetry(): Promise<LiveTelemetry> {

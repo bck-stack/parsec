@@ -14,10 +14,17 @@ import { type AppView, readView, writeUrl } from "./view.js";
 
 // Everything behind "All tools" and "Live Stats" loads when a visitor opens it.
 const tools = () => import("./components/tools.js");
+const AddressCheck = lazy(async () => ({ default: (await tools()).AddressCheck }));
 const CardForYourContract = lazy(async () => ({ default: (await tools()).CardForYourContract }));
 const LedgerCheck = lazy(async () => ({ default: (await tools()).LedgerCheck }));
+const SignatureAlarm = lazy(async () => ({ default: (await tools()).SignatureAlarm }));
 const StatsView = lazy(async () => ({ default: (await tools()).StatsView }));
 const ToolsView = lazy(async () => ({ default: (await tools()).ToolsView }));
+
+const QUESTIONS = [
+  { view: "address", title: "What could one stolen key take from you?", text: "From an ordinary Stellar account: everything, in one transaction. Enter any address and read the answer from the ledger.", open: "Look up an address" },
+  { view: "alarm", title: "And when somebody breaks the signatures?", text: "Two keys that nobody has stand as an alarm. The first valid signature under one of them stops every agent and pays whoever brought it.", open: "See the alarm, hold a drill" },
+] as const;
 
 /** Three claims of the page, each with the transaction that settles it. */
 function checkLinks(state: ParsecState | null) {
@@ -49,6 +56,8 @@ export default function App() {
       }
       const data = (await res.json()) as ParsecState;
       setState(data);
+      // The first visitor after a quiet hour sees the last known state at once, and the new one a moment later.
+      if (res.headers?.get("X-Parsec-Cache") === "STALE") setTimeout(() => void refreshState(), 5_000);
       setStateError(null);
     } catch (err) {
       setStateError(err instanceof Error ? err.message : "Unable to load Testnet telemetry");
@@ -91,7 +100,7 @@ export default function App() {
   }, []);
 
   const openView = (view: AppView["view"], snapshot: string | null = null) => {
-    writeUrl({ view: view === "main" ? null : view, snapshot, ...(view === "tools" ? {} : { tab: null }) }, true);
+    writeUrl({ view: view === "main" ? null : view, snapshot, ...(view === "tools" ? {} : { tab: null }), address: null, agent: null }, true);
     setAppView({ view, snapshot });
     window.scrollTo({ top: 0 });
   };
@@ -114,6 +123,14 @@ export default function App() {
       ) : appView.view === "check" ? (
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
           <LedgerCheck state={state} stateError={stateError} onBack={() => openView("main")} />
+        </main>
+      ) : appView.view === "address" ? (
+        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+          <AddressCheck state={state} onBack={() => openView("main")} />
+        </main>
+      ) : appView.view === "alarm" ? (
+        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+          <SignatureAlarm onBack={() => openView("main")} />
         </main>
       ) : appView.view === "card" ? (
         <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
@@ -148,6 +165,18 @@ export default function App() {
           plain={mode === "plain"}
           onRestore={() => void orders.restore()}
         />
+
+        <div className="grid gap-4 md:grid-cols-2">
+          {QUESTIONS.map(({ view, title, text, open }) => (
+            <section key={view} className="flex flex-col items-start rounded-2xl border border-slate-800 bg-[#0D111A] p-5 sm:p-6">
+              <h2 className="text-lg font-semibold sm:text-xl">{title}</h2>
+              <p className="mb-4 mt-2 text-sm leading-relaxed text-slate-300">{text}</p>
+              <button type="button" onClick={() => openView(view)} data-testid={`open-${view}`} className="mt-auto rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-100 hover:border-slate-400">
+                {open}
+              </button>
+            </section>
+          ))}
+        </div>
 
         <section className="rounded-2xl border border-slate-800 bg-[#0D111A] p-5 sm:p-6" data-testid="checkable">
           <h2 className="text-lg font-semibold sm:text-xl">{copy.checkTitle}</h2>

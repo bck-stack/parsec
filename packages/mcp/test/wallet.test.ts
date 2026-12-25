@@ -14,6 +14,20 @@ describe("agent wallet of the local MCP server", () => {
     expect(() => walletFromEnv({ PARSEC_AGENT_SECRET: SECRET, PARSEC_VAULT_ID: "GABC" })).toThrow(/PARSEC_VAULT_ID/);
   });
 
+  it("reads the hidden limits from the settings that the owner's page writes", () => {
+    const env = { PARSEC_VAULT_ID: VAULT, PARSEC_AGENT_SECRET: SECRET };
+    const limits = { payees: [VAULT], perTxUsd: 0.5, dailyUsd: 2, saltHex: "0a1b" };
+    expect(walletFromEnv({ ...env, PARSEC_HIDDEN_LIMITS: JSON.stringify(limits) })?.hidden).toEqual({
+      recipients: [VAULT],
+      perPaymentUsdE7: 5_000_000n,
+      perDayUsdE7: 20_000_000n,
+      salt: 0x0a1bn,
+    });
+    for (const bad of ["{", JSON.stringify({ ...limits, payees: [] }), JSON.stringify({ ...limits, saltHex: "xyz" })]) {
+      expect(() => walletFromEnv({ ...env, PARSEC_HIDDEN_LIMITS: bad })).toThrow(/PARSEC_HIDDEN_LIMITS/);
+    }
+  });
+
   const buy = (answer: () => Response, args: Record<string, unknown>) =>
     createWalletTools({ vaultId: VAULT, agentSecret: SECRET }, CONFIG, async () => answer())
       .find((t) => t.name === "parsec_buy")!

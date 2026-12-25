@@ -1,12 +1,13 @@
 import type { Express } from "express";
 import { type LiveGuardRun, finalizeLiveGuardRun } from "@parsec/sdk";
 import { type ServerContext, errText } from "./context.js";
-import type { LiveTelemetry } from "./relay.js";
+import type { LiveTelemetry, NamedPriceSource } from "./relay.js";
 import { LiveRunsFileCache, MAX_SESSION_RUNS, SnapshotStore, buildStatsPayload } from "./stats.js";
 import type { TtlStatus } from "./ttl.js";
 
 const TELEMETRY_TTL_MS = 10_000;
 const TTL_STATUS_TTL_MS = 60_000;
+const SOURCES_TTL_MS = 30_000;
 
 /** `/api/stats`: live telemetry, the checks of this session and snapshots under their own SHA-256. */
 export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildStats: () => Promise<ReturnType<typeof buildStatsPayload>> } {
@@ -18,6 +19,7 @@ export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildSt
   let sessionRunCounter = 0;
   const snapshots = new SnapshotStore();
   let telemetryCache: { at: number; value: LiveTelemetry } | null = null;
+  let sourcesCache: { at: number; value: NamedPriceSource[] } | null = null;
   let ttlCache: { at: number; value: TtlStatus } | null = null;
 
   async function getTelemetry(errors: string[]): Promise<LiveTelemetry> {
@@ -66,10 +68,24 @@ export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildSt
     }
   }
 
+  async function getSources(errors: string[]): Promise<NamedPriceSource[]> {
+    if (!relay.getPriceSources) return [];
+    if (sourcesCache && Date.now() - sourcesCache.at < SOURCES_TTL_MS) return sourcesCache.value;
+    try {
+      const value = await relay.getPriceSources();
+      sourcesCache = { at: Date.now(), value };
+      return value;
+    } catch (err) {
+      errors.push(`price sources: ${errText(err)}`);
+      return [];
+    }
+  }
+
   async function buildStats() {
     const errors: string[] = [];
-    const [telemetry, ttl, cursor] = await Promise.all([
+    const [telemetry, priceSources, ttl, cursor] = await Promise.all([
       getTelemetry(errors),
+      getSources(errors),
       getTtl(errors),
       relay.getChannelCursor().catch((err: unknown) => {
         errors.push(`channel: ${errText(err)}`);
@@ -81,12 +97,16 @@ export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildSt
       generatedAt: new Date().toISOString(),
       network: config.deployment.network || "testnet",
       telemetry,
+      priceSources,
       contracts: {
         priceGuardId: contracts.priceGuardId,
         fleetManagerId: contracts.fleetManagerId,
         channelId: contracts.channelId,
         treasuryVaults: contracts.treasuryVaults,
         ...(contracts.redstoneAdapterId ? { redstoneAdapterId: contracts.redstoneAdapterId } : {}),
+        ...(contracts.chainlinkAdapterId ? { chainlinkAdapterId: contracts.chainlinkAdapterId } : {}),
+        ...(contracts.hiddenLimitsId ? { hiddenLimitsId: contracts.hiddenLimitsId } : {}),
+        ...(contracts.usdPolicyId ? { usdPolicyId: contracts.usdPolicyId } : {}),
         ...(contracts.batchId ? { batchId: contracts.batchId } : {}),
         ...(contracts.stopCardId ? { stopCardId: contracts.stopCardId } : {}),
         ...(contracts.x402VaultId ? { x402VaultId: contracts.x402VaultId } : {}),

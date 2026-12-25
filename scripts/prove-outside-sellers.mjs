@@ -25,7 +25,7 @@ const secret = process.env.PARSEC_FEE_PAYER_SECRET ?? /^PARSEC_FEE_PAYER_SECRET=
 assert(secret, "PARSEC_FEE_PAYER_SECRET is not set");
 const agent = deriveServerKeypair(secret, "x402-agent");
 assert(agent.publicKey() === doc.hostedAgentPublicKey, "this secret does not hold the registered hosted agent");
-const { x402VaultId: vaultId, usdcSacId } = doc.contracts;
+const { liveVaultId: vaultId, usdcSacId } = doc.contracts;
 const { rpcUrl, networkPassphrase } = doc;
 const client = new ParsecRpcClient({ rpcUrl, networkPassphrase });
 

@@ -9,7 +9,10 @@ import {
   withFreshSequence,
 } from "@parsec/sdk";
 import type { ApiConfig } from "../config.js";
+import { Lifetimes, persistentKeysOf } from "../lifetime.js";
+import { deriveServerKeypair } from "../server-keys.js";
 import { assertSponsorAgreesOnlyTo } from "../sponsor-guard.js";
+import { sorobanDataOf } from "../submit.js";
 import type { BucketSnapshot, MeteringPrice } from "./types.js";
 
 export interface SubmittedTx {
@@ -56,6 +59,7 @@ export abstract class FeePayer {
   }>;
   /** Serializes sponsor-signed submissions so concurrent requests never reuse a sequence number. */
   private submitQueue: Promise<unknown> = Promise.resolve();
+  private readonly lifetimes: Lifetimes | null;
 
   constructor(cfg: ApiConfig) {
     this.cfg = cfg;
@@ -67,6 +71,15 @@ export abstract class FeePayer {
       channelId: cfg.deployment.contracts.channelId,
     });
     this.recentTxs = [...cfg.deployment.recentTxs];
+    const secret = cfg.feePayerSecret || cfg.local?.feePayerSecret;
+    this.lifetimes =
+      secret && cfg.networkPassphrase === Networks.TESTNET
+        ? new Lifetimes({ server: this.rpcClient.server, payer: deriveServerKeypair(secret, "lifetimes"), networkPassphrase: cfg.networkPassphrase, fund: (k) => this.fundWithFriendbot(k) })
+        : null;
+  }
+
+  public keepAlive(keys: xdr.LedgerKey[]): void {
+    this.lifetimes?.keep(keys);
   }
 
   /** Registered agent (the sponsor). Read-only simulations need only its public key. */
@@ -187,6 +200,7 @@ export abstract class FeePayer {
       return { ...(await sendSigned(this.rpcClient.server, assembled)), cpuInstructions, envelope: assembled };
     });
     const final = await this.confirm(sent.hash, envelope);
+    this.keepAlive(persistentKeysOf(sorobanDataOf(envelope)));
 
     this.recentTxs.unshift({
       label,

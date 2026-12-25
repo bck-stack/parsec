@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { deployedCount } from "./lib/ttl-targets.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const apiPort = process.env.PARSEC_API_PORT || "8787";
@@ -249,7 +250,7 @@ async function main() {
     const stats = await (await fetch(`${BASE}/api/stats`)).json();
     const proofTotal = Object.keys((await (await fetch(`${BASE}/api/state`)).json()).proofs ?? {}).length;
     assert(proofTotal >= 13, `only ${proofTotal} recorded proofs`);
-    assert(stats.protocolVersion === 30 && stats.contracts.deployed === state.contracts.fleetVaults.length + 6 && stats.proofs.count === proofTotal, "GET /api/stats counters mismatch");
+    assert(stats.protocolVersion === 30 && stats.contracts.deployed === deployedCount(JSON.parse(fs.readFileSync(new URL("../deployments/testnet.json", import.meta.url), "utf8"))) && stats.proofs.count === proofTotal, "GET /api/stats counters mismatch");
     assert(stats.heartbeat.recordedRuns >= 15 && stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "heartbeat runs missing or invalid");
     assert(statsPayloadHash(stats) === stats.sha256, "GET /api/stats sha256 does not re-derive");
     const tgStatus = await (await fetch(`${BASE}/api/telegram/status`)).json();

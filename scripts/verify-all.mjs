@@ -91,7 +91,7 @@ async function main() {
   const deploy = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8"));
   const server = new rpc.Server(deploy.rpcUrl);
   const c = deploy.contracts;
-  const { requiredTargets, dataTargets, readLiveUntil } = await import(
+  const { requiredTargets, dataTargets, deployedCount, readLiveUntil } = await import(
     pathToFileURL(path.join(ROOT, "scripts/lib/ttl-targets.mjs")).href
   );
   const targets = requiredTargets(deploy);
@@ -461,7 +461,7 @@ async function main() {
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
       assert(expectedProofs >= 14, `deployments/testnet.json records only ${expectedProofs} proofs`);
-      assert(stats.contracts.deployed === instances.length && stats.proofs.count === expectedProofs, `${stats.contracts.deployed} contracts, ${stats.proofs.count}/${expectedProofs} proofs`);
+      assert(stats.contracts.deployed === deployedCount(deploy) && stats.proofs.count === expectedProofs, `${stats.contracts.deployed} contracts, ${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
       assert(stats.heartbeat.recordedValidFingerprints === stats.heartbeat.recordedRuns, "a recorded run fails API re-verification");
       assert(stats.liveErrors.length === 0, `live errors: ${stats.liveErrors.join("; ")}`);

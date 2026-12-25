@@ -236,6 +236,8 @@ export interface ParsecRelay {
   getTtlStatus?(): Promise<TtlStatus>;
   /** Runs `job` in the fee payer's submission queue: the network takes one pending transaction per account. */
   withFeePayer?<T>(job: () => Promise<T>): Promise<T>;
+  /** Sees to it that these entries of the ledger live on, some seconds later and from another account. */
+  keepAlive?(keys: xdr.LedgerKey[]): void;
   /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */
   getVaultBuckets?(vaultId: string, tokenId?: string): Promise<BucketSnapshot | null>;
   /** Deposits 10 XLM into a shared demo vault whose `AgentHot` fell below 1 XLM; null when it still has enough. */

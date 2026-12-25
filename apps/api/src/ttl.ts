@@ -15,6 +15,9 @@ export interface TtlTarget {
   required: boolean;
 }
 
+/** Contracts of the deployment. The accounts of single proofs are kept alive too, but are no part of it. */
+export const isDeployed = (t: TtlTarget): boolean => t.kind === "instance" && !t.name.startsWith("proof");
+
 /** TTL floor (about 7 days), the same as `scripts/verify-all.mjs`. */
 export const TTL_FLOOR_LEDGERS = 120_960;
 
@@ -30,6 +33,33 @@ function persistentKey(contractId: string, key: xdr.ScVal): xdr.LedgerKey {
       durability: xdr.ContractDataDurability.fromName("persistent"),
     })
   );
+}
+
+/** What a wallet cannot do without: itself, its token books and what it knows about these agents. */
+export function walletKeys(vaultId: string, p: { tokens: string[]; agents: string[] }): xdr.LedgerKey[] {
+  const address = (a: string) => Address.fromString(a).toScVal();
+  const data = [
+    ...p.tokens.map(address).flatMap((t) => [...[0, 1, 2].map((bucket) => dataKey("BucketBalance", xdr.ScVal.scvU32(bucket), t)), ...["TotalTracked", "TokenSymbol", "TokenDecimals"].map((n) => dataKey(n, t))]),
+    ...p.agents.map(address).flatMap((a) => ["AgentPolicyKey", "DelegateSigner", "AgentLastTx", "AgentSpendWindow", "LeakRewardFor"].map((n) => dataKey(n, a))),
+  ];
+  return [new Contract(vaultId).getFootprint(), ...data.map((k) => persistentKey(vaultId, k))];
+}
+
+/** Accounts and a switch of single proofs. `/?view=check` reads the code each of them runs. */
+function proofContracts(proofs: DeploymentInfo["proofs"]): Array<[string, string | undefined]> {
+  const p = (proofs ?? {}) as unknown as {
+    killSwitch?: { killSwitchId: string; openZeppelinAccount: { contractId: string } };
+    stopCard?: { openZeppelinAccount: { contractId: string } };
+    usdPolicy?: { account: string };
+    existingAccount?: { account: string };
+  };
+  return [
+    ["proof16Switch", p.killSwitch?.killSwitchId],
+    ["proof16Account", p.killSwitch?.openZeppelinAccount.contractId],
+    ["proof18Account", p.stopCard?.openZeppelinAccount.contractId],
+    ["proof24Account", p.usdPolicy?.account],
+    ["proof27Account", p.existingAccount?.account],
+  ];
 }
 
 export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
@@ -53,6 +83,7 @@ export function buildTtlTargets(deploy: DeploymentInfo): TtlTarget[] {
     ["hiddenLimits", c.hiddenLimitsId],
     ["usdPolicy", c.usdPolicyId],
     ["smartAccountVerifier", c.smartAccountVerifierId],
+    ...proofContracts(deploy.proofs),
   ];
   (c.fleetVaults ?? []).slice(c.treasuryVaults.length).forEach((id, i) => {
     instances.push([`fleetVault${c.treasuryVaults.length + i + 1}`, id]);

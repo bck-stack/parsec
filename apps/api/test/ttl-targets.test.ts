@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import type { DeploymentInfo } from "../src/config.js";
+import { readFileSync } from "node:fs";
+import type { RecordedRun } from "@parsec/sdk";
 import { buildTtlTargets } from "../src/ttl.js";
 
 const contractId = (n: number) => StellarSdk.StrKey.encodeContract(Buffer.alloc(32, n));
@@ -48,6 +50,12 @@ describe("TTL targets", () => {
     const names = targets.map((t) => t.name);
     for (const entry of ["AgentHot XLM", "AgentHot USDC", "TokenDecimals USDC"]) expect(names).toContain(`x402Vault ${entry}`);
     expect(new Set(targets.map((t) => t.key.toXDR("base64"))).size).toBe(targets.length);
+  });
+
+  it("cover every contract whose code the check page reads", () => {
+    const recorded = JSON.parse(readFileSync(new URL("../../../deployments/testnet.json", import.meta.url), "utf8")) as DeploymentInfo & RecordedRun;
+    const [p, refs] = [recorded.proofs, new Set(buildTtlTargets(recorded).map((t) => t.ref))];
+    for (const id of [p.killSwitch.killSwitchId, p.killSwitch.openZeppelinAccount.contractId, p.stopCard.openZeppelinAccount.contractId, p.usdPolicy.account, p.existingAccount.account]) expect(refs).toContain(id);
   });
 
   it("leave out what a small deployment does not have", () => {

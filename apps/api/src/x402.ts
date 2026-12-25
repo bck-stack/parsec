@@ -46,6 +46,7 @@ import {
   signVaultTransfer,
   withRpcRetry,
 } from "@parsec/sdk";
+import { persistentKeysOf } from "./lifetime.js";
 import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 
 export {
@@ -103,6 +104,8 @@ export function createParsecX402Facilitator(opts: {
   networkPassphrase: string;
   /** Serialises settlements with every other transaction of the fee payer. */
   submit?: <T>(job: () => Promise<T>) => Promise<T>;
+  /** Gets the entries that a settled payment touched. */
+  keepAlive?: (keys: xdr.LedgerKey[]) => void;
 }): ParsecX402Facilitator {
   // The scheme builds its own RPC client for every payment, so the retry has to sit on the class.
   withRpcRetry(rpc.Server.prototype);
@@ -114,14 +117,28 @@ export function createParsecX402Facilitator(opts: {
   const server = new rpc.Server(opts.rpcUrl);
   const payer = Keypair.fromSecret(opts.feePayerSecret);
   const queued = opts.submit ?? ((job) => job());
+  /** The payment is through, so a transaction that cannot be read here is no reason to call it failed. */
+  const touched = (payload: PaymentPayload): xdr.LedgerKey[] => {
+    try {
+      return persistentKeysOf(sorobanDataOf(TransactionBuilder.fromXDR((payload.payload as { transaction: string }).transaction, opts.networkPassphrase) as Transaction));
+    } catch (e) {
+      console.warn(`[parsec-api] the entries of a settled payment could not be read: ${e instanceof Error ? e.message : String(e)}`);
+      return [];
+    }
+  };
 
   return {
     verify: (payload, requirements) => scheme.verify(payload, requirements),
-    settle: (payload, requirements) => queued(() => scheme.settle(payload, requirements)),
+    settle: async (payload, requirements) => {
+      const settled = await queued(() => scheme.settle(payload, requirements));
+      if (settled.success) opts.keepAlive?.(touched(payload));
+      return settled;
+    },
     sendTransfer: (payload) =>
       queued(async () => {
         const tx = TransactionBuilder.fromXDR((payload.payload as { transaction: string }).transaction, opts.networkPassphrase) as Transaction;
         const { hash, final } = await submitOperation({ server, payer, networkPassphrase: opts.networkPassphrase, operation: firstOperation(tx), data: sorobanDataOf(tx) });
+        if (final.status === "SUCCESS") opts.keepAlive?.(touched(payload));
         return { status: final.status, hash };
       }),
     getExtra: (network) => scheme.getExtra(network as never),

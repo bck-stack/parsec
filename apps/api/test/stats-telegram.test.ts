@@ -24,11 +24,11 @@ import {
   telegramSecretMatches,
   truncateTelegramText,
 } from "../src/telegram.js";
-import { type TtlStatus, buildTtlTargets } from "../src/ttl.js";
+import { type TtlStatus, buildTtlTargets, isDeployed } from "../src/ttl.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const DEPLOYMENT = JSON.parse(fs.readFileSync(path.join(ROOT, "deployments/testnet.json"), "utf8")) as DeploymentInfo;
-const INSTANCES = buildTtlTargets(DEPLOYMENT).filter((t) => t.kind === "instance").length;
+const INSTANCES = buildTtlTargets(DEPLOYMENT).filter(isDeployed).length;
 const LIVE_RUNS_PATH = path.join(ROOT, "deployments/live-runs.json");
 const RECORDED_RUNS = (JSON.parse(fs.readFileSync(LIVE_RUNS_PATH, "utf8")) as { runs: LiveGuardRun[] }).runs;
 const VAULT_ALPHA = DEPLOYMENT.contracts.treasuryVaults[0]!;

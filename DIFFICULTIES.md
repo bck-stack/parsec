@@ -191,3 +191,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** The public RPC node of Testnet needed 4 to 9 seconds for every question, a health check included. Only simulations still came back in 0.2 seconds. On top of that I read the number of the newest ledger with `getLatestLedger`, whose answer now carries the whole ledger, up to 776 KB.
 
 **Fix.** The number comes from `getHealth`, 205 bytes. Reads go to a second public node too when the first has not answered after 0.7 seconds, and answers from before the newest ledger already seen are not used. A transaction that one node refuses while the other one stays silent counts as sent, because it may still reach the ledger and a new one could pay twice. Tests with two local nodes: `packages/sdk/test/rpc-retry.test.ts`.
+
+## 22. A wallet that would have vanished after seven days
+
+**Symptom.** None yet. A check of the ledger showed that five contracts which the check page reads, and the wallet with the public key, had seven days left.
+
+**Cause.** Testnet archives an entry that nobody extends. A transaction brings it back by itself, but `getLedgerEntries` no longer returns it. The API looks there first to see which code a wallet runs, so it would have said that the wallet does not exist. The contracts extend themselves only when they are used on their last day.
+
+**Fix.** The lifetime script now covers every contract that the check page reads, and a test compares the two lists. For wallets that visitors open, the API takes the footprint of each transaction it sent and extends what ends within 30 days to 60. A separate account pays for that, a few seconds later, so no visitor waits.

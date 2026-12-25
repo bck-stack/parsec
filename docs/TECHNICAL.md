@@ -239,7 +239,8 @@ At 0.12 USD per XLM (the oracle price on 25 December 2026), a guarded agent paym
 - **Protocol 30 controls (ledger 6,438,536):** baseline recording `XLM_SAC.approve(Vault Alpha)` FAILED (`host.0.storage.try_borrow_mut failed`); Control A on the `Wasm` control vault SUCCESS (`2,565,781` CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault); Control B `VaultAlpha.deposit_muxed` SUCCESS (`2,068,282` CPU, source-account auth) and `VaultAlpha.get_state` SUCCESS. Vault Alpha's executable is `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`); the control vault's is `contractExecutableWasm`.
 - **During lockdown:** Vault Alpha `is_lockdown_image() == true`, `agent_spend` fails with `#100 LockdownError::FleetEmergencyLockdown`, a payment of the x402 vault fails with `#24 TreasuryError::FleetLockedDown`, read-only views stay available.
 - **Red-team simulations:** 10,000 XLM spend -> `#13 PerTxCapExceeded`; unlisted recipient -> `#10 RecipientNotAllowlisted`; unknown feed -> `#4 GuardError::InsufficientQuorum`; vault token-symbol spoof -> `#21 InvalidAssetSymbol`; channel token-symbol spoof (USDC priced as XLM) -> `#18 ChannelError::InvalidAssetSymbol`.
-- **TTL (`pnpm extend:ttl`):** 365 tracked entries (114 contract instances, 12 WASM codes and 239 data entries: balances, policies, token symbols, registry slots) are live to at least ledger 7,493,701 (about 61 days, late February 2027), extended in 21 `ExtendFootprintTTL` transactions for 151.8 XLM of rent.
+- **TTL (`pnpm extend:ttl`):** 373 tracked entries (120 contract instances, 14 WASM codes and 239 data entries: balances, policies, token symbols, registry slots) are live to at least ledger 7,493,701 (about 61 days, late February 2027), extended in 21 `ExtendFootprintTTL` transactions for 151.8 XLM of rent.
+- **Wallets of visitors:** Testnet gives a new entry seven days. The API extends what its transactions wrote to 60 days when less than 30 are left (`apps/api/src/lifetime.ts`). It does so a few seconds later and from an account of its own, so nobody waits for it; one visit costs that account about 1 test XLM.
 
 ## Other Uses
 
@@ -300,7 +301,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 254 Rust tests (101 treasury, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 9 stop card, 9 dollar policy, 4 batch, 3 hidden limits, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 688 TypeScript tests (207 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 343 `@parsec/api`, 77 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 25/25 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 254 Rust tests (101 treasury, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 9 stop card, 9 dollar policy, 4 batch, 3 hidden limits, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 695 TypeScript tests (207 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 350 `@parsec/api`, 77 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 25/25 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

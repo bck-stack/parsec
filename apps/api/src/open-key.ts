@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { type Express, type RequestHandler } from "express";
-import { Address, Keypair, StrKey, type Transaction, TransactionBuilder, hash, rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import { Address, Contract, Keypair, StrKey, type Transaction, TransactionBuilder, hash, rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
   type VaultAction,
   type VaultActionCall,
@@ -21,11 +21,13 @@ import {
 import { z } from "zod";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
+import { persistentKeysOf } from "./lifetime.js";
 import { UsageLimit } from "./limits.js";
 import { createRefusalRecorder } from "./refusal.js";
 import type { ParsecRelay } from "./relay.js";
 import { deriveServerKeypair, deriveServerSeed } from "./server-keys.js";
 import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
+import { walletKeys } from "./ttl.js";
 import { CONTRACT_ID } from "./vault-routes.js";
 
 /**
@@ -232,6 +234,8 @@ export function registerOpenKeyRoutes(
       round = (await keyState(last))!.revoked ? last + 1 : last > 1 && !(await keyState(last - 1))!.revoked ? last - 1 : last;
       if (round > last) await register(round);
       else if (!(await keyState(round))!.reward) await order([rewardFor(round)], "Reward for the public agent key set aside");
+      const agents = [round, round + 1].map((r) => agentOf(r).publicKey());
+      relay.keepAlive?.([new Contract(idOf("switch").contractId).getFootprint(), ...walletKeys(vaultId, { tokens: [xlmSacId, usdcSacId], agents })]);
       void prepareNext();
     })().catch((e: unknown) => {
       preparing = null;
@@ -358,6 +362,7 @@ export function registerOpenKeyRoutes(
     }
     const data = sorobanDataOf(rpc.assembleTransaction(transfer.tx, sim).build());
     const { hash: txHash, final } = await relay.withFeePayer!(() => submitOperation({ server, payer: sponsor, networkPassphrase, operation: firstOperation(transfer.tx), data }));
+    if (final.status === "SUCCESS") relay.keepAlive?.(persistentKeysOf(data));
     return final.status === "SUCCESS" ? { status: "paid", txHash, explorerUrl: txUrl(txHash) } : { status: "failed", reason: `transaction ${txHash} ended as ${final.status}` };
   }
 

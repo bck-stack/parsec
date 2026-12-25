@@ -1,5 +1,6 @@
 import { Address, Operation, SorobanDataBuilder, TransactionBuilder, hash as sha256, rpc, xdr } from "@stellar/stellar-sdk";
 import { type AccountCall, type AccountRefusal, type AccountSigner, addRuleCall, computeDeployedContractId, hexToBytes, readAccountRefusal, signerScVal, transferCall } from "@parsec/sdk";
+import { persistentKeysOf } from "../lifetime.js";
 import { submitOperation } from "../submit.js";
 import { explorerTxUrl } from "./fee-payer.js";
 import type { AccountCallAnswer, SmartAccountOpening } from "./types.js";
@@ -94,9 +95,11 @@ export abstract class SmartAccounts extends Wallets {
   }
 
   private async sendOperation(operation: xdr.Operation, data: xdr.SorobanTransactionData) {
-    return this.withFeePayer(async () =>
+    const sent = await this.withFeePayer(async () =>
       submitOperation({ server: this.rpcClient.server, payer: await this.getSponsorKeypair(), networkPassphrase: this.cfg.networkPassphrase, operation, data })
     );
+    if (sent.final.status === "SUCCESS") this.keepAlive(persistentKeysOf(data));
+    return sent;
   }
 
   /** A new account: rule 0 belongs to the visitor's key, rule 1 to the agent's, with nothing that holds it back. */

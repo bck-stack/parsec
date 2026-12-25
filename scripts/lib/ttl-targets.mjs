@@ -1,6 +1,9 @@
 // Live-until ledgers of the entries in `buildTtlTargets` (apps/api/src/ttl.ts), for
 // scripts/extend-ttl.mjs and scripts/verify-all.mjs. Needs a built API (`pnpm build`).
-import { buildTtlTargets } from "../../apps/api/dist/ttl.js";
+import { buildTtlTargets, isDeployed } from "../../apps/api/dist/ttl.js";
+
+/** How many contracts the deployment has, as `GET /api/stats` counts them. */
+export const deployedCount = (deploy) => buildTtlTargets(deploy).filter(isDeployed).length;
 
 /** Contract instances and WASM code entries, which must all exist. */
 export const requiredTargets = (deploy) => buildTtlTargets(deploy).filter((t) => t.required);

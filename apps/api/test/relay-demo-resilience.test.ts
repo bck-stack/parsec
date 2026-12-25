@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Account, Keypair, Networks, scValToNative } from "@stellar/stellar-sdk";
+import { Account, Address, Keypair, Networks, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { ApiConfig } from "../src/config.js";
 import {
   AGENT_HOT_REFILL_DEPOSIT_STROOPS,
@@ -220,6 +220,25 @@ describe("verifyP30Auth without the offline vault custody guardian", () => {
     expect(out.liveEnforcingSimulation).toBe("SKIPPED");
     expect(out.recordingModeBugConfirmed).toBe(false);
     expect(out.liveRpcVerified).toBe(false);
+  });
+});
+
+describe("a key that is handed in", () => {
+  const report = { contractId: VAULT, agent: Keypair.random().publicKey(), finder: SPONSOR.publicKey(), signatureHex: "ab".repeat(64) };
+  const answer = async (returnValue: xdr.ScVal) => {
+    const { relay, r } = stubbedRelay({ sims: [], hot: null });
+    r.submitContractTx = vi.fn(async () => ({ txHash: "aa".repeat(32), cpuInstructions: 7, returnValue }));
+    return (await relay.reportLeakedKey(report)).reward;
+  };
+
+  it("earns what the contract says it paid", async () => {
+    const field = (name: string, val: xdr.ScVal) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val });
+    const paid = xdr.ScVal.scvMap([field("amount", nativeToScVal(8_826_570n, { type: "i128" })), field("token", Address.fromString(XLM_SAC).toScVal())]);
+    expect(await answer(paid)).toEqual({ tokenId: XLM_SAC, amountStroops: "8826570" });
+  });
+
+  it("earns nothing when no reward was set aside", async () => {
+    expect(await answer(xdr.ScVal.scvVoid())).toBeNull();
   });
 });
 

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Account, Address, Asset, Contract, Operation, StrKey, TransactionBuilder, hash as sha256, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Asset, Contract, Operation, StrKey, TransactionBuilder, hash as sha256, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import {
   buildPqKeyCommitmentScValStruct,
   buildPqSignatureScVal,
@@ -322,7 +322,7 @@ export abstract class Wallets extends Observer {
       ],
       `Leaked agent key ${p.agent} handed in`
     );
-    const paid = returnValue as { token: string; amount: bigint } | null | undefined;
+    const paid = returnValue ? (scValToNative(returnValue) as { token: string; amount: bigint } | null) : null;
     return { txHash, explorerUrl: explorerTxUrl(txHash), reward: paid ? { tokenId: String(paid.token), amountStroops: String(paid.amount) } : null };
   }
 

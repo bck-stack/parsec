@@ -36,10 +36,11 @@ const work = mkdtempSync(join(tmpdir(), "parsec-"));
 writeFileSync(join(work, "source.tar"), archive);
 run("tar", ["-xf", "source.tar"], { cwd: work });
 const meta = [`bldimg=${IMAGE}`, ...FLAGS.map((f) => `bldopt=${f}`), `source_uri=${uri}`, `source_sha256=${sha256}`];
-const user = process.getuid ? ["--user", `${process.getuid()}:${process.getgid()}`] : [];
+// The user inside the image is another one than here.
+run("chmod", ["-R", "a+rwX", work]);
 run(
   "docker",
-  ["run", "--rm", ...user, "-v", `${join(work, NAME)}:/source`, "-e", `RUSTUP_TOOLCHAIN=${TOOLCHAIN}`, IMAGE, "contract", "build", ...FLAGS, ...meta.flatMap((m) => ["--meta", m])],
+  ["run", "--rm", "-v", `${join(work, NAME)}:/source`, "-e", `RUSTUP_TOOLCHAIN=${TOOLCHAIN}`, IMAGE, "contract", "build", ...FLAGS, ...meta.flatMap((m) => ["--meta", m])],
   { stdio: "inherit" },
 );
 

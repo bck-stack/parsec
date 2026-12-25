@@ -120,6 +120,14 @@ describe("createRefusalRecorder", () => {
   const balance = xdr.LedgerKey.contractData(
     new xdr.LedgerKeyContractData({ contract: Address.fromString(TOKEN).toScAddress(), key: xdr.ScVal.scvSymbol("Balance"), durability: xdr.ContractDataDurability.persistent })
   );
+  const nonceOf = (nonce: string) =>
+    xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: Address.fromString(VAULT).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyNonce(new xdr.ScNonceKey({ nonce: xdr.Int64.fromString(nonce) })),
+        durability: xdr.ContractDataDurability.temporary,
+      })
+    );
   const recorder = () => createRefusalRecorder({ feePayerSecret: payer.secret(), rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, submit: (job) => job() });
 
   function node(status: string, events: xdr.DiagnosticEvent[] = []) {
@@ -150,6 +158,34 @@ describe("createRefusalRecorder", () => {
     await r.record({ vaultId: VAULT, agent: agent.publicKey(), transactionXdr: await payment(9n, "33", []), probe });
     expect(probe).toHaveBeenCalledOnce();
     expect(sent).toHaveLength(2);
+  });
+
+  it("names the authorization once when the refused payment is the one that passed a moment before", async () => {
+    const sent = node("FAILED", [errorEvent(VAULT, 24)]);
+    const transactionXdr = await payment(9n, "66", [balance, nonceOf("66")]);
+    const r = recorder();
+    r.remember(VAULT, transactionXdr);
+    expect(await r.record({ vaultId: VAULT, agent: agent.publicKey(), transactionXdr, probe: async () => null })).toMatchObject({ errorCode: 24 });
+    const data = (sent[0]!.toEnvelope() as unknown as { v1: { tx: { ext: { sorobanData: xdr.SorobanTransactionData } } } }).v1.tx.ext.sorobanData;
+    expect(new SorobanDataBuilder(data).getReadWrite().map((k) => k.toXDR("base64"))).toEqual([balance, nonceOf("66")].map((k) => k.toXDR("base64")));
+  });
+
+  it("shows the reason on the ledger when the owner stopped the agents in between", async () => {
+    vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({ sequence: 50 } as never);
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValue({ _parsed: true, error: "HostError: Error(Auth, InvalidAction)", events: [errorEvent(VAULT, 10)], latestLedger: 50 } as never);
+    const wallet = (errorCode: number | null) =>
+      createVaultWallet({
+        agentSecret: agent.secret(), vaultId: VAULT, xlmSacId: TOKEN, rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, supplier: payer.publicKey(),
+        facilitator: createParsecX402Facilitator({ feePayerSecret: payer.secret(), rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK }),
+        refusals: { remember: vi.fn(), record: async () => ({ txHash: "ab", explorerUrl: "x", ledger: 7, errorCode }) },
+      });
+    expect(await wallet(24).pay(payer.publicKey(), 5n)).toMatchObject({ status: "blocked", contractError: { code: 24, name: "FleetLockedDown" }, txHash: "ab" });
+    expect(await wallet(10).pay(payer.publicKey(), 5n)).toMatchObject({ contractError: { code: 10, name: "RecipientNotAllowlisted" }, txHash: "ab" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unproven = await wallet(null).pay(payer.publicKey(), 5n);
+    expect(unproven).toMatchObject({ contractError: { code: 10 } });
+    expect(unproven).not.toHaveProperty("txHash");
+    expect(warn).toHaveBeenCalledOnce();
   });
 
   it("sends a transfer without a seller as the agent signed it, with the fee payer as its source", async () => {

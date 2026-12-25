@@ -14,7 +14,7 @@ import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
 } from "./x402.js";
-import { type ContractErrorSummary, withRpcRetry } from "@parsec/sdk";
+import { type ContractErrorSummary, decodeContractError, withRpcRetry } from "@parsec/sdk";
 import type { PayeeReport } from "./payee-report.js";
 import type { RefusalRecorder } from "./refusal.js";
 import { signModelRequest } from "./server-keys.js";
@@ -437,10 +437,13 @@ export function createVaultWallet(opts: {
       console.warn(`[parsec-api] a refused payment could not be put on the ledger: ${e instanceof Error ? e.message : String(e)}`);
       return null;
     });
-    // A transaction that failed for another reason, such as a changed footprint, proves nothing about the vault.
-    const proven = onLedger?.errorCode === contractError.code ? onLedger : null;
-    if (onLedger && !proven) console.warn(`[parsec-api] ${onLedger.txHash} failed with ${onLedger.errorCode ?? "no contract error"}, not #${contractError.code}`);
-    return { status: "blocked", contractError, ...(proven ? { txHash: proven.txHash, explorerUrl: proven.explorerUrl, ledger: proven.ledger } : {}) };
+    // A transaction that failed without an answer of the vault, for example over a changed footprint, proves nothing about it.
+    if (onLedger && onLedger.errorCode === null) console.warn(`[parsec-api] ${onLedger.txHash} failed without an error of the vault, not with #${contractError.code}`);
+    if (!onLedger || onLedger.errorCode === null) return { status: "blocked", contractError };
+    // The owner can stop the agents between the simulation and the ledger. What the ledger says counts.
+    const { code, name, qualifiedName } = decodeContractError(onLedger.errorCode, "TreasuryError");
+    const answer = code === contractError.code ? contractError : { ...contractError, code, name, qualifiedName };
+    return { status: "blocked", contractError: answer, txHash: onLedger.txHash, explorerUrl: onLedger.explorerUrl, ledger: onLedger.ledger };
   };
   const server = withRpcRetry(new rpc.Server(rpcUrl));
   /** A settled payment with its place on the ledger. Sellers settle through nodes of their own, so this one may be a moment behind. */

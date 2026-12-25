@@ -88,9 +88,11 @@ export function createRefusalRecorder(opts: {
       const good = new SorobanDataBuilder(passed.get(key)!);
       const listed = new Set([...good.getReadOnly(), ...good.getReadWrite()].map((k) => k.toXDR("base64")));
       const own = paymentOwnKeys({ vaultId, agent, ...transfer }).filter((k) => !listed.has(k.toXDR("base64")));
+      // A payment that passed its simulation and was refused later is the remembered one itself, and the network takes no key twice.
+      const nonce = nonceKey(vaultId, authNonceOf(refused));
       const data = good
         .setReadOnly([...good.getReadOnly(), ...own])
-        .setReadWrite([...good.getReadWrite(), nonceKey(vaultId, authNonceOf(refused))])
+        .setReadWrite([...good.getReadWrite(), ...(listed.has(nonce.toXDR("base64")) ? [] : [nonce])])
         .build();
 
       return opts.submit(async () => {

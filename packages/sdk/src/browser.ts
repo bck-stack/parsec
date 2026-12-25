@@ -15,6 +15,7 @@ export * from "./helper.js";
 export * from "./hidden-limits.js";
 export * from "./alarm.js";
 export * from "./exposure.js";
+export * from "./address-view.js";
 export * from "./policy.js";
 export * from "./waterfall.js";
 export * from "./qr.js";

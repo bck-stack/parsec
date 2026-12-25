@@ -2,6 +2,7 @@ import { useState } from "react";
 import { type AgentInfo, type AgentRun, type BoughtPrice, type Outcome, type PayeeReport, type Step, askAgent } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
 import { contractUrl, formatXlm, shortHash } from "../format.js";
+import { showLimits, showable } from "../hiddenLimits.js";
 import { type Asset, type OwnVault, approvePayment, refreshVault, setVaultBuckets, toStroops, useOwnVault } from "../ownVault.js";
 import type { BucketSnapshot } from "../types.js";
 
@@ -14,7 +15,9 @@ export interface Limits {
 const DEMO_LIMITS: Limits = { perTxUsd: 1, dailyUsd: 5 };
 
 /** Refusals the owner can overrule for one payment: not on the list, over a limit, another customer number. */
-const CAN_APPROVE = new Set([10, 13, 14, 26]);
+const CAN_APPROVE = new Set([10, 13, 14, 26, 36]);
+/** Refusals that a proof about hidden limits can end. */
+const CAN_PROVE = new Set([13, 14, 36]);
 
 const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`;
 
@@ -35,6 +38,8 @@ export function plainReason(code: number, { perTxUsd, dailyUsd }: Limits, own: b
       return "that account is approved only under another customer number";
     case 30:
       return "your wallets have used up the limit they share for 24 hours";
+    case 36:
+      return "your limits are hidden, and nobody has proved yet that this payment is within them";
     case 24:
       if (own) return "you stopped all your agents";
     // falls through
@@ -52,7 +57,7 @@ export const VERDICT: Record<Outcome["status"], { text: string; className: strin
   failed: { text: "NOT SENT", className: "bg-slate-700 text-slate-200" },
 };
 
-function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean) {
+function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean, provable: boolean) {
   if (o.status === "paid") {
     return (
       <>
@@ -66,7 +71,8 @@ function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean) {
   if (o.status === "allowed_not_sent") return `The wallet allows this one. The demo wallet is shared, so only small payments are really sent from it. Your own wallet sends it.`;
   if (o.status !== "blocked") return o.reason;
   const { code, qualifiedName } = o.contractError;
-  const reason = plain ? plainReason(code, limits, own) : null;
+  // Under hidden limits the contract knows only what was proved, so #13 and #14 are about that.
+  const reason = !plain ? null : provable && code !== 36 ? "it is over what has been proved of your hidden limits so far" : plainReason(code, limits, own);
   return (
     <>
       {reason ? `The wallet said no: ${reason} (#${code}).` : `#${code} ${qualifiedName}`}{" "}
@@ -197,9 +203,16 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
     const to = s.toLabel === "outside_seller" ? info.outsideSeller?.payTo : s.to;
     return to && toStroops(s.amountXlm) <= BigInt(hot) ? { to, asset, amount: s.amountXlm } : null;
   };
-  const approve = async (s: Step, payment: NonNullable<ReturnType<typeof approvable>>) => {
-    if (!(await approvePayment(payment))) return;
-    await send(s.toLabel === "outside_seller" ? PRICE_MESSAGE : `Pay ${s.toLabel === "supplier" ? "our supplier" : s.to} ${payment.amount} XLM.`);
+  /** What a proof would show for this step, when the hidden limits do allow it. */
+  const provable = (s: Step, payment: OnePayment | null) =>
+    vault && payment && s.outcome.status === "blocked" && CAN_PROVE.has(s.outcome.contractError.code) ? showable(vault, payment, own.params?.xlmUsd) : null;
+  const askAgain = (s: Step, payment: OnePayment) =>
+    send(s.toLabel === "outside_seller" ? PRICE_MESSAGE : `Pay ${s.toLabel === "supplier" ? "our supplier" : s.to} ${payment.amount} XLM.`);
+  const approve = async (s: Step, payment: OnePayment) => {
+    if (await approvePayment(payment)) await askAgain(s, payment);
+  };
+  const prove = async (s: Step, payment: OnePayment, shown: NonNullable<ReturnType<typeof provable>>) => {
+    if (await showLimits(vault!, payment.to, shown)) await askAgain(s, payment);
   };
 
   const after = run?.buckets?.after;
@@ -246,18 +259,34 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
         {run && (
           <div className="space-y-3 rounded-xl border border-slate-800 bg-[#090C12] p-4 text-sm" data-testid="agent-result">
             {run.steps.length === 0 && <p className="text-sm text-slate-300">This time the model did not ask the wallet for a payment. Send it again or write your own.</p>}
-            {run.steps.map((s, i) => (
+            {run.steps.map((s, i) => {
+              const payment = approvable(s);
+              const shown = provable(s, payment);
+              return (
               <div key={i} className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
                 <span className={`rounded-md px-2.5 py-1 text-base font-bold ${VERDICT[s.outcome.status].className}`}>{VERDICT[s.outcome.status].text}</span>
-                <span className="text-base text-slate-100">
+                {s.amountXlm && s.to && <span className="text-base text-slate-100">
                   {s.amountXlm} {s.asset ?? "XLM"} to {s.toLabel === "supplier" ? "the supplier" : s.toLabel === "outside_seller" ? (info.outsideSeller?.name ?? "another company") : <span className="mono-tabular">{shortHash(s.to, 5, 4)}</span>}
-                </span>
-                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits, vault !== null)}</span>
+                </span>}
+                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits, vault !== null, shown !== null)}</span>
                 {s.report && <ReportCard report={s.report} />}
                 {s.price && <PriceCard price={s.price} />}
-                <ApproveOnce payment={approvable(s)} busy={own.busy !== null || busy} signing={own.busy === "approve_payment"} onApprove={(p) => void approve(s, p)} />
+                {payment && shown ? (
+                  <button
+                    type="button"
+                    disabled={own.busy !== null || busy}
+                    onClick={() => void prove(s, payment, shown)}
+                    data-testid="prove-allowed"
+                    className="rounded-lg border border-[#10B981] px-3 py-2 text-sm font-semibold text-[#10B981] hover:bg-[#10B981]/10 disabled:opacity-60"
+                  >
+                    {own.busy === "prove_limits" ? (own.step ?? "Making the proof...") : "Prove that this one is allowed"}
+                  </button>
+                ) : (
+                  <ApproveOnce payment={payment} busy={own.busy !== null || busy} signing={own.busy === "approve_payment"} onApprove={(p) => void approve(s, p)} />
+                )}
               </div>
-            ))}
+              );
+            })}
             {run.reply && <p className="border-t border-slate-800 pt-2 text-slate-300">{run.reply}</p>}
             <p className="text-xs text-slate-400">
               {after?.agent_hot !== undefined && (

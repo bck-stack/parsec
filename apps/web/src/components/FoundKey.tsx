@@ -5,6 +5,14 @@ import { type FoundKey, keyIn, readFoundKey, reportLeakedKey } from "../openKey.
 
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
 
+/** The only way from this page to the rest of the site. */
+const HomeLink = () => (
+  <a href="/" className="flex items-center gap-3 self-start text-lg font-semibold tracking-[0.2em] text-[#F4F1EA]">
+    <img src="/favicon.svg" alt="" width={28} height={28} />
+    PARSEC
+  </a>
+);
+
 /** `/?view=found`: somebody found the key of an agent and hands it in for the reward its owner set aside. */
 export function FoundKeyPage() {
   const [text, setText] = useState("");
@@ -44,6 +52,7 @@ export function FoundKeyPage() {
   if (done) {
     return (
       <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-5 px-5 py-8" data-testid="found-page">
+      <HomeLink />
         <h1 className="text-3xl font-semibold text-[#F4F1EA]">That key is dead.</h1>
         <p className="text-slate-300">
           {done.rewardXlm > 0 ? `${done.rewardXlm} XLM went to ${shortHash(to, 5, 4)} in the same transaction. ` : "Its owner had not set a reward aside, but the key can never pay again. "}
@@ -57,6 +66,7 @@ export function FoundKeyPage() {
 
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-5 px-5 py-8" data-testid="found-page">
+      <HomeLink />
       <h1 className="text-3xl font-semibold text-[#F4F1EA]">Found the key of an agent?</h1>
       <p className="text-slate-300">Hand it in. The key stops working for good, and you get what its owner set aside for you. You need nobody's permission.</p>
       <label className="block text-sm text-slate-300">

@@ -16,6 +16,8 @@ export interface OpenKey {
   mostSpendableUsd: number;
   rewardXlm: number;
   refused: { count: number; account: string };
+  /** When the next key comes, while the current one is dead and the day's keys are used up. */
+  nextKeyAt?: string | null;
 }
 
 export type AttemptResult =

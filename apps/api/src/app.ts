@@ -338,6 +338,16 @@ export function createApp(opts: CreateAppOptions): express.Express {
   const webDistDir = opts.config.webDistDir;
   if (webDistDir && fs.existsSync(path.join(webDistDir, "index.html"))) {
     const indexHtml = fs.readFileSync(path.join(webDistDir, "index.html"), "utf8");
+    // The circuit and its proving key, which the build also packed: 2 MB instead of 3.7.
+    app.get(/^\/assets\/limits-[\w-]+\.(wasm|zkey)$/, (req, res, next) => {
+      const packed = path.join(webDistDir, `${req.path}.br`);
+      res.setHeader("Vary", "Accept-Encoding");
+      if (!req.acceptsEncodings("br") || !fs.existsSync(packed)) return next();
+      res.setHeader("Content-Encoding", "br");
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      res.type(req.path.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
+      return res.sendFile(packed, { cacheControl: false });
+    });
     app.use(express.static(webDistDir, { index: false, maxAge: "1h" }));
     // Without this the SPA fallback would answer npx with a web page and a 200.
     app.get("/parsec-mcp.tgz", (_req, res) => {

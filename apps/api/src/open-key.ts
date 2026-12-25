@@ -130,7 +130,7 @@ export function registerOpenKeyRoutes(
   const { treasury } = deployment.wasmHashes;
   const shop = deployment.merchantPublicKey;
   const secret = config.feePayerSecret || config.local?.feePayerSecret;
-  const enabled = Boolean(secret && shop && treasury && batchId && relay.openWallet && relay.submitVaultOrders && relay.readAgentKey && relay.reportLeakedKey && relay.fundWithFriendbot);
+  const enabled = Boolean(secret && shop && treasury && batchId && relay.openWallets && relay.submitVaultOrders && relay.readAgentKey && relay.reportLeakedKey && relay.fundWithFriendbot);
   const txUrl = (txHash: string) => `https://stellar.expert/explorer/testnet/tx/${txHash}`;
 
   app.get("/api/open-key", deps.rateLimit, async (_req, res) => {
@@ -213,11 +213,10 @@ export function registerOpenKeyRoutes(
       ],
       reconciler: sponsor.publicKey(),
     });
-    await relay.openWallet!({
-      ...wallet,
+    await relay.openWallets!({
       guardianPublicKey: guardian.publicKey,
       killSwitch: idOf("switch"),
-      orders: orders.map((call) => ({ call, signature: signPqAction(guardian.secretKey, ALG, call.message).signature })),
+      wallets: [{ ...wallet, orders: orders.map((call) => ({ call, signature: signPqAction(guardian.secretKey, ALG, call.message).signature })) }],
     });
     console.log(`[parsec-api] the vault with the public agent key is ${vaultId}`);
   }

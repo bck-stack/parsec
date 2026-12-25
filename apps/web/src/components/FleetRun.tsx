@@ -162,8 +162,8 @@ export function FleetRun({
           <h2 className="text-xl font-semibold text-[#F4F1EA] sm:text-2xl">{fleet} wallets, one signature</h2>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-300 sm:text-base" data-testid="fleet-intro">
             {plain
-              ? `The order costs the same for one wallet or for ${fleet}, because every wallet reads the same entry on the ledger. Here ${count} of them pay in a plain loop, without a model, and the demo's own key signs the stop.`
-              : `activate_fleet_lockdown (ML-DSA-65) moves one CAP-85 ExternalRef that all ${fleet} vaults run their code through. ${count} of them pay in a scripted loop here; the API's demo guardian signs.`}
+              ? `The order costs the same for one wallet or for ${fleet}, because every wallet reads the same entry on the ledger. Here ${count} of them pay in a plain loop, without a model; the others make no payments and only show that size does not matter. The demo's own key signs the stop.`
+              : `activate_fleet_lockdown (ML-DSA-65) moves one CAP-85 ExternalRef that all ${fleet} vaults run their code through. ${count} of them pay in a scripted loop here, the others make no payments; the API's demo guardian signs.`}
           </p>
         </div>
         <div className="shrink-0">

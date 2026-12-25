@@ -1,7 +1,8 @@
 import { mostSpendableUsd } from "@parsec/sdk/browser";
 import { type AgentRun, useAgentInfo } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
-import { type Owner, type OwnVault, createVault, restoreKey, turnSwitch, useOwnVault } from "../ownVault.js";
+import { restoreKey } from "../keyFile.js";
+import { type Owner, type OwnVault, createVault, useOwnVault } from "../ownVault.js";
 import { JOB_NAME, OWN_LIMITS, openTeam, startTeam, useWorkers, workerOf } from "../team.js";
 import { AgentChat, plainReason } from "./AgentChat.js";
 import { LedgerGrid } from "./LedgerGrid.js";
@@ -42,7 +43,7 @@ function lastAct(run: AgentRun, v: OwnVault): string {
 export function OwnAgents({ mode }: { mode: UiMode }) {
   const plain = mode === "plain";
   const info = useAgentInfo();
-  const { owner, vault, params, busy, error } = useOwnVault();
+  const { owner, vault, params, busy, step, error } = useOwnVault();
   const workers = useWorkers();
   if (!info?.enabled || !info.supplier || !params?.enabled) return null;
 
@@ -60,14 +61,14 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
         <p className="mt-1.5 text-sm leading-relaxed text-slate-300 sm:text-base">
           {plain
             ? "Your browser makes a quantum-safe key and opens three wallets with test money. A real AI model works in each: one buys from an API, one buys prices from another company, and one pays invoices, except that somebody sends it a fake one. Stop all three with your key, or give a friend the stop card."
-            : "Each wallet is a parsec-treasury with an ML-DSA-65 guardian made in this browser and the page's model as its CAP-71 delegate: $0.05 per payment, $0.10 per 24 hours, 20 test XLM and 0.5 test USDC. All follow one parsec-kill-switch, which holds a parsec-stop-card and can cap the wallets together."}
+            : "Each wallet is a parsec-treasury with an ML-DSA-65 guardian made in this browser and the page's model as its agent (key_signs: its own Ed25519 key signs for the vault): $0.05 per payment, $0.10 per 24 hours, 20 test XLM and 0.5 test USDC. All follow one parsec-kill-switch, which holds a parsec-stop-card and can cap the wallets together."}
         </p>
       </div>
 
       {team.length < 3 && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <button type="button" disabled={busy !== null} onClick={() => void openTeam(info)} className={`${PRIMARY} bg-[#F59E0B] text-[#090C12] hover:bg-[#FBBF24]`} data-testid="open-team">
-            {busy === "create" ? `Opening wallet ${team.length + 1} of 3, about 10 seconds...` : team.length > 0 ? `Open the other ${3 - team.length}` : "Open three wallets"}
+            {busy === "create" ? (step ?? "Opening...") : team.length > 0 ? `Open the other ${3 - team.length}` : "Open three wallets"}
           </button>
           {!owner && (
             <>
@@ -99,22 +100,12 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
                 orders={order ? [order] : []}
                 label="Payments of your agents, by ledger"
               />
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void turnSwitch(!frozen)}
-                  className={`${PRIMARY} ${frozen ? "border border-[#10B981]/60 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20" : "bg-[#EF4444] text-white hover:bg-[#F87171]"}`}
-                  data-testid="stop-team"
-                >
-                  {busy === "freeze_all" || busy === "resume_all" ? "Signing in your browser..." : frozen ? "Let them work again" : "Stop all of them"}
+              <KillSwitch owner={owner} plain={plain} />
+              {!working && !frozen && (
+                <button type="button" onClick={() => startTeam(info)} className="text-sm font-medium text-[#F59E0B] underline" data-testid="start-team">
+                  Send them back to work
                 </button>
-                {!working && !frozen && (
-                  <button type="button" onClick={() => startTeam(info)} className="text-sm font-medium text-[#F59E0B] underline" data-testid="start-team">
-                    Send them back to work
-                  </button>
-                )}
-              </div>
+              )}
               <ul className="grid gap-3 md:grid-cols-3">
                 {team.map((v) => {
                   const w = workerOf(workers, v.contractId);
@@ -131,7 +122,7 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
               </ul>
             </div>
           )}
-          <KillSwitch owner={owner} plain={plain} />
+          {team.length === 0 && <KillSwitch owner={owner} plain={plain} />}
           <details className="rounded-xl border border-slate-800 p-3 sm:p-4" open={team.length === 0} data-testid="wallet-details">
             <summary className="cursor-pointer text-sm font-semibold text-slate-200">Talk to one agent, change limits, connect your own agent, take money out</summary>
             <div className="mt-4 grid gap-5 lg:grid-cols-2">

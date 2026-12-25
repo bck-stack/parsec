@@ -81,6 +81,11 @@ export function StolenKey({ mode, openKey, reload }: { mode: UiMode; openKey: Op
           </button>
         </div>
       </div>
+      {openKey.nextKeyAt && (
+        <p className="rounded-xl border border-slate-700 p-3 text-sm text-slate-200" data-testid="next-key">
+          Somebody handed this key in, so it pays nothing any more. The next one comes at {new Date(openKey.nextKeyAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}.
+        </p>
+      )}
       <div className="space-y-2">
         {row("take", `Send all ${all} XLM to yourself`, "Signed with the key above, in this browser", true)}
         <div className="grid gap-2 sm:grid-cols-2">

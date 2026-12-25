@@ -31,6 +31,10 @@ export const SPA_CSP = [
   `frame-ancestors ${TELEGRAM_FRAME_ANCESTORS}`,
 ].join("; ");
 
+/** The proof worker compiles its circuit and loads nothing: what it proves about cannot leave it. */
+export const PROVER_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'";
+const PROVER_PATH = "/assets/limits.worker-";
+
 /** Paths that serve the offline recovery signer and must never be framed. */
 export const RECOVERY_PATHS = ["/recovery", "/api/recovery-html"] as const;
 
@@ -72,7 +76,7 @@ export function securityHeaders(loadRecoveryHtml: () => string | null) {
     if (isRecoveryPath(req.path)) {
       setRecoveryHeaders(res, loadRecoveryHtml());
     } else {
-      res.setHeader("Content-Security-Policy", SPA_CSP);
+      res.setHeader("Content-Security-Policy", req.path.startsWith(PROVER_PATH) ? PROVER_CSP : SPA_CSP);
     }
     next();
   };

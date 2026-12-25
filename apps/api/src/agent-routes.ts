@@ -84,7 +84,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     });
 
   const canPay = () => Boolean(agentSecret && merchant && xlmSacId && deps.getModel() && deps.getFacilitator());
-  const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.openWallet : x402VaultId) : deps.agentRuntime !== null);
+  const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.openWallets : x402VaultId) : deps.agentRuntime !== null);
 
   // A copy without secrets: one vault per process, made on the first message and kept until exit.
   let localVault: Promise<string> | null = null;

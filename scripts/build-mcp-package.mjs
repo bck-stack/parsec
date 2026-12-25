@@ -8,7 +8,9 @@ import esbuild from "esbuild";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const OUT = path.join(ROOT, "apps/web/dist");
 const STAGE = path.join(ROOT, "packages/mcp/dist/package");
-const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, "packages/mcp/package.json"), "utf8"));
+const read = (file) => JSON.parse(fs.readFileSync(path.join(ROOT, file), "utf8"));
+const { version } = read("packages/mcp/package.json");
+const { snarkjs } = read("packages/sdk/package.json").dependencies;
 
 fs.rmSync(STAGE, { recursive: true, force: true });
 await esbuild.build({
@@ -20,15 +22,18 @@ await esbuild.build({
   target: "node20",
   minify: true,
   legalComments: "none",
+  // Makes the proofs about hidden limits. It has a license of its own, so npm installs it beside this package.
+  external: ["snarkjs"],
   // Dependencies that still call require() need one inside an ES module.
   banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
 });
 fs.mkdirSync(path.join(STAGE, "deployments"), { recursive: true });
 fs.copyFileSync(path.join(ROOT, "deployments/testnet.json"), path.join(STAGE, "deployments/testnet.json"));
 fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(STAGE, "LICENSE"));
+fs.cpSync(path.join(ROOT, "packages/sdk/zk"), path.join(STAGE, "zk"), { recursive: true });
 fs.writeFileSync(
   path.join(STAGE, "package.json"),
-  JSON.stringify({ name: "parsec-mcp", version, type: "module", license: "MIT", bin: { "parsec-mcp": "dist/parsec-mcp.js" } }, null, 2)
+  JSON.stringify({ name: "parsec-mcp", version, type: "module", license: "MIT", bin: { "parsec-mcp": "dist/parsec-mcp.js" }, dependencies: { snarkjs } }, null, 2)
 );
 // One command line for a shell, because npm is a .cmd file on Windows.
 const packed = execFileSync("npm pack --silent", { cwd: STAGE, encoding: "utf8", shell: true }).trim();

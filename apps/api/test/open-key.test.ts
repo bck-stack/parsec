@@ -22,7 +22,7 @@ const agent = (round: number) => deriveServerKeypair(SPONSOR.secret(), `open-key
 function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> | null = null) {
   let known = keys;
   let nonce = 0;
-  const openWallet = vi.fn(async (_p: WalletOpening) => {
+  const openWallets = vi.fn(async (_p: WalletOpening) => {
     known = [{ revoked: false, reward: null }];
     nonce = 5;
     return {} as never;
@@ -41,7 +41,7 @@ function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> |
   });
   const fundWithFriendbot = vi.fn(async () => undefined);
   const relay = {
-    openWallet,
+    openWallets,
     submitVaultOrders,
     reportLeakedKey,
     fundWithFriendbot,
@@ -61,7 +61,7 @@ function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> |
   app.use(express.json());
   const onBlocked = vi.fn();
   registerOpenKeyRoutes(app, { config, relay, rateLimit: (_q, _s, next) => next(), xlmPriceUsd: async () => 0.25, recordSession: vi.fn(), onBlocked });
-  return { app, openWallet, submitVaultOrders, reportLeakedKey, fundWithFriendbot, onBlocked };
+  return { app, openWallets, submitVaultOrders, reportLeakedKey, fundWithFriendbot, onBlocked };
 }
 
 describe("the vault with a public agent key", () => {
@@ -83,7 +83,7 @@ describe("the vault with a public agent key", () => {
   });
 
   it("opens the vault once and publishes its key, its limits and what a thief could spend", async () => {
-    const { app, openWallet } = setup();
+    const { app, openWallets } = setup();
     const [first] = await Promise.all([status(app), status(app)]);
     expect(first).toMatchObject({
       enabled: true,
@@ -96,7 +96,7 @@ describe("the vault with a public agent key", () => {
       refused: { count: 12 },
     });
     expect(first.holdings).toEqual({ xlm: 61, usdc: 0, usd: 15.25 });
-    expect(openWallet).toHaveBeenCalledOnce();
+    expect(openWallets).toHaveBeenCalledOnce();
     expect(StrKey.isValidContract(first.vaultId)).toBe(true);
   });
 
@@ -108,9 +108,9 @@ describe("the vault with a public agent key", () => {
       [[used, used, used, fresh, fresh], 4],
       [[used, used, fresh], 3],
     ] as const) {
-      const { app, openWallet } = setup(keys.map((k) => ({ ...k })));
+      const { app, openWallets } = setup(keys.map((k) => ({ ...k })));
       expect((await status(app)).round).toBe(round);
-      expect(openWallet).not.toHaveBeenCalled();
+      expect(openWallets).not.toHaveBeenCalled();
     }
   });
 

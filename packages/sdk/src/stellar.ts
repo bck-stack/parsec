@@ -472,6 +472,16 @@ export interface ChannelCursor {
   maxUsdCapE7?: bigint | null;
 }
 
+/** One source behind the price guard. Without a price it has no answer for the asset. */
+export interface PriceSource {
+  contractId: string;
+  /** Older answers than this do not count. */
+  maxAgeSecs: number;
+  priceUsd: number | null;
+  /** Unix seconds. */
+  updatedAt: number | null;
+}
+
 export class ParsecRpcClient {
   public readonly server: rpc.Server;
   public readonly config: ParsecClientConfig;
@@ -643,6 +653,29 @@ export class ParsecRpcClient {
       sources_used: number;
       spread_bps: number;
     }>(this.config.priceGuardId, "get_guarded_price_e7", [assetScVal]);
+  }
+
+  /** What each price source of the guard says about an asset right now, and how old that is. */
+  public async readPriceSources(assetSymbol = "XLM"): Promise<PriceSource[]> {
+    if (!this.config.priceGuardId) throw new Error("priceGuardId not configured");
+    const asset = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Other"), nativeToScVal(assetSymbol, { type: "symbol" })]);
+    const sources = await this.readContractView<Array<{ oracle: string; max_staleness_secs: bigint }>>(this.config.priceGuardId, "get_oracles");
+    return Promise.all(
+      sources.map(async ({ oracle, max_staleness_secs }) => {
+        const id = String(oracle);
+        const [decimals, last] = await Promise.all([
+          this.readContractView<number>(id, "decimals").catch(() => null),
+          this.readContractView<{ price: bigint; timestamp: bigint } | null>(id, "lastprice", [asset]).catch(() => null),
+        ]);
+        const known = last && decimals !== null;
+        return {
+          contractId: id,
+          maxAgeSecs: Number(max_staleness_secs),
+          priceUsd: known ? Number(last.price) / 10 ** decimals : null,
+          updatedAt: known ? Number(last.timestamp) : null,
+        };
+      })
+    );
   }
 
   public async getFleetStatus() {

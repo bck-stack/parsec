@@ -1,9 +1,19 @@
-import { defineConfig } from "vite";
+import { readFileSync, writeFileSync } from "node:fs";
+import { brotliCompressSync } from "node:zlib";
+import { type Plugin, defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+/** Puts a compressed copy (`.br`) beside the circuit and its proving key, which the API serves. */
+const packProver: Plugin = {
+  name: "pack-prover",
+  writeBundle: ({ dir }, bundle) => {
+    for (const file of Object.keys(bundle)) if (/limits-[\w-]+\.(wasm|zkey)$/.test(file)) writeFileSync(`${dir}/${file}.br`, brotliCompressSync(readFileSync(`${dir}/${file}`)));
+  },
+};
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), packProver],
   define: {
     global: "globalThis",
     "process.env": "{}",

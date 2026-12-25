@@ -1,19 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Account, Keypair, MuxedAccount } from "@stellar/stellar-sdk";
-import { type VaultAction, type VaultActionCall, buildLeakReportMessage, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
+import { SPLIT_PRESETS, type VaultAction, type VaultActionCall, buildLeakReportMessage, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, hiddenLimitsRoot, loadPqSigning } from "@parsec/sdk/browser";
 import { FoundKeyPage } from "../src/components/FoundKey.js";
 import { OwnAgents, exposureUsd } from "../src/components/OwnAgents.js";
+import { OwnVaultCard } from "../src/components/OwnVaultCard.js";
 import { StopPage } from "../src/components/StopCard.js";
 import { cardHash, openedCard, stopUrl } from "../src/stopCard.js";
 import { forgetTeam } from "../src/team.js";
-import { type Owner, forgetOwner, keyFileOf, limitsProblem, restoreKey, toStroops } from "../src/ownVault.js";
+import { keyFileOf, restoreKey } from "../src/keyFile.js";
+import { type Owner, forgetOwner, limitsProblem, toStroops } from "../src/ownVault.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SPONSOR = "GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57";
 const STOP_CARD = "CA7I574TQPR2F5KPAVA4ZGMPPEXMGYHDUDY2HZIW2CS4DMFGLYY7OJHT";
+const HIDDEN = "CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K";
 const SUPPLIER = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
 const limits = { maxPerTxUsd: 100, maxDailyUsd: 1000, maxAllowlist: 5, perIpPerHour: 3, globalPerDay: 40 };
 const agentInfo = { enabled: true, vaultId: null, supplier: SUPPLIER, agentPublicKey: SPONSOR, strangerExample: null, outsideSeller: { name: "SorobanScan", payTo: "GCH5WHIRNCHA2J23YDM2O2SYDBCAHUJ6YKTLM74FEI7DV4IOJR4N5WEN" }, maxMessageChars: 400, systemPrompt: "p" };
@@ -23,7 +26,9 @@ type Body = Record<string, any>;
 
 /** An API with the visitor's contracts behind it, which keep their nonces like the real ones do. */
 function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "TreasuryError::PerTxCapExceeded" }) {
-  const sent: Record<"deploy" | "actions" | "switch" | "deposits" | "run" | "reports", Body[]> = { deploy: [], actions: [], switch: [], deposits: [], run: [], reports: [] };
+  /** `requests` are openings as sent, `deploy` has one entry per wallet in them. */
+  const sent: Record<"requests" | "deploy" | "actions" | "switch" | "deposits" | "run" | "reports" | "shown", Body[]> = { requests: [], deploy: [], actions: [], switch: [], deposits: [], run: [], reports: [], shown: [] };
+  let hiddenRootHex: string | null = null;
   const nonces = new Map<string, number>();
   const frozen = new Set<string>();
   /** The card of the switch, and the cap that the wallets share. */
@@ -56,10 +61,13 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         const blocked = { status: "blocked", contractError: refusal, txHash: "cd".repeat(32), explorerUrl: "https://stellar.expert/cd" };
         return json({ model: "m", message: "m", reply: "refused", vaultId: body.vaultId, steps: [{ to: SUPPLIER, toLabel: "supplier", amountXlm: "1", reason: "", outcome: blocked }], buckets: { before: BUCKETS, after: BUCKETS } });
       }
-      if (url === "/api/vaults/deploy-custom" && !init) return json({ deployer: SPONSOR, networkPassphrase: NETWORK, xlmSacId: XLM_SAC, usdcSacId: USDC_SAC, stopCardId: STOP_CARD, limits, enabled: true });
+      if (url === "/api/vaults/deploy-custom" && !init) return json({ deployer: SPONSOR, networkPassphrase: NETWORK, xlmSacId: XLM_SAC, usdcSacId: USDC_SAC, stopCardId: STOP_CARD, hiddenLimitsId: HIDDEN, xlmUsd: 0.2, limits, enabled: true });
       if (url === "/api/vaults/deploy-custom") {
-        sent.deploy.push(body);
-        nonces.set(body.contractId, body.signatures.length);
+        sent.requests.push(body);
+        for (const w of body.wallets) {
+          sent.deploy.push({ ...body, ...w });
+          nonces.set(w.contractId, w.signatures.length);
+        }
         if (body.killSwitch.saltHex) {
           nonces.set(body.killSwitch.contractId, 0);
           card = { hashHex: body.killSwitch.cardHashHex, stoppedAt: null };
@@ -67,7 +75,11 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         if (body.sharedCap) nonces.set(body.killSwitch.contractId, Number(body.sharedCap.nonce) + 1);
         const { pqKeyCommitment } = await loadPqSigning();
         pkHashHex = pqKeyCommitment("ml-dsa-65", hexToBytes(body.guardianPublicKeyHex)).pkHashHex;
-        return json({ contractId: body.contractId, nextNonce: String(body.signatures.length), txs: [{ label: "Wallet opened", ...tx() }] }, 201);
+        return json({ ...tx(), wallets: body.wallets.map((w: Body) => ({ contractId: w.contractId, nextNonce: String(w.signatures.length) })) }, 201);
+      }
+      if (url === "/api/hidden-limits") {
+        sent.shown.push(body);
+        return json(tx(), 201);
       }
       if (url.startsWith("/api/switches/")) {
         sent.switch.push(body);
@@ -97,6 +109,8 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         sent.actions.push(body);
         const res = take(id, body);
         if (res.ok && body.action.type === "leak_reward") rewardXlm = Number(body.action.amountStroops) / 1e7;
+        if (res.ok && body.action.type === "set_hidden_limits") hiddenRootHex = body.action.rootHex;
+        if (res.ok && body.action.type === "set_limits") hiddenRootHex = null;
         return res;
       }
       const killSwitch = sent.deploy[0]?.killSwitch.contractId as string;
@@ -106,7 +120,8 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         frozen: null,
         buckets: BUCKETS,
         usdcBuckets: BUCKETS,
-        policy: { perTxUsd: 0.05, dailyUsd: 0.1, allowlist: [SUPPLIER] },
+        split: SPLIT_PRESETS.conservative,
+        policy: hiddenRootHex ? { perTxUsd: 0, dailyUsd: 0, allowlist: [], hiddenRootHex, spentUsd: 0 } : { perTxUsd: 0.05, dailyUsd: 0.1, allowlist: [SUPPLIER] },
         killSwitch: { contractId: killSwitch, nonce: String(nonces.get(killSwitch)), frozen: frozen.has(killSwitch) || Boolean(card?.stoppedAt), stoppedByCard: Boolean(card?.stoppedAt), sharedCap },
       });
     })
@@ -344,6 +359,51 @@ describe("the visitor's own wallets", () => {
     expect(sent.actions[4]!.action).toMatchObject({ type: "set_payee_ids", payee: SUPPLIER, ids: ["77"] });
   });
 
+  it("puts one number on the ledger instead of the rules, and proves a refused payment to an approved payee", async () => {
+    const { sent } = api({ code: 36, name: "LimitsNotShown", qualifiedName: "TreasuryError::LimitsNotShown" });
+    await create();
+    fireEvent.click(screen.getByTestId("hide-rules"));
+    await waitFor(() => expect(owner().vaults[0].hidden).toBeTruthy());
+    const { hidden, payees } = owner().vaults[0];
+    const { action } = sent.actions[0]!;
+    expect(action).toEqual({ type: "set_hidden_limits", agent: SPONSOR, rootHex: hidden.rootHex, expiresAt: action.expiresAt });
+    expect(hiddenLimitsRoot({ recipients: payees, perPaymentUsdE7: 500_000n, perDayUsdE7: 1_000_000n, salt: BigInt(`0x${hidden.saltHex}`) })).toBe(hidden.rootHex);
+    const policy = { agent: SPONSOR, dailyUsdCapE7: 0n, perTxUsdCapE7: 0n, minIntervalSecs: 0n, allowlist: [], hidden: { contractId: HIDDEN, rootHex: hidden.rootHex }, expiresAt: BigInt(action.expiresAt), revoked: false, keySigns: true };
+    expect(await walletOrder(sent.deploy[0]!, sent.actions[0]!, { type: "set_limits", policy })).toBe(true);
+    await idle();
+    // The page's figures are the real ones although the ledger answers 0.
+    expect((screen.getByTestId("own-limit-tx") as HTMLInputElement).value).toBe("0.05");
+
+    // The agent tried 1 XLM, $0.20: over the hidden $0.05, so there is nothing to prove, only an exception to sign.
+    fireEvent.click(screen.getByText("Pay 1 XLM"));
+    await screen.findByTestId("approve-once");
+    expect(screen.queryByTestId("prove-allowed")).toBeNull();
+    // With room for it, the proof is offered instead.
+    fireEvent.change(screen.getByTestId("own-limit-tx"), { target: { value: "0.5" } });
+    fireEvent.change(screen.getByTestId("own-limit-day"), { target: { value: "1" } });
+    fireEvent.click(screen.getByText("Sign new limits"));
+    await screen.findByTestId("prove-allowed");
+    expect(sent.actions[1]!.action.rootHex).not.toBe(hidden.rootHex);
+    expect(JSON.stringify(sent.actions)).not.toContain(payees[1]);
+
+    // The key file carries them, and makes public again only what still matches the ledger.
+    const file = JSON.stringify(keyFileOf(owner()));
+    await idle();
+    forgetOwner();
+    await restoreKey(file);
+    expect(owner().vaults[0]).toMatchObject({ perTxUsd: 0.5, dailyUsd: 1, payees, hidden: { saltHex: expect.any(String) } });
+  });
+
+  it("says so when the contract divides deposits in another way than was chosen", async () => {
+    api();
+    await create();
+    expect(screen.getByTestId("own-split").textContent).toBe("Of every deposit 70% goes to savings, 20% is locked and 10% is for the agent.");
+    const [vault] = owner().vaults;
+    cleanup();
+    render(<OwnVaultCard owner={owner()} vault={{ ...vault, split: "active" }} mode="plain" />);
+    expect(screen.getByTestId("own-split").textContent).toContain("That is not the split you chose");
+  });
+
   it("adds test money and counts what somebody else sent", async () => {
     const { sent } = api();
     await create();
@@ -431,6 +491,7 @@ describe("the visitor's own wallets", () => {
     render(<OwnAgents mode="plain" />);
     fireEvent.click(await screen.findByTestId("open-team"));
     await waitFor(() => expect(sent.deploy).toHaveLength(3), { timeout: 8000 });
+    expect(sent.requests).toHaveLength(1);
     await waitFor(() => expect(screen.queryByTestId("open-team")).toBeNull(), { timeout: 4000 });
     expect(owner().vaults.map((v: { job: string }) => v.job)).toEqual(["buyer", "prices", "invoices"]);
     // Each message went to the wallet of its own job, and the bad invoice is one of them.
@@ -438,7 +499,7 @@ describe("the visitor's own wallets", () => {
     await waitFor(() => expect(first(2)).toContain("Our payment address has changed"));
     expect(first(0)).toContain("Buy one API call");
     expect(first(1)).toContain("price of XLM");
-    fireEvent.click(screen.getByTestId("stop-team"));
+    fireEvent.click(screen.getByTestId("stop-all"));
     await waitFor(() => expect(owner().killSwitch.frozen).toBe(true));
     expect(sent.switch).toHaveLength(1);
     expect(sent.switch[0]!.action.type).toBe("freeze_all");

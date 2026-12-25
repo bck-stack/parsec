@@ -1,4 +1,4 @@
-import type { GuardQuote, LiveGuardObservation, VaultActionCall } from "@parsec/sdk";
+import type { GuardQuote, LiveGuardObservation, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
 import type { TtlStatus } from "../ttl.js";
 
 export type RedteamAttack =
@@ -238,7 +238,9 @@ export interface ParsecRelay {
   /** Deposits 10 XLM into a shared demo vault whose `AgentHot` fell below 1 XLM; null when it still has enough. */
   refillSharedVault?(vaultId: string): Promise<AgentHotTopUp | null>;
   /** Policy of `agent` on a vault that runs this deployment's treasury code; null for anything else. */
-  readAgentVault?(contractId: string, agent: string): Promise<{ allowlist: string[] } | null>;
+  readAgentVault?(contractId: string, agent: string): Promise<{ allowlist: string[]; hidden: boolean } | null>;
+  /** Hands `parsec-hidden-limits` a proof about one recipient. The contract checks it; anybody may send one. */
+  showLimits?(p: LimitsProof): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }>;
   /** Several guardian-signed orders to one vault in one transaction. */
   submitVaultOrders?(params: VaultOrders): Promise<{ txHash: string; explorerUrl: string }>;
   /** Whether a key still works on a vault, and what reporting it as leaked pays; null when the vault does not know it. */
@@ -257,8 +259,8 @@ export interface ParsecRelay {
   readStopCard?(owner: string): Promise<StopCardState | null>;
   /** Uses a card. Whoever holds the secret may, and nobody can undo it but the owner. */
   stopByCard?(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }>;
-  /** Opens a self-service wallet in one transaction. Every order in it carries the visitor's signature. */
-  openWallet?(params: WalletOpening): Promise<OpenedWallet>;
+  /** Opens self-service wallets in one transaction. Every order in it carries the visitor's signature. */
+  openWallets?(params: WalletOpening): Promise<OpenedWallets>;
   /** Pays 20 more test XLM into a self-service wallet. */
   topUpWallet?(contractId: string): Promise<{ txHash: string; explorerUrl: string }>;
   /** Counts XLM and USDC that reached a wallet by a plain transfer and splits it like any deposit. */
@@ -319,24 +321,39 @@ export interface StopCardState {
   stoppedAt: number | null;
 }
 
-export interface WalletOpening {
+/** One wallet of an opening. */
+export interface NewWallet {
   /** ID the salt produces; the visitor's signatures are made for it. */
   contractId: string;
   saltHex: string;
-  guardianPublicKey: Uint8Array;
-  /** The switch the wallet follows. With a salt it is deployed in the same transaction. */
-  killSwitch: { contractId: string; saltHex?: string; /** SHA-256 of the secret on a new switch's stop card. */ cardHashHex?: string };
-  /** One signed order to an existing switch, such as putting the new wallet under the shared cap. */
-  switchOrder?: { call: VaultActionCall; nonce: bigint; signature: Uint8Array };
+  /** How every deposit is divided. 70/20/10 when it is missing. */
+  split?: SplitBps;
   /** `buildOpeningOrders`, each with its signature. */
   orders: Array<{ call: VaultActionCall; signature: Uint8Array }>;
 }
 
-export interface OpenedWallet {
-  contractId: string;
+export interface WalletOpening {
+  guardianPublicKey: Uint8Array;
+  /** The switch the wallets follow. With a salt it is deployed in the same transaction. */
+  killSwitch: { contractId: string; saltHex?: string; /** SHA-256 of the secret on a new switch's stop card. */ cardHashHex?: string };
+  /** One signed order to an existing switch, such as putting the new wallets under the shared cap. */
+  switchOrder?: { call: VaultActionCall; nonce: bigint; signature: Uint8Array };
+  /** At most 3: more do not fit into one transaction. */
+  wallets: NewWallet[];
+}
+
+/** What an agent shows of its hidden limits. */
+export interface LimitsProof {
+  rootHex: string;
+  to: string;
+  shown: ShownLimits;
+  proof: { a: string; b: string; c: string };
+}
+
+export interface OpenedWallets {
   killSwitchId: string;
+  txHash: string;
   explorerUrl: string;
-  txs: Array<{ label: string; txHash: string; explorerUrl: string }>;
 }
 
 export interface CollectedDeposit {
@@ -355,7 +372,10 @@ export interface CustomVaultInspection {
   /** Frozen by its own guardian. */
   frozen: boolean | null;
   tokenSymbolXlm: string | null;
-  policy: { perTxUsd: number; dailyUsd: number; allowlist: string[]; expiresAt: string; revoked: boolean } | null;
+  /** With `hiddenRootHex` the limits are 0 and the list is empty, as they are on the ledger. */
+  policy: { perTxUsd: number; dailyUsd: number; allowlist: string[]; hiddenRootHex: string | null; spentUsd: number; expiresAt: string; revoked: boolean } | null;
+  /** How the contract divides a deposit. Chosen when it was opened, and not covered by the owner's signatures. */
+  split: SplitBps | null;
   buckets: BucketSnapshot | null;
   usdcBuckets: BucketSnapshot | null;
   killSwitch: (KillSwitchState & { contractId: string }) | null;

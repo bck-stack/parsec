@@ -8,9 +8,9 @@ import {
   addMoney,
   changeRules,
   createVault,
-  downloadKey,
   forgetOwner,
   freezeWallet,
+  hideRules,
   refreshVault,
   replaceCard,
   selectVault,
@@ -19,6 +19,8 @@ import {
   useOwnVault,
   withdrawSavings,
 } from "../ownVault.js";
+import { SPLIT_PRESETS } from "@parsec/sdk/browser";
+import { downloadKey } from "../keyFile.js";
 import { ConnectAgent } from "./ConnectAgent.js";
 import { useCardWatch } from "../useCardWatch.js";
 
@@ -131,7 +133,7 @@ export function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
         disabled={busy !== null}
         onClick={() => void turnSwitch(!frozen)}
         data-testid="stop-all"
-        className={`w-full rounded-lg px-4 py-2.5 text-sm font-semibold disabled:opacity-60 ${frozen ? "bg-[#10B981] text-[#090C12] hover:bg-[#34D399]" : "bg-[#EF4444] text-[#090C12] hover:bg-[#F87171]"}`}
+        className={`min-h-12 w-full rounded-lg px-4 py-3 text-base font-semibold disabled:opacity-60 ${frozen ? "bg-[#10B981] text-[#090C12] hover:bg-[#34D399]" : "bg-[#EF4444] text-[#090C12] hover:bg-[#F87171]"}`}
       >
         {working ? "Signing..." : frozen ? "Let my agents work again" : "Stop all my agents"}
       </button>
@@ -151,8 +153,8 @@ export function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
 
 /** Tabs of the owner's wallets, and one more wallet with the rules of the one on screen. */
 function Wallets({ owner, vault }: { owner: Owner; vault: OwnVault }) {
-  const { busy } = useOwnVault();
-  const { perTxUsd, dailyUsd, payees } = vault;
+  const { busy, step } = useOwnVault();
+  const { perTxUsd, dailyUsd, payees, split } = vault;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <div role="radiogroup" aria-label="Your wallets" className="flex flex-wrap gap-2">
@@ -170,8 +172,8 @@ function Wallets({ owner, vault }: { owner: Owner; vault: OwnVault }) {
           </button>
         ))}
       </div>
-      <button type="button" disabled={busy !== null} onClick={() => void createVault({ perTxUsd, dailyUsd, payees })} className="px-1 py-1.5 text-sm text-[#F59E0B] underline disabled:opacity-60" data-testid="open-another">
-        {busy === "create" ? "Opening..." : "Open another wallet"}
+      <button type="button" disabled={busy !== null} onClick={() => void createVault({ perTxUsd, dailyUsd, payees, ...(split ? { split } : {}) })} className="px-1 py-1.5 text-sm text-[#F59E0B] underline disabled:opacity-60" data-testid="open-another">
+        {busy === "create" ? (step ?? "Opening...") : "Open another wallet"}
       </button>
     </div>
   );
@@ -217,6 +219,42 @@ function Payees({ vault, supplier, seller }: { vault: OwnVault; supplier: string
       </form>
       <p className="text-xs text-slate-400">An M... address is one customer number of an account, at an exchange for example. Then only that number can be paid, and it takes the place of the plain address.</p>
     </Section>
+  );
+}
+
+/** One number on the ledger instead of the limits and the list. */
+function HideRules({ vault }: { vault: OwnVault }) {
+  const { busy } = useOwnVault();
+  return (
+    <Section title={vault.hidden ? "Your limits and payees are hidden" : "Hide the limits and the payees"} testId="own-hide">
+      <p className="text-xs leading-relaxed text-slate-400" data-testid="hide-state">
+        {vault.hidden ? (
+          <>
+            Stellar holds one number instead of them: <span className="mono-tabular break-all text-slate-200">{vault.hidden.rootHex}</span>. They are only in this browser and in your key file. Before a new payee is paid, this browser proves that it is on the list, without
+            showing the list or the real limits.
+          </>
+        ) : (
+          "Anybody can read on Stellar how much your agent may spend and whom it may pay. Hidden, Stellar holds one number instead, and the wallet still enforces every limit: each payee needs a proof first, which this browser makes in about a second. The payments themselves stay public."
+        )}
+      </p>
+      <button type="button" disabled={busy !== null} onClick={() => void hideRules(!vault.hidden)} className={BUTTON} data-testid="hide-rules">
+        {busy === "hide_rules" ? "Signing..." : vault.hidden ? "Make them public again" : "Hide them"}
+      </button>
+    </Section>
+  );
+}
+
+/** How the contract divides deposits, read from the contract. */
+function Split({ vault }: { vault: OwnVault }) {
+  const on = vault.splitOnLedger;
+  if (!on) return null;
+  const chosen = SPLIT_PRESETS[vault.split ?? "conservative"];
+  const asChosen = on.coldBps === chosen.coldBps && on.reserveBps === chosen.reserveBps && on.hotBps === chosen.hotBps;
+  return (
+    <p className={`text-xs ${asChosen ? "text-slate-400" : "text-[#EF4444]"}`} data-testid="own-split">
+      Of every deposit {on.coldBps / 100}% goes to savings, {on.reserveBps / 100}% is locked and {on.hotBps / 100}% is for the agent.
+      {!asChosen && " That is not the split you chose. Take the savings out and open another wallet."}
+    </p>
   );
 }
 
@@ -356,7 +394,7 @@ export function OwnVaultCard({
         >
           {state}
         </span>
-        <button
+        {state !== "STOPPED" && <button
           type="button"
           disabled={busy !== null}
           onClick={() => void freezeWallet(!vault.frozen)}
@@ -364,13 +402,14 @@ export function OwnVaultCard({
           data-testid="own-freeze"
         >
           {busy === "freeze" || busy === "unfreeze" ? "Signing..." : vault.frozen ? "Unfreeze only this wallet" : "Freeze only this wallet"}
-        </button>
+        </button>}
       </div>
       <dl className="grid grid-cols-3 gap-3">
         <Figure {...figure("agent_hot")} label={plain ? "the agent can spend" : "AgentHot"} />
         <Figure {...figure("cold_pq")} label={plain ? "savings, only your key" : "ColdPq, guardian only"} />
         <Figure {...figure("tax_reserve")} label={plain ? "locked for a day" : "TaxReserve, 1-day timelock"} />
       </dl>
+      <Split vault={vault} />
       <form
         className="grid grid-cols-2 items-end gap-3 sm:grid-cols-[1fr_1fr_auto]"
         onSubmit={(e) => {
@@ -398,6 +437,7 @@ export function OwnVaultCard({
       )}
       <ConnectAgent vault={vault} mode={mode} />
       <Payees vault={vault} supplier={supplier} seller={seller} />
+      {params?.hiddenLimitsId && <HideRules vault={vault} />}
       <AddMoney vault={vault} />
       <Withdraw key={vault.contractId} vault={vault} sponsor={params?.deployer ?? null} />
       <ul className="space-y-1 border-t border-slate-800 pt-3 text-xs text-slate-400" data-testid="own-vault-log">

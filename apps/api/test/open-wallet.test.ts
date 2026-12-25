@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { Account, Keypair, MuxedAccount, hash } from "@stellar/stellar-sdk";
-import { buildOpeningOrders, buildSwitchAction, bytesToHex, computeDeployedContractId, generatePqKeypair, signPqAction } from "@parsec/sdk";
+import { buildOpeningOrders, buildSwitchAction, buildVaultAction, bytesToHex, computeDeployedContractId, generatePqKeypair, signPqAction } from "@parsec/sdk";
 import type { ApiConfig } from "../src/config.js";
 import type { ParsecRelay, WalletOpening } from "../src/relay.js";
 import { registerVaultRoutes } from "../src/vault-routes.js";
@@ -24,18 +24,21 @@ const newId = (byte: number) => {
 const WALLET = newId(1);
 const SWITCH = newId(2);
 const STOP_CARD = newId(3).contractId;
+const HIDDEN = newId(4).contractId;
 const CARD_SECRET = "11".repeat(32);
 const CARD_HASH = bytesToHex(new Uint8Array(hash(Buffer.from(CARD_SECRET, "hex"))));
 const SWITCH_STATE = { pkHashHex: guardian.pkHashHex, nonce: "4", frozen: false, stoppedByCard: false, hasCard: true, sharedCap: null };
 
 function setup(over: Partial<ParsecRelay> = {}, opts: { feePayerSecret?: string; limits?: { perIpPerHour: number; globalPerDay: number } } = {}) {
-  const openWallet = vi.fn(async (p: WalletOpening) => ({ contractId: p.contractId, killSwitchId: p.killSwitch.contractId, explorerUrl: "", txs: [{ label: "Wallet opened", ...TX }] }));
+  const openWallets = vi.fn(async (p: WalletOpening) => ({ killSwitchId: p.killSwitch.contractId, ...TX }));
+  const showLimits = vi.fn(async () => ({ ...TX, cpuInstructions: 1 }));
   const submitVaultAction = vi.fn(async () => ({ ...TX, cpuInstructions: 1 }));
   const collectDeposits = vi.fn(async () => [{ asset: "USDC" as const, amountStroops: "5", ...TX }]);
   const topUpWallet = vi.fn(async () => TX);
   const stopByCard = vi.fn(async () => TX);
   const relay = {
-    openWallet,
+    openWallets,
+    showLimits,
     submitVaultAction,
     collectDeposits,
     topUpWallet,
@@ -48,19 +51,20 @@ function setup(over: Partial<ParsecRelay> = {}, opts: { feePayerSecret?: string;
   const config = {
     networkPassphrase: NETWORK,
     feePayerSecret: opts.feePayerSecret ?? SPONSOR.secret(),
-    deployment: { contracts: { priceGuardId: XLM, xlmSacId: XLM, usdcSacId: USDC, batchId: XLM, stopCardId: STOP_CARD }, wasmHashes: { treasury: "ab", killSwitch: "cd" } },
+    deployment: { contracts: { priceGuardId: XLM, xlmSacId: XLM, usdcSacId: USDC, batchId: XLM, stopCardId: STOP_CARD, hiddenLimitsId: HIDDEN }, wasmHashes: { treasury: "ab", killSwitch: "cd" } },
   } as unknown as ApiConfig;
   const app = express();
   app.use(express.json({ limit: "200kb" }));
   registerVaultRoutes(app, { config, relay, rateLimit: (_q, _s, next) => next(), recordSession: vi.fn(), limits: opts.limits });
-  return { app, openWallet, submitVaultAction, collectDeposits, topUpWallet, stopByCard };
+  return { app, openWallets, showLimits, submitVaultAction, collectDeposits, topUpWallet, stopByCard };
 }
 
-function opening(over: Record<string, unknown> = {}, allowlist = [payee], key = guardian) {
+type WalletBody = { contractId: string; saltHex: string; signatures: string[] } & Record<string, unknown>;
+function walletBody(at = WALLET, allowlist = [payee], key = guardian): WalletBody {
   const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 7 * 86_400);
   const orders = buildOpeningOrders({
     networkPassphrase: NETWORK,
-    contractId: WALLET.contractId,
+    contractId: at.contractId,
     policy: { agent, dailyUsdCapE7: 50_000_000n, perTxUsdCapE7: 10_000_000n, minIntervalSecs: 0n, allowlist, expiresAt, revoked: false, keySigns: true },
     tokens: [
       { tokenId: XLM, symbol: "XLM" },
@@ -69,17 +73,17 @@ function opening(over: Record<string, unknown> = {}, allowlist = [payee], key = 
     reconciler: SPONSOR.publicKey(),
   });
   return {
-    ...WALLET,
-    killSwitch: SWITCH,
-    guardianPublicKeyHex: bytesToHex(key.publicKey),
+    ...at,
     perTxUsd: 1,
     dailyUsd: 5,
     agent,
     allowlist,
     expiresAt: expiresAt.toString(),
     signatures: orders.map((o) => bytesToHex(signPqAction(key.secretKey, "ml-dsa-65", o.message).signature)),
-    ...over,
   };
+}
+function opening(over: Record<string, unknown> = {}, allowlist = [payee], key = guardian) {
+  return { killSwitch: SWITCH as { contractId: string; saltHex?: string }, guardianPublicKeyHex: bytesToHex(key.publicKey), wallets: [walletBody(WALLET, allowlist, key)], ...over };
 }
 
 describe("POST /api/vaults/deploy-custom", () => {
@@ -91,32 +95,49 @@ describe("POST /api/vaults/deploy-custom", () => {
   });
 
   it("checks every signature, then opens wallet and switch together", async () => {
-    const { app, openWallet } = setup();
+    const { app, openWallets } = setup();
     const res = await open(app, opening());
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ contractId: WALLET.contractId, killSwitchId: SWITCH.contractId, nextNonce: "5", guardianPkHashHex: guardian.pkHashHex });
-    const sent = openWallet.mock.calls[0]![0];
+    expect(res.body).toMatchObject({ wallets: [{ contractId: WALLET.contractId, nextNonce: "5" }], killSwitchId: SWITCH.contractId, guardianPkHashHex: guardian.pkHashHex });
+    const sent = openWallets.mock.calls[0]![0];
     expect(sent.killSwitch).toEqual(SWITCH);
-    expect(sent.orders.map((o) => o.call.method)).toEqual(["pq_set_agent_policy", "pq_register_token", "pq_register_token", "pq_set_reconciler", "pq_share_budget"]);
+    expect(sent.wallets[0]!.split).toMatchObject({ coldBps: 7000, reserveBps: 2000, hotBps: 1000 });
+    expect(sent.wallets[0]!.orders.map((o) => o.call.method)).toEqual(["pq_set_agent_policy", "pq_register_token", "pq_register_token", "pq_set_reconciler", "pq_share_budget"]);
   });
 
   it("adds a signed sub-account rule for a payee written as M...", async () => {
-    const { app, openWallet } = setup();
-    expect((await open(app, opening({}, [subAccount]))).body.nextNonce).toBe("6");
-    expect(openWallet.mock.calls[0]![0].orders.at(-1)!.call.method).toBe("pq_set_payee_ids");
+    const { app, openWallets } = setup();
+    expect((await open(app, opening({}, [subAccount]))).body.wallets[0].nextNonce).toBe("6");
+    expect(openWallets.mock.calls[0]![0].wallets[0]!.orders.at(-1)!.call.method).toBe("pq_set_payee_ids");
   });
 
   it("spends nothing on forged signatures, other contract IDs, bad limits or bad payees", async () => {
-    const { app, openWallet } = setup();
-    const good = opening();
-    expect((await open(app, { ...good, perTxUsd: 2 })).status).toBe(401);
-    expect((await open(app, { ...good, signatures: good.signatures.slice(0, 3) })).status).toBe(401);
-    expect((await open(app, { ...good, contractId: XLM })).status).toBe(400);
-    expect((await open(app, { ...good, killSwitch: { ...SWITCH, contractId: XLM } })).status).toBe(400);
-    expect((await open(app, { ...good, perTxUsd: 500 })).status).toBe(400);
-    expect((await open(app, { ...good, dailyUsd: 0.5 })).status).toBe(400);
-    expect((await open(app, { ...good, allowlist: [`G${"A".repeat(55)}`] })).status).toBe(400);
-    expect(openWallet).not.toHaveBeenCalled();
+    const { app, openWallets } = setup();
+    const good = walletBody();
+    const second = walletBody(newId(5));
+    const only = (over: object) => open(app, opening({ wallets: [{ ...good, ...over }] }));
+    expect((await only({ perTxUsd: 2 })).status).toBe(401);
+    expect((await only({ signatures: good.signatures.slice(0, 3) })).status).toBe(401);
+    expect((await only({ contractId: XLM })).status).toBe(400);
+    expect((await open(app, opening({ killSwitch: { ...SWITCH, contractId: XLM } }))).status).toBe(400);
+    expect((await only({ perTxUsd: 500 })).status).toBe(400);
+    expect((await only({ dailyUsd: 0.5 })).status).toBe(400);
+    expect((await only({ split: "all-hot" })).status).toBe(400);
+    expect((await only({ allowlist: [`G${"A".repeat(55)}`] })).status).toBe(400);
+    // One bad wallet stops all of them.
+    expect((await open(app, opening({ wallets: [good, { ...second, signatures: good.signatures }] }))).status).toBe(401);
+    expect((await open(app, opening({ wallets: [] }))).status).toBe(400);
+    expect((await open(app, opening({ wallets: [good, good, good, good] }))).status).toBe(400);
+    expect(openWallets).not.toHaveBeenCalled();
+  });
+
+  it("opens three wallets at once, each with the split its owner chose, and counts all three", async () => {
+    const { app, openWallets } = setup({}, { limits: { perIpPerHour: 4, globalPerDay: 10 } });
+    const wallets = [walletBody(), { ...walletBody(newId(5)), split: "active" }, walletBody(newId(6))];
+    expect((await open(app, opening({ wallets }))).body.wallets).toHaveLength(3);
+    expect(openWallets.mock.calls[0]![0].wallets.map((w) => w.split!.hotBps)).toEqual([1000, 3000, 1000]);
+    expect((await open(app, opening({ wallets }))).status).toBe(429);
+    expect((await open(app, opening())).status).toBe(201);
   });
 
   it("puts a second wallet on an existing switch only when the same key owns it", async () => {
@@ -133,14 +154,14 @@ describe("POST /api/vaults/deploy-custom", () => {
       const { message } = buildSwitchAction({ networkPassphrase: NETWORK, contractId: SWITCH.contractId, nonce: BigInt(nonce), action: { type: "set_shared_cap", capUsdE7: BigInt(capUsd * 1e7), wallets: [WALLET.contractId] } });
       return { ...at, sharedCap: { capUsd, nonce, signatureHex: bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", message).signature) } };
     };
-    const { app, openWallet } = setup(capped);
+    const { app, openWallets } = setup(capped);
     expect((await open(app, opening(at))).status).toBe(409);
     expect((await open(app, opening(join(3, "3")))).status).toBe(409);
     const forged = join(3);
     expect((await open(app, opening({ ...forged, sharedCap: { ...forged.sharedCap, capUsd: 900 } }))).status).toBe(401);
-    expect(openWallet).not.toHaveBeenCalled();
+    expect(openWallets).not.toHaveBeenCalled();
     expect((await open(app, opening(join(3)))).status).toBe(201);
-    expect(openWallet.mock.calls[0]![0].switchOrder!.call.method).toBe("pq_set_shared_cap");
+    expect(openWallets.mock.calls[0]![0].switchOrder!.call.method).toBe("pq_set_shared_cap");
   });
 
   it("limits how many wallets one visitor opens and is off without a fee payer", async () => {
@@ -226,5 +247,40 @@ describe("/api/stop-cards/:owner", () => {
     expect((await stop(setup({ readStopCard: vi.fn(async () => null) }).app, CARD_SECRET)).status).toBe(404);
     expect(stopByCard).not.toHaveBeenCalled();
     expect(used.stopByCard).not.toHaveBeenCalled();
+  });
+});
+
+describe("hidden limits", () => {
+  const rootHex = "12".repeat(32);
+  const proof = { a: "01".repeat(64), b: "02".repeat(128), c: "03".repeat(64) };
+  const good = { rootHex, to: payee, perPaymentUsdE7: "140000", perDayUsdE7: "700000", proof };
+
+  it("submits the owner's order with nothing but the number", async () => {
+    const { app, submitVaultAction } = setup();
+    const expiresAt = String(Math.floor(Date.now() / 1000) + 86_400);
+    const policy = { agent, dailyUsdCapE7: 0n, perTxUsdCapE7: 0n, minIntervalSecs: 0n, allowlist: [], hidden: { contractId: HIDDEN, rootHex }, expiresAt: BigInt(expiresAt), revoked: false, keySigns: true };
+    const { message } = buildVaultAction({ networkPassphrase: NETWORK, contractId: WALLET.contractId, nonce: 4n, action: { type: "set_limits", policy } });
+    const order = (over: object = {}) => ({
+      nonce: "4",
+      guardianPublicKeyHex: bytesToHex(guardian.publicKey),
+      signatureHex: bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", message).signature),
+      action: { type: "set_hidden_limits", agent, rootHex, expiresAt, ...over },
+    });
+    const send = (body: object) => request(app).post(`/api/vaults/custom/${WALLET.contractId}/actions`).send(body);
+    expect((await send(order({ rootHex: "13".repeat(32) }))).status).toBe(401);
+    expect((await send(order({ expiresAt: "5" }))).status).toBe(400);
+    expect((await send(order())).body).toMatchObject({ method: "pq_set_agent_policy", nextNonce: "5" });
+    expect(submitVaultAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands a proof to the contract and leaves the verdict to it", async () => {
+    const { app, showLimits } = setup();
+    const show = (body: object, to = app) => request(to).post("/api/hidden-limits").send(body);
+    expect((await show(good)).status).toBe(201);
+    expect(showLimits).toHaveBeenCalledWith({ rootHex, to: payee, shown: { perPaymentUsdE7: 140_000n, perDayUsdE7: 700_000n }, proof });
+    expect((await show({ ...good, proof: { ...proof, b: "02" } })).status).toBe(400);
+    expect((await show({ ...good, to: "GABC" })).status).toBe(400);
+    const refused = setup({ showLimits: vi.fn(async () => { throw new Error("InvalidProof"); }) });
+    expect((await show(good, refused.app)).body.error).toBe("InvalidProof");
   });
 });

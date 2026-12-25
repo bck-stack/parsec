@@ -7,6 +7,7 @@ export * from "./stellar.js";
 export * from "./vault-actions.js";
 export * from "./vault-payment.js";
 export * from "./exposure.js";
+export * from "./address-view.js";
 export * from "./helper.js";
 export * from "./hidden-limits.js";
 export * from "./alarm.js";

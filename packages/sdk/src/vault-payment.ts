@@ -177,6 +177,9 @@ export function paymentOwnKeys(p: { vaultId: string; agent: string; asset: strin
   ];
 }
 
+/** `PerTxCapExceeded`, `DailyCapExceeded` and `LimitsNotShown`: what a proof about hidden limits can end. */
+const NEEDS_PROOF = new Set([13, 14, 36]);
+
 interface X402Accept extends VaultTransfer {
   scheme: string;
   network: string;
@@ -205,6 +208,11 @@ export async function buyWithVault(params: {
   networkPassphrase: string;
   network?: string;
   maxAmount?: bigint;
+  /**
+   * For a wallet with hidden limits: called once when the wallet wants a proof (#36) or more room than was
+   * shown (#13, #14). The payment is signed again afterwards. See `showHiddenLimits` in `@parsec/sdk/prover`.
+   */
+  showLimits?: (transfer: VaultTransfer) => Promise<unknown>;
   fetchImpl?: typeof fetch;
 }): Promise<X402Purchase> {
   const send = params.fetchImpl ?? fetch;
@@ -223,13 +231,20 @@ export async function buyWithVault(params: {
   if (params.maxAmount !== undefined && BigInt(accepted.amount) > params.maxAmount) {
     throw new Error(`the price is ${accepted.amount} units, above the ${params.maxAmount} this call allows`);
   }
-  const { transaction, preflight } = await signVaultTransfer({
-    transfer: accepted,
-    vaultId: params.vaultId,
-    agent: Keypair.fromSecret(params.agentSecret),
-    rpcUrl: params.rpcUrl,
-    networkPassphrase: params.networkPassphrase,
-  });
+  const sign = () =>
+    signVaultTransfer({
+      transfer: accepted,
+      vaultId: params.vaultId,
+      agent: Keypair.fromSecret(params.agentSecret),
+      rpcUrl: params.rpcUrl,
+      networkPassphrase: params.networkPassphrase,
+    });
+  let signed = await sign();
+  if (params.showLimits && !signed.preflight.ok && NEEDS_PROOF.has(signed.preflight.contractError?.code ?? 0)) {
+    await params.showLimits(accepted);
+    signed = await sign();
+  }
+  const { transaction, preflight } = signed;
   if (!preflight.ok) {
     const e = preflight.contractError;
     throw new Error(e ? `the vault refused the payment: #${e.code} ${e.qualifiedName}` : preflight.error);

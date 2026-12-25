@@ -1,6 +1,7 @@
-import { Account, Address, Keypair, Operation, StrKey, TransactionBuilder, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Keypair, StrKey, rpc, scValToNative } from "@stellar/stellar-sdk";
+import { contractCall, invokeAs } from "./invoke.js";
 import { withRpcRetry } from "./rpc-retry.js";
-import { type AgentPolicyInput, buildAgentPolicyScVal, contractErrorCodeFromEvents, decodeContractError } from "./stellar.js";
+import { type AgentPolicyInput, buildAgentPolicyScVal } from "./stellar.js";
 
 /** What an agent gives a helper out of its own budget. */
 export interface HelperBudget {
@@ -16,7 +17,6 @@ export interface HelperBudget {
   end?: boolean;
 }
 
-const FEE = "1000000";
 const e7 = (usd: number) => BigInt(Math.round(usd * 1e7));
 
 /**
@@ -38,10 +38,7 @@ export async function setHelper(params: {
   if (!StrKey.isValidEd25519PublicKey(budget.helper)) throw new Error("The helper has to be a G... account");
   const server = withRpcRetry(new rpc.Server(params.rpcUrl));
   const agentArg = Address.fromString(agent.publicKey()).toScVal();
-  const call = (from: Account, method: string, args: xdr.ScVal[]) =>
-    new TransactionBuilder(from, { fee: FEE, networkPassphrase }).addOperation(Operation.invokeContractFunction({ contract: vaultId, function: method, args })).setTimeout(60).build();
-
-  const read = await server.simulateTransaction(call(new Account(agent.publicKey(), "0"), "get_agent_policy", [agentArg]));
+  const read = await server.simulateTransaction(contractCall(new Account(agent.publicKey(), "0"), networkPassphrase, { contract: vaultId, method: "get_agent_policy", args: [agentArg] }));
   if (rpc.Api.isSimulationError(read) || !read.result) throw new Error("The wallet could not be read");
   const own = scValToNative(read.result.retval) as { allowlist: string[]; key_signs: boolean } | null;
   if (!own) throw new Error(`${agent.publicKey()} is not registered on wallet ${vaultId}`);
@@ -56,18 +53,6 @@ export async function setHelper(params: {
     keySigns: own.key_signs,
   };
 
-  const tx = call(await server.getAccount(agent.publicKey()), "set_helper", [agentArg, buildAgentPolicyScVal(policy)]);
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) {
-    const code = contractErrorCodeFromEvents(sim.events);
-    const refused = code === undefined ? null : decodeContractError(code, "TreasuryError");
-    throw new Error(refused ? `The wallet refused it: ${refused.qualifiedName} (#${refused.code})` : String(sim.error).split("\n")[0]);
-  }
-  const ready = rpc.assembleTransaction(tx, sim).build();
-  ready.sign(agent);
-  const sent = await server.sendTransaction(ready);
-  if (sent.status === "ERROR") throw new Error("The network did not take the transaction");
-  const done = await server.pollTransaction(sent.hash, { attempts: 40 });
-  if (done.status !== "SUCCESS") throw new Error(`Transaction ${sent.hash} ended as ${done.status}`);
-  return { txHash: sent.hash, policy };
+  const { txHash } = await invokeAs(server, agent, networkPassphrase, { contract: vaultId, method: "set_helper", args: [agentArg, buildAgentPolicyScVal(policy)], errors: "TreasuryError" });
+  return { txHash, policy };
 }

@@ -86,8 +86,11 @@ export function ConnectAgent({ vault, mode }: { vault: OwnVault; mode: UiMode })
     );
   }
 
+  // With hidden limits the agent needs them to prove that a payment is allowed.
+  const { hidden, payees, perTxUsd, dailyUsd } = vault;
+  const hiddenLimits = hidden && JSON.stringify({ payees, perTxUsd, dailyUsd, saltHex: hidden.saltHex });
   const mcp = JSON.stringify(
-    { mcpServers: { parsec: { command: "npx", args: ["-y", `${origin}/parsec-mcp.tgz`], env: { PARSEC_API_URL: origin, PARSEC_VAULT_ID: vault.contractId, PARSEC_AGENT_SECRET: secret } } } },
+    { mcpServers: { parsec: { command: "npx", args: ["-y", `${origin}/parsec-mcp.tgz`], env: { PARSEC_API_URL: origin, PARSEC_VAULT_ID: vault.contractId, PARSEC_AGENT_SECRET: secret, ...(hiddenLimits ? { PARSEC_HIDDEN_LIMITS: hiddenLimits } : {}) } } } },
     null,
     2
   );
@@ -141,6 +144,11 @@ console.log(res.status, await res.json());`;
         </>
       ) : (
         <CopyBlock label="Standard x402 packages from npm, nothing of Parsec in between" text={code} />
+      )}
+      {hidden && (
+        <p className="text-xs text-slate-300" data-testid="connect-hidden">
+          Your limits are hidden, so {way === "mcp" ? "the settings hold them for the agent, which proves each payment is within them. Copy the settings again after you change a limit or a payee." : "a payment goes through only after a proof for that payee. The MCP server makes it by itself; in your own code, call showHiddenLimits of the SDK first."}
+        </p>
       )}
       <LeakReward vault={vault} secret={secret} />
       <p className="text-xs text-slate-400">The key above is a Testnet key and can spend only within your limits. "Stop all my agents" stops it too.</p>

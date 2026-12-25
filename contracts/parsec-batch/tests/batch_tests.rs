@@ -3,7 +3,9 @@ use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    vec, Address, Bytes, BytesN, Env, IntoVal, Vec,
+    vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, IntoVal, Vec,
 };
 
 /// The smallest module the host accepts: a header and the environment version, no functions.
@@ -111,4 +113,36 @@ fn nobody_runs_a_batch_in_the_name_of_somebody_else() {
     }]);
     assert!(f.batch.try_run(&f.payer, &none, &calls).is_err());
     assert_eq!(f.token.balance(&thief), 0);
+}
+
+#[test]
+fn the_payer_signs_the_hash_of_exactly_this_list() {
+    let f = fixture();
+    let shop = Address::generate(&f.env);
+    let none = Vec::<Deploy>::new(&f.env);
+    let signed = vec![&f.env, pay(&f, &shop, 60)];
+    let other = vec![&f.env, pay(&f, &shop, 61)];
+    let list = f
+        .env
+        .crypto()
+        .sha256(&(none.clone(), signed.clone()).to_xdr(&f.env));
+    let transfer = |amount: i128| MockAuthInvoke {
+        contract: &f.token.address,
+        fn_name: "transfer",
+        args: (&f.payer, &shop, amount).into_val(&f.env),
+        sub_invokes: &[],
+    };
+    for (calls, amount, goes) in [(&other, 61, false), (&signed, 60, true)] {
+        f.env.mock_auths(&[MockAuth {
+            address: &f.payer,
+            invoke: &MockAuthInvoke {
+                contract: &f.batch.address,
+                fn_name: "run",
+                args: (BytesN::<32>::from(list.clone()),).into_val(&f.env),
+                sub_invokes: &[transfer(amount)],
+            },
+        }]);
+        assert_eq!(f.batch.try_run(&f.payer, &none, calls).is_ok(), goes);
+    }
+    assert_eq!(f.token.balance(&shop), 60);
 }

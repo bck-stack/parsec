@@ -64,6 +64,8 @@ export interface DeploymentInfo {
     redstoneMultiFeedId?: string;
     /** `parsec-batch`: opens a self-service wallet in one transaction. */
     batchId?: string;
+    /** `parsec-hidden-limits`: keeps what agents showed of limits that are not on the ledger. */
+    hiddenLimitsId?: string;
     /** `parsec-stop-card`: one deployment that keeps the stop cards of every owner. */
     stopCardId?: string;
     xlmSacId: string;

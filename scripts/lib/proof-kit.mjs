@@ -153,8 +153,8 @@ export async function openKit() {
       ],
       reconciler: sponsor.publicKey(),
     });
-    const { txs } = await relay.openWallet({ ...wallet, guardianPublicKey: owner.publicKey, killSwitch, orders: orders.map((c) => ({ call: c, signature: signature(c.message) })) });
-    return { contractId: wallet.contractId, openTxHash: txs[0].txHash, agent, nextNonce: BigInt(orders.length), pays: payer(agent, wallet.contractId) };
+    const { txHash } = await relay.openWallets({ guardianPublicKey: owner.publicKey, killSwitch, wallets: [{ ...wallet, orders: orders.map((c) => ({ call: c, signature: signature(c.message) })) }] });
+    return { contractId: wallet.contractId, openTxHash: txHash, agent, nextNonce: BigInt(orders.length), pays: payer(agent, wallet.contractId) };
   };
 
   const ordered = async (contractId, orderCall, nonce, more = {}) => {

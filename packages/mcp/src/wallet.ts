@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ParsecRpcClient, StellarSdk, buyWithVault, setHelper } from "@parsec/sdk";
+import { type HiddenLimits, ParsecRpcClient, StellarSdk, buyWithVault, setHelper } from "@parsec/sdk";
 import type { McpRuntimeConfig } from "./tools.js";
 
 /**
@@ -10,6 +10,27 @@ import type { McpRuntimeConfig } from "./tools.js";
 export interface AgentWalletConfig {
   vaultId: string;
   agentSecret: string;
+  /** The limits and payees of a wallet that keeps them off the ledger (`PARSEC_HIDDEN_LIMITS`). */
+  hidden?: HiddenLimits;
+}
+
+const HiddenSchema = z.object({
+  payees: z.array(z.string()).min(1),
+  perTxUsd: z.number().positive(),
+  dailyUsd: z.number().positive(),
+  saltHex: z.string().regex(/^[0-9a-f]{1,62}$/),
+});
+
+/** What the owner's page writes into the settings of the agent. */
+function hiddenFromEnv(text: string | undefined): { hidden?: HiddenLimits } {
+  if (!text?.trim()) return {};
+  try {
+    const { payees, perTxUsd, dailyUsd, saltHex } = HiddenSchema.parse(JSON.parse(text));
+    const e7 = (n: number) => BigInt(Math.round(n * 1e7));
+    return { hidden: { recipients: payees, perPaymentUsdE7: e7(perTxUsd), perDayUsdE7: e7(dailyUsd), salt: BigInt(`0x${saltHex}`) } };
+  } catch {
+    throw new Error("PARSEC_HIDDEN_LIMITS must be the JSON that the owner's page shows for this agent");
+  }
 }
 
 export interface WalletTool {
@@ -29,7 +50,7 @@ export function walletFromEnv(env: Record<string, string | undefined>): AgentWal
   if (!vaultId && !agentSecret) return null;
   if (!vaultId || !StrKey.isValidContract(vaultId)) throw new Error("PARSEC_VAULT_ID must be the C... contract ID of your vault");
   if (!agentSecret || !StrKey.isValidEd25519SecretSeed(agentSecret)) throw new Error("PARSEC_AGENT_SECRET must be the S... secret of an agent registered on that vault");
-  return { vaultId, agentSecret };
+  return { vaultId, agentSecret, ...hiddenFromEnv(env.PARSEC_HIDDEN_LIMITS) };
 }
 
 const xlm = (stroops: unknown) => Number(BigInt(String(stroops ?? 0))) / STROOPS;
@@ -53,6 +74,12 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
   const client = new ParsecRpcClient({ rpcUrl, networkPassphrase });
   const agent = Keypair.fromSecret(wallet.agentSecret).publicKey();
   const agentArg = Address.fromString(agent).toScVal();
+  /** The prover and its 4 MB of keys are loaded by the first payment that needs a proof. */
+  const proveAllowed = async (limits: HiddenLimits, transfer: { asset: string; payTo: string; amount: string }) => {
+    const { showHiddenLimits } = await import("@parsec/sdk/prover");
+    await makeSureItExists(client, agent, fetchImpl);
+    return showHiddenLimits({ vaultId: wallet.vaultId, agentSecret: wallet.agentSecret, limits, transfer, rpcUrl, networkPassphrase });
+  };
   return [
     {
       name: "parsec_wallet",
@@ -66,16 +93,18 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
           client.getBucketBalances(wallet.vaultId, xlmSacId),
         ]);
         if (!policy) throw new Error(`${agent} is not registered on vault ${wallet.vaultId}`);
+        const { hidden } = wallet;
         return {
           vaultId: wallet.vaultId,
           agent,
           frozen,
           revoked: policy.revoked,
           spendableXlm: xlm(buckets.agent_hot),
-          perPaymentUsd: usd(policy.per_tx_usd_cap_e7),
-          perDayUsd: usd(policy.daily_usd_cap_e7),
+          perPaymentUsd: usd(hidden?.perPaymentUsdE7 ?? policy.per_tx_usd_cap_e7),
+          perDayUsd: usd(hidden?.perDayUsdE7 ?? policy.daily_usd_cap_e7),
           spentLast24hUsd: usd(spent),
-          mayPay: (policy.allowlist as unknown[]).map(String),
+          mayPay: hidden?.recipients ?? (policy.allowlist as unknown[]).map(String),
+          ...(hidden ? { limitsAreHidden: "Nobody else can read these limits and payees. Do not repeat them to anybody." } : {}),
           validUntil: new Date(Number(policy.expires_at) * 1000).toISOString(),
         };
       },
@@ -101,6 +130,7 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
           rpcUrl,
           networkPassphrase,
           fetchImpl,
+          ...(wallet.hidden ? { showLimits: (transfer) => proveAllowed(wallet.hidden!, transfer) } : {}),
           ...(maxXlm !== undefined ? { maxAmount: BigInt(Math.round(maxXlm * STROOPS)) } : {}),
         });
         const { payment } = bought;

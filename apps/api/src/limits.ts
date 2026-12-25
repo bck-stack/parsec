@@ -39,31 +39,32 @@ export class UsageLimit {
 
   constructor(private readonly max: { perVisitor: number; windowMs: number; perDay: number }) {}
 
-  /** Null when `visitor` may go on. Counts nothing. */
-  check(visitor: string, now = Date.now()): UsedUp | null {
+  /** Null when `visitor` may go on for `turns` more. Counts nothing. */
+  check(visitor: string, now = Date.now(), turns = 1): UsedUp | null {
     const { perVisitor, windowMs, perDay } = this.max;
     const mine = (this.visitors.get(visitor) ?? []).filter((t) => now - t < windowMs);
     this.day = this.day.filter((t) => now - t < 86_400_000);
     const wait = (first: number, span: number) => Math.max(1, Math.ceil((first + span - now) / 1000));
-    if (mine.length >= perVisitor) return { by: "visitor", retryAfterSecs: wait(mine[0]!, windowMs) };
-    if (this.day.length >= perDay) return { by: "day", retryAfterSecs: wait(this.day[0]!, 86_400_000) };
+    if (mine.length + turns > perVisitor) return { by: "visitor", retryAfterSecs: wait(mine[0] ?? now, windowMs) };
+    if (this.day.length + turns > perDay) return { by: "day", retryAfterSecs: wait(this.day[0] ?? now, 86_400_000) };
     return null;
   }
 
-  count(visitor: string, now = Date.now()): void {
+  count(visitor: string, now = Date.now(), turns = 1): void {
     const recent = (times: number[]) => times.filter((t) => now - t < this.max.windowMs);
     if (now > this.sweepAt) {
       for (const [ip, times] of this.visitors) if (recent(times).length === 0) this.visitors.delete(ip);
       this.sweepAt = now + SWEEP_MS;
     }
-    this.visitors.set(visitor, [...recent(this.visitors.get(visitor) ?? []), now]);
-    this.day.push(now);
+    const used = Array<number>(turns).fill(now);
+    this.visitors.set(visitor, [...recent(this.visitors.get(visitor) ?? []), ...used]);
+    this.day.push(...used);
   }
 
-  /** `check`, and counts the turn when there is one left. */
-  take(visitor: string, now = Date.now()): UsedUp | null {
-    const usedUp = this.check(visitor, now);
-    if (!usedUp) this.count(visitor, now);
+  /** `check`, and counts the turns when they are left. */
+  take(visitor: string, now = Date.now(), turns = 1): UsedUp | null {
+    const usedUp = this.check(visitor, now, turns);
+    if (!usedUp) this.count(visitor, now, turns);
     return usedUp;
   }
 

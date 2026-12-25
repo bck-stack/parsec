@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { type AgentInfo, type AgentRun, askAgent } from "./agentApi.js";
 import type { FleetMark } from "./components/LedgerGrid.js";
-import { createVault, currentOwner, refreshVault, setVaultBuckets } from "./ownVault.js";
+import { createVaults, currentOwner, setVaultBuckets } from "./ownVault.js";
 import type { BucketSnapshot } from "./types.js";
 
 /**
@@ -82,16 +82,11 @@ export function startTeam(info: AgentInfo): void {
   for (const v of currentOwner()?.vaults ?? []) if (v.job) void work(v.contractId, v.job, info);
 }
 
-/** Opens the wallets that are still missing, one after the other. Each agent starts as soon as its own is open. */
+/** Opens the wallets that are still missing in one transaction, and all agents start together. */
 export async function openTeam(info: AgentInfo): Promise<void> {
   const payees = [info.supplier!, ...(info.outsideSeller ? [info.outsideSeller.payTo] : [])];
-  for (const job of JOBS) {
-    if (currentOwner()?.vaults.some((v) => v.job === job)) continue;
-    if (!(await createVault({ ...OWN_LIMITS, payees, job }))) return;
-    const opened = currentOwner()?.vaults.find((v) => v.job === job);
-    if (opened) void work(opened.contractId, job, info);
-  }
-  await refreshVault();
+  const missing = JOBS.filter((job) => !currentOwner()?.vaults.some((v) => v.job === job));
+  if (await createVaults(missing.map((job) => ({ ...OWN_LIMITS, payees, job })))) startTeam(info);
 }
 
 const subscribe = (l: () => void) => {

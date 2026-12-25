@@ -16,7 +16,8 @@
     "buffer": "^6.0.3",
     "qrcode-generator": "^1.5.2",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "snarkjs": "0.8.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",

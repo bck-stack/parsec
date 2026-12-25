@@ -15,7 +15,7 @@ const DAILY_USD_CAP_E7 = 50_000_000n;
  */
 export async function deployLocalVault(params: { config: ApiConfig; relay: ParsecRelay; agent: string; payees: string[] }): Promise<string> {
   const { config, relay, agent, payees } = params;
-  if (!config.local || !relay.openWallet) throw new Error("this API cannot deploy a vault of its own");
+  if (!config.local || !relay.openWallets) throw new Error("this API cannot deploy a vault of its own");
   console.log("[parsec-api] no PARSEC_FEE_PAYER_SECRET: opening this copy's own Testnet wallet for the live agent (about 30 seconds, once)");
   const { networkPassphrase, deployment } = config;
   const { xlmSacId, usdcSacId } = deployment.contracts;
@@ -45,11 +45,11 @@ export async function deployLocalVault(params: { config: ApiConfig; relay: Parse
     ],
     reconciler: deployer,
   });
-  const { contractId } = await relay.openWallet({
-    ...wallet,
+  const { contractId } = wallet;
+  await relay.openWallets({
     guardianPublicKey: guardian.publicKey,
     killSwitch: fresh(),
-    orders: orders.map((call) => ({ call, signature: signPqAction(guardian.secretKey, "ml-dsa-65", call.message).signature })),
+    wallets: [{ ...wallet, orders: orders.map((call) => ({ call, signature: signPqAction(guardian.secretKey, "ml-dsa-65", call.message).signature })) }],
   });
   console.log(`[parsec-api] the live agent pays from ${contractId}`);
   return contractId;

@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { requiredTargets } from "./lib/ttl-targets.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const API_DIST = path.join(ROOT, "apps/api/dist");
@@ -293,7 +294,7 @@ async function main() {
       const stats = JSON.parse(await getText(`${base}/api/stats`, "application/json"));
       assert(stats.schema === "parsec-stats/v1", `schema ${stats.schema}`);
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}, protocol ${stats.protocolVersion}`);
-      assert(stats.contracts.deployed === deploy.contracts.fleetVaults.length + 7, `${stats.contracts.deployed} contracts`);
+      assert(stats.contracts.deployed === requiredTargets(deploy).filter((t) => t.kind === "instance").length, `${stats.contracts.deployed} contracts`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
       assert(expectedProofs >= 14 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);
@@ -346,20 +347,20 @@ async function main() {
       const blocked = await send("/check 20");
       assert(blocked.status === 200 && blocked.json.handled === true && blocked.json.delivered === false, `HTTP ${blocked.status}`);
       assert(blocked.json.parseMode === "HTML", "reply is not an HTML card");
-      assert(blocked.json.reply.startsWith("<b>BLOCKED") && blocked.json.reply.includes("(#13)</b>"), blocked.json.reply);
+      assert(blocked.json.reply.startsWith("<b>The contract refuses 20 XLM</b>") && blocked.json.reply.includes("(#13)"), blocked.json.reply);
       const allowed = await send("/check 2");
-      assert(allowed.json.reply.startsWith("<b>ALLOWED</b>"), allowed.json.reply);
+      assert(allowed.json.reply.startsWith("<b>The contract would pay 2 XLM</b>"), allowed.json.reply);
       const stats = await send("/stats");
-      assert(/<code>SHA-256<\/code> <code>[0-9a-f]{64}<\/code>/.test(stats.json.reply), stats.json.reply);
+      assert(/<code>SHA-256<\/code>\):\n<code>[0-9a-f]{64}<\/code>/.test(stats.json.reply), stats.json.reply);
       const fleet = await send("/fleet");
-      const mode = /Mode {5}<b>(NORMAL|LOCKDOWN)<\/b>/.exec(fleet.json.reply)?.[1];
+      const mode = /^<b>(The agents may pay|Every agent is stopped)/.exec(fleet.json.reply)?.[1];
       assert(mode, fleet.json.reply);
       // Inline keyboard button: same read-only handler, no web_app buttons on this http:// origin.
       const cb = await postJson(`${base}/api/telegram/webhook`, {
         update_id: 2,
         callback_query: { id: "e2e-1", from: { id: 1 }, message: { message_id: 1, chat: { id: 1, type: "private" } }, data: "cb:check:20" },
       });
-      assert(cb.json.callbackQuery === true && cb.json.command === "check" && cb.json.reply.startsWith("<b>BLOCKED"), JSON.stringify(cb.json));
+      assert(cb.json.callbackQuery === true && cb.json.command === "check" && cb.json.reply.startsWith("<b>The contract refuses"), JSON.stringify(cb.json));
       assert(!JSON.stringify(cb.json.replyMarkup).includes("web_app"), "web_app button on a non-HTTPS origin");
       const status = JSON.parse(await getText(`${base}/api/telegram/status`, "application/json"));
       assert(status.commands.length === 6 && status.botTokenConfigured === false, "status mismatch");

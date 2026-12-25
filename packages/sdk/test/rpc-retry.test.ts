@@ -1,8 +1,11 @@
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 import { confirmSigned, RPC_BUSY_CODE, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
+
+const nodes = vi.hoisted(() => new Map<string, string>());
+vi.mock("../src/rpc-nodes.js", async (original) => ({ ...(await original<typeof import("../src/rpc-nodes.js")>()), secondNodeOf: (url: string) => nodes.get(url.replace(/\/$/, "")) ?? null }));
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
   .addOperation(Operation.bumpSequence({ bumpTo: "1" }))
@@ -15,15 +18,18 @@ let node: HttpServer;
 /** A local RPC node that plays back `answers`, then repeats the last one. */
 async function nodeAnswering(...answers: Array<object | "drop" | "silent" | number>) {
   let calls = 0;
+  const asked: string[] = [];
   node = createServer((req, res) => {
+    asked.push(Object.keys(req.headers).join(" "));
     const body = answers[Math.min(calls++, answers.length - 1)];
     if (body === "silent") return;
     if (body === "drop") return void req.socket.destroy();
     if (typeof body === "number") return void res.writeHead(body).end("bad gateway");
-    res.setHeader("content-type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }));
+    const { waitMs = 0, ...answer } = body as { waitMs?: number };
+    setTimeout(() => res.setHeader("content-type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...answer })), waitMs);
   });
   await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(node.address() as AddressInfo).port}`, calls: () => calls };
+  return { url: `http://127.0.0.1:${(node.address() as AddressInfo).port}`, calls: () => calls, asked };
 }
 afterEach(() => new Promise((r) => node.close(r)));
 
@@ -187,5 +193,76 @@ describe("confirmSigned", () => {
     expect(sent).toEqual([]);
     expect((await confirmSigned(server(99, sent), tx, { forMs: 20, everyMs: 5, resendMs: 1_000 })).status).toBe("NOT_FOUND");
     expect(sent).toEqual([]);
+  });
+});
+
+const HASH = Buffer.from(tx.hash()).toString("hex");
+describe("two public nodes", () => {
+  const sent = (status: string, latestLedger = 9) => ({ result: { status, hash: HASH, latestLedger, latestLedgerCloseTime: "0", ...(status === "ERROR" ? { errorResultXdr: "AAAAAAAAAGT////7AAAAAA==" } : {}) } });
+  const at = (latestLedger: number) => ({ result: { status: "NOT_FOUND", latestLedger } });
+  let second: HttpServer;
+  afterEach(() => new Promise((r) => second.close(r)));
+  async function pair(first: Parameters<typeof nodeAnswering>, other: Parameters<typeof nodeAnswering>) {
+    const b = await nodeAnswering(...other);
+    second = node;
+    const a = await nodeAnswering(...first);
+    nodes.set(new URL(a.url).href.replace(/\/$/, ""), b.url);
+    return { server: withRpcRetry(new rpc.Server(a.url, { allowHttp: true }), [1]), a, b };
+  }
+
+  it("leaves the second node alone while the first one answers", async () => {
+    const { server, b } = await pair([at(5)], [at(5)]);
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 5 });
+    expect(b.calls()).toBe(0);
+  });
+
+  it("takes the second node's answer when the first one is slow or gone", async () => {
+    const slow = await pair(["silent"], [at(5)]);
+    expect(await slow.server.getTransaction(HASH)).toMatchObject({ latestLedger: 5 });
+    await new Promise((r) => (node.close(r), node.closeAllConnections()));
+    await new Promise((r) => second.close(r));
+    const gone = await pair([503], [at(6)]);
+    expect(await gone.server.getTransaction(HASH)).toMatchObject({ latestLedger: 6 });
+    expect(gone.a.calls()).toBe(1);
+    // A browser may send this node no header of the library.
+    expect(gone.a.asked[0]).toContain("x-client-name");
+    expect(gone.b.asked[0]).not.toContain("x-client");
+  });
+
+  it("does not take an answer from before the newest ledger it has seen", async () => {
+    const { server, b } = await pair([at(8), "silent"], [at(7), at(8)]);
+    await server.getTransaction(HASH);
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 8 });
+    expect(b.calls()).toBe(2);
+    node.closeAllConnections();
+  });
+
+  it("does not show the past when the first node falls behind the second", async () => {
+    const { server, b } = await pair([503, at(8), at(8)], [at(9), at(9), 503]);
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 9 });
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 9 });
+    expect(b.calls()).toBe(2);
+    // With no other answer, an old one is better than none.
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 8 });
+  });
+
+  it("asks for the number of the newest ledger, not for the ledger", async () => {
+    const { server } = await pair([{ result: { status: "healthy", latestLedger: 12 } }], [at(5)]);
+    expect((await server.getLatestLedger()).sequence).toBe(12);
+  });
+
+  it("keeps an envelope that only the second node took", async () => {
+    const { server } = await pair([503, at(9)], [sent("PENDING")]);
+    expect(await sendSigned(server, tx, [1])).toEqual({ hash: HASH });
+  });
+
+  it("does not call an envelope refused while the second node may have it", async () => {
+    const { server } = await pair([{ ...sent("ERROR"), waitMs: 900 }], ["drop"]);
+    expect(await sendSigned(server, tx, [])).toEqual({ hash: HASH });
+  });
+
+  it("calls it refused when both nodes say so", async () => {
+    const { server } = await pair([{ ...sent("ERROR"), waitMs: 900 }], [sent("ERROR")]);
+    await expect(sendSigned(server, tx, [])).rejects.toMatchObject({ name: "TransactionRejectedError" });
   });
 });

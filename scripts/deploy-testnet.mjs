@@ -461,6 +461,10 @@ async function main() {
   // The account must exist: the host checks its signers when it signs as a delegate.
   await fundWithFriendbot(server, hostedAgent);
   const fleetKp = generatePqKeypair("ml-dsa-65", hexToBytes(fleetGuardianSeedHex));
+  // The key that sets the fleet up is made here and never stored. Before the fleet is used it hands
+  // over to the hosted key.
+  const setupKp = generatePqKeypair("ml-dsa-65");
+  let fleetSigner = setupKp;
   const vaultKp = generatePqKeypair("ml-dsa-65", hexToBytes(vaultGuardianSeedHex));
   const mppEdKp = Keypair.fromRawEd25519Seed(Buffer.from(hexToBytes(mppSeedHex)));
   const mppEdPkBytes = new Uint8Array(StrKey.decodeEd25519PublicKey(mppEdKp.publicKey()));
@@ -541,7 +545,7 @@ async function main() {
   console.log("Deploying parsec-fleet-manager...");
   const fleetManagerId = stellarDeploy(wasmHashes.fleetManager, [
     "--guardian",
-    JSON.stringify({ param_set: 65, pk_hash: fleetKp.pkHashHex }),
+    JSON.stringify({ param_set: 65, pk_hash: setupKp.pkHashHex }),
     "--tag",
     "parsec-fleet-v1",
     "--initial_wasm_hash",
@@ -610,7 +614,7 @@ async function main() {
       splitScVal,
       nativeToScVal(taxUnlock, { type: "u64" }),
       nativeToScVal(fleetNonce, { type: "u64" }),
-      signGovernance(fleetKp, fleetManagerId, "dep_vault", fleetNonce, deployHash),
+      signGovernance(fleetSigner, fleetManagerId, "dep_vault", fleetNonce, deployHash),
     ]);
     const vaultAddr = String(scValToNative(res.returnValue));
     console.log(`Deployed Fleet Vault #${i}: ${vaultAddr}`);
@@ -807,7 +811,7 @@ async function main() {
       nativeToScVal("XLM", { type: "symbol" }),
     ]);
     const usdE7 = String(scValToNative(spend.res.returnValue));
-    record("agentSpend", "agent_spend (0.01 XLM -> merchant, two-oracle USD cap)", spend.txHash, { usdE7 });
+    record("agentSpend", "agent_spend (0.01 XLM -> merchant, dollar cap at the oracle price)", spend.txHash, { usdE7 });
   }
 
   // 7b. Proof #12: live CAP-71 delegate_auth agent_spend. Vault Alpha authorizes its own
@@ -1125,6 +1129,17 @@ async function main() {
   // 10. ML-DSA-65 activate_fleet_lockdown -> verify lockdown image + #100 -> restore
   // The CPU cost is simulated with 4 registered vaults first, then 97 more vaults join the fleet and
   // the same call is submitted, so the two numbers show that the cost does not grow with the fleet.
+  {
+    const nonce = BigInt((await client.getFleetStatus()).pq_nonce ?? 0);
+    const next = buildPqKeyCommitmentScValStruct("ml-dsa-65", fleetKp.pkHash);
+    const { txHash } = await invoke(server, kp, fleetManagerId, "pq_rotate_guardian", [
+      next,
+      nativeToScVal(nonce, { type: "u64" }),
+      signGovernance(setupKp, fleetManagerId, "rot_guard", nonce, new Uint8Array(sha256(Buffer.from(next.toXDR())))),
+    ]);
+    fleetSigner = fleetKp;
+    record("fleetKeyRotated", "Proof #26: the ML-DSA-65 key that set the fleet up hands over to the one that runs it", txHash);
+  }
   let mldsaLockdownCpu = 0;
   let lockdownCpuAt4 = 0;
   const fleetVaults = [...vaults, liveVaultId];

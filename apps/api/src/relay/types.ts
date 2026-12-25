@@ -248,7 +248,8 @@ export interface ParsecRelay {
   /** Whether a key still works on a vault, and what reporting it as leaked pays; null when the vault does not know it. */
   readAgentKey?(contractId: string, agent: string): Promise<AgentKeyState | null>;
   /** Hands in a leaked agent key: the vault never accepts it again and pays the finder. */
-  reportLeakedKey?(params: LeakReport): Promise<{ txHash: string; explorerUrl: string }>;
+  /** `reward` is what the vault paid to the finder. */
+  reportLeakedKey?(params: LeakReport): Promise<{ txHash: string; explorerUrl: string; reward: { tokenId: string; amountStroops: string } | null }>;
   /** Asks Friendbot for test XLM for a new account. */
   fundWithFriendbot?(publicKey: string): Promise<void>;
   /** Guardian commitment and next nonce of a vault that runs this deployment's treasury code; null for anything else. */
@@ -299,8 +300,8 @@ export interface VaultOrders {
 
 export interface AgentKeyState {
   revoked: boolean;
-  /** Set aside in the vault for whoever hands the key in. */
-  reward: { tokenId: string; amountStroops: string } | null;
+  /** Set aside in the vault for whoever hands the key in, and what a report would earn of it now. */
+  reward: { tokenId: string; amountStroops: string; earnedStroops: string } | null;
 }
 
 export interface LeakReport {

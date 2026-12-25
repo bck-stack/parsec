@@ -8,9 +8,11 @@ How to build, run and test Parsec, and where each part lives.
 - `node v22.14.0` and `pnpm 10.28.0`
 
 ## Rust Contracts
+Build first: the fleet tests load the built contracts. In a clone without them the tests build them once by themselves, which takes a few minutes longer.
+
 ```bash
-cargo fmt --all -- --check
 stellar contract build
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
@@ -35,6 +37,11 @@ node scripts/prove-kill-switch.mjs           # one signature, two wallets and an
 node scripts/prove-stop-card.mjs             # stop card: two wallets, an OpenZeppelin account, examples/drip
 node scripts/prove-budgets.mjs               # shared cap, helper, leaked key
 node scripts/prove-outside-sellers.mjs       # test USDC to an outside x402 seller
+node scripts/prove-hidden-limits.mjs         # a payee shown with a zero-knowledge proof
+node scripts/prove-alarm-drill.mjs           # the alarm, on the contract for drills
+node scripts/prove-usd-policy.mjs            # dollar limits on an OpenZeppelin account, with a swap
+node scripts/prove-three-wallets.mjs         # three wallets in one transaction
+node scripts/update-docs.mjs                 # writes the tables of docs/TECHNICAL.md
 pnpm demo
 ```
 
@@ -72,7 +79,7 @@ curl -s http://127.0.0.1:8787/api/webhooks/events
 ## Contract TTL Maintenance
 ```bash
 pnpm extend:ttl -- --dry-run         # inspect live-until ledgers, estimated rent and sponsor balance only
-pnpm extend:ttl                      # extend 108 instances + 9 WASM codes + 232 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
+pnpm extend:ttl                      # extend 114 instances + 12 WASM codes + 239 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
 ```
 
 ## Live Agent (running API, optional)
@@ -90,10 +97,10 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | --- | --- |
 | `cargo fmt --all -- --check` | no diff |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| `cargo test --workspace` | 219 passed |
-| `stellar contract build` | 9 contracts and the drip example in `target/wasm32v1-none/release/` |
+| `cargo test --workspace` | 254 passed |
+| `stellar contract build` | 12 contracts and the drip example in `target/wasm32v1-none/release/` |
 | `pnpm typecheck` | 0 errors |
-| `pnpm test` | 607 passed (sdk 178, cli 31, mcp 24, api 311, web 63) |
+| `pnpm test` | 662 passed (sdk 199, cli 31, mcp 25, api 333, web 69, circuits 5) |
 | `pnpm test:e2e` | 24/24, built API on an ephemeral port against live Testnet; the one payment it sends is refused by the vault |
 | `pnpm verify:live` | 25/25, read-only, 0 XLM; exit 0 only when every check passes |
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |
@@ -108,10 +115,12 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | `contracts/parsec-treasury` | the vault: `__check_auth` (ML-DSA guardian, the agent's own key or a CAP-71 delegate), 70/20/10 buckets, agent policy |
 | `contracts/parsec-fleet-manager` | CAP-85 owner of the shared executable: deploy, lockdown, restore, timelocked upgrade |
 | `contracts/parsec-lockdown-wasm` | the frozen image every vault runs during a lockdown |
-| `contracts/parsec-price-guard`, `parsec-redstone-adapter` | Reflector + RedStone quorum behind every USD cap |
+| `contracts/parsec-price-guard`, `parsec-redstone-adapter`, `parsec-chainlink-adapter` | the price behind every USD cap: three sources, two have to agree |
+| `contracts/parsec-hidden-limits`, `circuits` | payees and limits that stay off the ledger, and the circuit that proves them |
+| `contracts/parsec-usd-policy` | dollar limits and swaps for OpenZeppelin accounts |
 | `contracts/parsec-channel` | MPP payment channel settled with one voucher |
 | `contracts/parsec-kill-switch` | one signature stops every wallet of an owner; holds their shared 24-hour cap |
-| `contracts/parsec-stop-card` | the stop on paper, one contract for everybody, without an administrator |
+| `contracts/parsec-stop-card` | the stop on paper and the signature alarm, one contract for everybody, without an administrator |
 | `contracts/parsec-batch` | opens a switch and a wallet with its rules and money in one transaction |
 | `contracts/parsec-types` | errors, payloads and helpers shared by the contracts |
 | `examples/drip` | a small contract of another kind that asks the stop card before it pays |
@@ -128,9 +137,13 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 - Contract arithmetic is checked, and every rejection returns a named error code.
 - Every path that moves the vault's own tokens must debit a bucket. The reserve opens only after `tax_unlock_timestamp`.
 - Oracles, quorum and the channel token registry change only through ML-DSA guardian signatures.
-- After a contract change: `stellar contract build`, `cargo test --workspace`, `pnpm deploy:testnet`, the `prove-*` scripts one after the other, `pnpm extend:ttl`, then update the ids in the documents.
+- After a contract change: `stellar contract build`, `cargo test --workspace`, `node scripts/build-contracts.mjs`, `pnpm deploy:testnet`, the `prove-*` scripts one after the other, `pnpm extend:ttl`, then update the ids in the documents.
 - Keep the build order in `pnpm build`: SDK first, the recovery page last.
 - Run live tests that submit transactions one at a time; they share the sponsor's sequence number.
 - ASCII punctuation only in code and documents.
 
 More detail: `ARCHITECTURE.md`, `SECURITY.md`, `AUDIT_REPORT.md`, `DIFFICULTIES.md`.
+
+## Licence
+
+The code of this repository is MIT. The zero-knowledge part uses `snarkjs` and `circomlib`, which are GPL-3.0. They are dependencies that `pnpm install` fetches; no file of theirs is in this repository. Whoever ships a build that contains the prover has to follow the GPL for that build.

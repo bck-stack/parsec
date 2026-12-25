@@ -80,7 +80,7 @@ describe("a payment turned down after the wallet had allowed it", () => {
   });
 
   it("reaches the agent as the wallet's refusal, not as a code of the payment service", async () => {
-    vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({ sequence: 50 } as never);
+    vi.spyOn(rpc.Server.prototype, "getHealth").mockResolvedValue({ latestLedger: 50 } as never);
     const service = { ...facilitator(), settle: vi.fn(async () => ({ success: false, errorReason: "invalid_exact_stellar_payload_simulation_failed" }) as never) };
     const wallet = createVaultWallet({ agentSecret: agent.secret(), vaultId: VAULT, xlmSacId: TOKEN, rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, facilitator: service, supplier: payer.publicKey() });
     const simulate = vi.spyOn(rpc.Server.prototype, "simulateTransaction");
@@ -130,8 +130,13 @@ describe("createRefusalRecorder", () => {
     );
   const recorder = () => createRefusalRecorder({ feePayerSecret: payer.secret(), rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, submit: (job) => job() });
 
+  const LIMITS = "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63";
+  const answer = (value: xdr.ScVal, data = new SorobanDataBuilder()) => ({ _parsed: true, transactionData: data, minResourceFee: "100", result: { auth: [], retval: value }, events: [], latestLedger: 50 }) as never;
+  const publicLimits = answer(nativeToScVal({ hidden: ["No"] }));
+
   function node(status: string, events: xdr.DiagnosticEvent[] = []) {
     const sent: Transaction[] = [];
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValue(publicLimits);
     vi.spyOn(rpc.Server.prototype, "getAccount").mockResolvedValue(new Account(payer.publicKey(), "7"));
     vi.spyOn(rpc.Server.prototype, "sendTransaction").mockImplementation(async (tx) => {
       sent.push(tx as Transaction);
@@ -160,6 +165,36 @@ describe("createRefusalRecorder", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("adds what the hidden limits contract reads, so that the vault can say why it refused", async () => {
+    const sent = node("FAILED", [errorEvent(VAULT, 36)]);
+    const shown = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({ contract: Address.fromString(LIMITS).toScAddress(), key: xdr.ScVal.scvSymbol("Shown"), durability: xdr.ContractDataDurability.temporary })
+    );
+    const policy = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("hidden"), val: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Yes"), Address.fromString(LIMITS).toScVal(), xdr.ScVal.scvBytes(Buffer.alloc(32, 7))]) }),
+    ]);
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction")
+      .mockResolvedValueOnce(answer(policy))
+      .mockResolvedValueOnce(answer(xdr.ScVal.scvVoid(), new SorobanDataBuilder().setReadOnly([shown]).setResources(500, 0, 0).setResourceFee(70)));
+    const r = recorder();
+    r.remember(VAULT, await payment(1n, "11", [balance]));
+    expect(await r.record({ vaultId: VAULT, agent: agent.publicKey(), transactionXdr: await payment(9n, "88", []), probe: async () => null })).toMatchObject({ errorCode: 36 });
+    const data = (sent[0]!.toEnvelope() as unknown as { v1: { tx: { ext: { sorobanData: xdr.SorobanTransactionData } } } }).v1.tx.ext.sorobanData;
+    expect(new SorobanDataBuilder(data).getReadOnly().map((k) => k.toXDR("base64"))).toContain(shown.toXDR("base64"));
+    expect(data.resources.instructions).toBe(1500);
+  });
+
+  it("looks again after a transaction that ended without an answer of the vault", async () => {
+    node("FAILED", []);
+    const probe = vi.fn(async () => payment(1n, "12", [balance]));
+    const r = recorder();
+    r.remember(VAULT, await payment(1n, "11", [balance]));
+    expect(await r.record({ vaultId: VAULT, agent: agent.publicKey(), transactionXdr: await payment(9n, "91", []), probe })).toMatchObject({ errorCode: null });
+    expect(probe).not.toHaveBeenCalled();
+    await r.record({ vaultId: VAULT, agent: agent.publicKey(), transactionXdr: await payment(9n, "92", []), probe });
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
   it("lists the freeze code for a fleet vault, so that a frozen one can answer", async () => {
     const sent = node("FAILED", [errorEvent(VAULT, 100)]);
     const r = createRefusalRecorder({ feePayerSecret: payer.secret(), rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, submit: (job) => job(), lockdownWasmHash: "ab".repeat(32) });
@@ -181,7 +216,7 @@ describe("createRefusalRecorder", () => {
   });
 
   it("shows the reason on the ledger when the owner stopped the agents in between", async () => {
-    vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({ sequence: 50 } as never);
+    vi.spyOn(rpc.Server.prototype, "getHealth").mockResolvedValue({ latestLedger: 50 } as never);
     vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValue({ _parsed: true, error: "HostError: Error(Auth, InvalidAction)", events: [errorEvent(VAULT, 10)], latestLedger: 50 } as never);
     const wallet = (errorCode: number | null) =>
       createVaultWallet({

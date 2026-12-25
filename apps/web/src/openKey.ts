@@ -58,8 +58,14 @@ export async function payWithOpenKey(key: OpenKey, asset: string, payTo: string,
 export interface FoundKey {
   known: boolean;
   revoked: boolean;
+  /** What handing the key in earns now. */
   rewardXlm: number;
+  /** What its owner set aside. Spending with the key before the report costs the finder a part of it. */
+  setAsideXlm: number;
 }
+
+/** 0.998, 1, 0.42 */
+export const xlmText = (xlm: number) => `${Number(xlm.toFixed(3))} XLM`;
 
 export async function readFoundKey(vaultId: string, agent: string): Promise<FoundKey> {
   const res = await fetch(`/api/leaked-keys/${vaultId}/${agent}`);

@@ -8,6 +8,8 @@
 //   4. a payment to an attacker's address        -> the vault refuses it on-chain (#10)
 //   5. the same payment again, built by the stock @x402/stellar client and settled by the public
 //      facilitator of the x402 Foundation (x402.org), with no Parsec code in between
+//   6. and once more from Vault Alpha, which takes its code from the fleet manager (CAP-85). The stock
+//      client cannot sign for such an account yet, Parsec's own client can, and x402.org settles it
 // Steps 3 and 4 are signed for real and sent to the facilitator too, which must refuse them. Then
 // both are submitted anyway, so each refusal is a FAILED transaction anyone can look up.
 //
@@ -151,6 +153,20 @@ async function main() {
     assert(publicTx.status === "SUCCESS", `public settlement ${viaPublic.transaction} is ${publicTx.status}`);
     console.log(`Settled by ${x402.PUBLIC_FACILITATOR_URL}: ${viaPublic.transaction}`);
 
+    const [fleetVaultId] = deploy.contracts.treasuryVaults;
+    const fromFleet = await x402.createParsecX402Payment({
+      paymentRequired: smallQuote,
+      requirements: smallQuote.accepts[0],
+      vaultId: fleetVaultId,
+      agent,
+      rpcUrl: deploy.rpcUrl,
+      networkPassphrase: deploy.networkPassphrase,
+    });
+    assert(fromFleet.preflight.ok, `the fleet vault refused 0.05 XLM: ${JSON.stringify(fromFleet.preflight)}`);
+    const fleetSettled = await x402.settleElsewhere(fromFleet.payload, smallQuote.accepts[0]);
+    assert(fleetSettled.success, `x402.org did not settle for the fleet vault: ${JSON.stringify(fleetSettled)}`);
+    console.log(`From a fleet vault, settled there too: ${fleetSettled.transaction}`);
+
     const refusals = createRefusalRecorder({
       feePayerSecret: process.env.PARSEC_FEE_PAYER_SECRET,
       rpcUrl: deploy.rpcUrl,
@@ -186,6 +202,12 @@ async function main() {
         url: x402.PUBLIC_FACILITATOR_URL,
         txHash: viaPublic.transaction,
         explorerUrl: `https://stellar.expert/explorer/testnet/tx/${viaPublic.transaction}`,
+        amountStroops: smallQuote.accepts[0].amount,
+      },
+      fleetVault: {
+        payer: fleetVaultId,
+        txHash: fleetSettled.transaction,
+        explorerUrl: `https://stellar.expert/explorer/testnet/tx/${fleetSettled.transaction}`,
         amountStroops: smallQuote.accepts[0].amount,
       },
       blocked: {

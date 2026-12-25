@@ -70,7 +70,8 @@ export function isTelegramMiniApp(): boolean {
   const w = tgWindow();
   if (!w) return false;
   if (w.Telegram?.WebApp || w.TelegramWebviewProxy?.postEvent) return true;
-  if (hasLaunchParams(w)) return true;
+  // The address loses its launch parameters as the visitor moves around; the mark on the page stays.
+  if (active || hasLaunchParams(w)) return true;
   try {
     return new URLSearchParams(w.location.search).get("tg") === "1";
   } catch {

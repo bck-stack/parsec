@@ -60,13 +60,13 @@ export interface AgentRun {
 
 const QUEUE_RETRIES = 4;
 
-/** Sends one message to the live agent. `vaultId` is the wallet it pays from; without one it is the demo wallet. */
-export async function askAgent(message: string, vaultId?: string, onWait?: () => void): Promise<AgentRun> {
+/** Sends one message to the live agent. `vaultId` is the wallet it pays from; without one it is the demo wallet. `brief` leaves out the closing sentence. */
+export async function askAgent(message: string, vaultId?: string, onWait?: () => void, brief = false): Promise<AgentRun> {
   const ask = async () => {
     const res = await fetch("/api/agent/run", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message, ...(vaultId ? { vaultId } : {}) }),
+      body: JSON.stringify({ message, ...(vaultId ? { vaultId } : {}), ...(brief ? { brief } : {}) }),
     });
     return { res, body: (await res.json()) as AgentRun & { error?: string; reason?: string; retryAfterSecs?: number } };
   };

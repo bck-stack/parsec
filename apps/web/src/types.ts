@@ -52,7 +52,7 @@ export interface ParsecState {
   fleetSize?: number | null;
   /** Live lockdown CPU measured at 3 and at all vaults (O(1) proof). */
   fleetLockdownCpu?: { vaults4: number; full: number } | null;
-  /** Live dual-oracle quorum (Reflector + RedStone) recorded at deploy. */
+  /** How many price sources have to agree, and which there are; recorded at deploy. */
   oracleQuorum?: { minQuorum: number; sources: string[] } | null;
   contracts: {
     priceGuardId: string;

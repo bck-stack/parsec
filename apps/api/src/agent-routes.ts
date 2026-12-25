@@ -5,6 +5,7 @@ import {
   AGENT_MAX_MESSAGE_CHARS,
   AGENT_MAX_SUBMIT_STROOPS,
   AGENT_SYSTEM_PROMPT,
+  ModelBusyError,
   PRICE_SELLER,
   type AgentModel,
   type AgentWallet,
@@ -174,6 +175,8 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   const RunSchema = z.object({
     message: z.string().trim().min(1).max(AGENT_MAX_MESSAGE_CHARS),
     vaultId: z.string().regex(CONTRACT_ID).optional(),
+    /** For agents that work on their own: no closing sentence, so half the model requests. */
+    brief: z.boolean().optional(),
   });
 
   app.post("/api/agent/run", deps.rateLimit, async (req, res) => {
@@ -219,7 +222,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
         ...(wallet.buyPrice ? { buyPrice: () => pays(() => wallet.buyPrice!()) } : {}),
       };
       const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
-      const run = await runAgent({ message: parsed.data.message, supplier: merchant, model: vault.model, wallet: queuedWallet, baseUrl });
+      const run = await runAgent({ message: parsed.data.message, supplier: merchant, model: vault.model, wallet: queuedWallet, baseUrl, brief: parsed.data.brief });
       after ??= await buckets();
       for (const step of run.steps) {
         const o = step.outcome;
@@ -242,6 +245,10 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       }
       return res.status(200).json({ ...run, vaultId, buckets: { before: before ?? after, after } });
     } catch (err) {
+      if (err instanceof ModelBusyError) {
+        messages.giveBack(visitor);
+        return refuse("queue", RETRY_SECS, `The language model has many visitors right now. Please try again in ${RETRY_SECS} seconds.`);
+      }
       return res.status(502).json({ error: `The agent run failed: ${err instanceof Error ? err.message : "unknown error"}` });
     } finally {
       atOnce -= 1;

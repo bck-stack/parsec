@@ -33,7 +33,7 @@ function LeakReward({ vault, secret }: { vault: OwnVault; secret: string }) {
       </div>
     );
   }
-  const reward = key?.rewardXlm ?? 0;
+  const reward = key?.setAsideXlm ?? 0;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 p-3">
       <p className="min-w-0 flex-1 basis-56 text-sm text-slate-300" data-testid="leak-reward">
@@ -43,7 +43,7 @@ function LeakReward({ vault, secret }: { vault: OwnVault; secret: string }) {
             <a className="text-[#F59E0B] underline" href="/?view=found" target="_blank" rel="noreferrer">
               handing it in
             </a>
-            , and the key is dead from then on.
+            , less if they spend with it first. The key is dead from then on.
           </>
         ) : (
           `If this key ever leaks, make it pay to say so: ${REWARD_XLM} XLM of your savings for whoever hands it in.`

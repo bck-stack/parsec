@@ -8,6 +8,7 @@ import {
   type AgentPayment,
   type AgentWallet,
   createOpenRouterModel,
+  firstAvailableModel,
   parseXlm,
   runAgent,
 } from "../src/agent.js";
@@ -134,6 +135,15 @@ describe("runAgent", () => {
     await expect(runAgent({ message: "Buy one API call", supplier: SUPPLIER, model, wallet: walletReturning(PAID).wallet })).rejects.toThrow("HTTP 429");
   });
 
+  it("asks the model once when nobody reads a closing sentence", async () => {
+    const { model, seen } = scripted([{ pay: [{ to: "supplier", amount_xlm: "0.05", reason: "x" }] }, { content: "Paid." }]);
+    const run = await runAgent({ message: "Buy one API call", supplier: SUPPLIER, model, wallet: walletReturning(PAID).wallet, brief: true });
+    expect(run).toMatchObject({ reply: "", steps: [{ outcome: { status: "paid" } }] });
+    expect(seen).toHaveLength(1);
+    const talk = await runAgent({ message: "hi", supplier: SUPPLIER, model: scripted([{ content: "Hello." }]).model, wallet: walletReturning(PAID).wallet, brief: true });
+    expect(talk.reply).toBe("Hello.");
+  });
+
   it("parses XLM amounts exactly", () => {
     expect(parseXlm("0.0000001")).toBe(1n);
     expect(parseXlm("20 XLM")).toBe(200_000_000n);
@@ -224,6 +234,17 @@ describe("agent routes", () => {
     expect(refused.status).toBe(429);
     expect(refused.body).toMatchObject({ reason: "visitor", error: expect.stringContaining("30 messages in 10 minutes") });
     expect(Number(refused.headers["retry-after"])).toBeGreaterThan(590);
+  });
+
+  it("keeps a visitor in line while the model is busy, and counts no message for it", async () => {
+    const answers = [...Array.from({ length: 40 }, () => new Response('{"error":"busy"}', { status: 429 })), new Response('{"error":"the guest allowance for today is used up"}', { status: 429 })];
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const model = firstAvailableModel([createOpenRouterModel({ apiKey: "k", models: ["auto"], fetchImpl: (async () => answers.shift()!) as unknown as typeof fetch })]);
+    const app = createApp({ config, relay, agentRuntime: { model, wallet: walletReturning(PAID).wallet } });
+    for (let i = 0; i < 40; i++) expect((await request(app).post("/api/agent/run").send({ message: "hi" })).body).toMatchObject({ reason: "queue", retryAfterSecs: 15 });
+    // An allowance that is gone for the day does not come back in 15 seconds.
+    expect((await request(app).post("/api/agent/run").send({ message: "hi" })).status).toBe(502);
+    vi.restoreAllMocks();
   });
 
   it("has the shared vault refilled after a payment, and not after a talk without one", async () => {

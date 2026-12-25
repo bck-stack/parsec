@@ -3,7 +3,7 @@ import { bytesToHex } from "./pq-payloads.js";
 
 /**
  * Checks what Parsec says about its recorded transactions and its contract code against the public
- * ledger. Runs in a visitor's browser: only Stellar's own servers are asked, no key is needed.
+ * ledger. Runs in a visitor's browser: only public Stellar servers are asked, no key is needed.
  */
 
 /** Stellar's public Testnet servers, the only hosts besides its own that the web app may connect to. */
@@ -146,11 +146,11 @@ interface Proof {
 }
 /** The recorded proofs, as `deployments/testnet.json` and `/api/state` carry them. */
 export interface RecordedRun {
-  contracts: { xlmSacId: string; usdcSacId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[]; fleetVaults: string[]; priceGuardId: string; redstoneAdapterId: string; batchId: string; stopCardId: string };
-  wasmHashes: Record<"priceGuard" | "treasury" | "lockdown" | "channel" | "fleetManager" | "redstoneAdapter" | "killSwitch" | "batch" | "stopCard", string>;
+  contracts: { xlmSacId: string; usdcSacId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[]; fleetVaults: string[]; priceGuardId: string; redstoneAdapterId: string; batchId: string; stopCardId: string; drillStopCardId: string; chainlinkAdapterId: string; hiddenLimitsId: string; usdPolicyId: string; x402VaultId: string };
+  wasmHashes: Record<"priceGuard" | "treasury" | "lockdown" | "channel" | "fleetManager" | "redstoneAdapter" | "chainlinkAdapter" | "killSwitch" | "batch" | "stopCard" | "hiddenLimits" | "usdPolicy", string>;
   proofs: Record<
     | "depositMuxed" | "setAgentPolicy" | "agentSpend" | "delegatedAgentSpend" | "openChannel" | "settleVoucher" | "reconcile"
-    | "pqWithdraw" | "pqWithdrawRecoveryCli" | "customAccountCheckAuth" | "activateFleetLockdown" | "restoreFleetNormal",
+    | "pqWithdraw" | "pqWithdrawRecoveryCli" | "customAccountCheckAuth" | "activateFleetLockdown" | "restoreFleetNormal" | "fleetKeyRotated",
     Proof
   > & {
     delegatedSacTransfer: Proof & { amountStroops: string; recipient: string };
@@ -159,6 +159,8 @@ export interface RecordedRun {
       payTo: string;
       amountStroops: string;
       publicFacilitator: Proof & { amountStroops: string };
+      /** The same through the same public service, from a fleet vault. */
+      fleetVault: Proof & { payer: string; amountStroops: string };
       blocked: { overCap: Proof; attackerPayTo: Proof };
     };
     outsideSellers: Proof & { payer: string; purchases: (Proof & { seller: string; payTo: string; amountStroops: string })[] };
@@ -190,6 +192,10 @@ export interface RecordedRun {
     sharedCap: Proof & { killSwitchId: string; wallets: { contractId: string }[]; paid: string[]; refused: Proof };
     helper: Proof & { wallet: string; agent: string; helperPaid: string; overLimit: Proof; revokeTxHash: string; agentPaidAgain: string; afterRevocation: Proof };
     leakedKey: Proof & { wallet: string; finder: string; rewardStroops: string; rewardTxHash: string; refused: Proof };
+    hiddenLimits: Proof & { wallet: string; agent: string; paid: string; refused: Proof; forged: Proof };
+    alarmDrill: Proof & { ledger: number; finder: string; wallet: string; paidBefore: string; refused: Proof; paidAfter: string };
+    usdPolicy: Proof & { account: string; source: { sha256: Record<string, string> }; router: string; paid: string; overLimit: Proof; badSwap: Proof };
+    threeWallets: Proof & { wallets: { contractId: string }[]; paid: string[] };
   };
 }
 
@@ -258,12 +264,39 @@ export function ledgerClaims(d: RecordedRun): LedgerClaim[] {
   claim(leak, "Whoever had the key reported it and got the reward", l.txHash, "report_leaked_key", { contract: l.wallet, sender: l.finder, moves: { from: l.wallet, to: l.finder, stroops: l.rewardStroops, asset: "XLM" } });
   ofWallet(l.wallet, "The key was refused from then on", l.refused.txHash, { succeeded: false }, leak);
 
+  const secret = p.hiddenLimits;
+  const zero = "An agent paid within limits that nobody else can read";
+  claim(zero, "It proved that this payee and this amount are allowed", secret.txHash, "show", { contract: c.hiddenLimitsId, sender: secret.agent });
+  ofWallet(secret.wallet, "Then it paid", secret.paid, {}, zero);
+  ofWallet(secret.wallet, "A payment above what it had shown was refused", secret.refused.txHash, { succeeded: false }, zero);
+  claim(zero, "The same proof with higher limits written next to it was refused", secret.forged.txHash, "show", { succeeded: false, contract: c.hiddenLimitsId });
+
+  const drill = p.alarmDrill;
+  const alarm = "A drill of the signature alarm";
+  ofWallet(drill.wallet, "A wallet paid before", drill.paidBefore, { notAfter: drill.ledger }, alarm);
+  claim(alarm, "A stranger signed with the drill key and raised the alarm", drill.txHash, "raise_alarm", { contract: c.drillStopCardId, sender: drill.finder, notBefore: drill.ledger, notAfter: drill.ledger });
+  ofWallet(drill.wallet, "The wallet was refused", drill.refused.txHash, { succeeded: false, notBefore: drill.ledger }, alarm);
+  ofWallet(drill.wallet, "It paid again when the drill was over", drill.paidAfter, { notBefore: drill.ledger }, alarm);
+
+  const u = p.usdPolicy;
+  const dollars = "An account built on OpenZeppelin's contracts, with dollar limits";
+  ofWallet(u.account, "Its agent paid", u.paid, {}, dollars);
+  ofWallet(u.account, "It was refused above the limit", u.overLimit.txHash, { succeeded: false }, dollars);
+  claim(dollars, "It swapped XLM for USDC on Soroswap at the price the oracles agree on", u.txHash, "swap_exact_tokens_for_tokens", { contract: u.router });
+  claim(dollars, "A swap that could have returned half of that was refused", u.badSwap.txHash, "swap_exact_tokens_for_tokens", { succeeded: false, contract: u.router });
+
+  const three = p.threeWallets;
+  const together = "Three wallets opened in one transaction";
+  claim(together, "The wallets, their switch and its stop card", three.txHash, "run", { contract: c.batchId });
+  three.paid.forEach((tx, i) => ofWallet(three.wallets[i]!.contractId, `Wallet ${i + 1} paid`, tx, {}, together));
+
   const x = p.x402AgentPayment;
   const shop = "An agent bought with x402, and only within its limits";
   const pays = (from: string, to: string, stroops: string, asset: "XLM" | "USDC") => ({ contract: asset === "XLM" ? c.xlmSacId : c.usdcSacId, payer: from, moves: { from, to, stroops, asset } });
   for (const b of p.outsideSellers.purchases) claim(shop, `It paid ${Number(b.amountStroops) / 1e7} USDC to ${b.seller}, a seller outside this project`, b.txHash, "transfer", pays(p.outsideSellers.payer, b.payTo, b.amountStroops, "USDC"));
   claim(shop, `It paid ${Number(x.amountStroops) / 1e7} XLM for an API call`, x.txHash, "transfer", pays(x.payer, x.payTo, x.amountStroops, "XLM"));
   claim(shop, "The public x402.org service settled a payment of the same wallet", x.publicFacilitator.txHash, "transfer", pays(x.payer, x.payTo, x.publicFacilitator.amountStroops, "XLM"));
+  claim(shop, "And one of a wallet that takes its code from the fleet", x.fleetVault.txHash, "transfer", pays(x.fleetVault.payer, x.payTo, x.fleetVault.amountStroops, "XLM"));
   claim(shop, "A payment over its limit was refused", x.blocked.overCap.txHash, "transfer", { succeeded: false, contract: c.xlmSacId, payer: x.payer });
   claim(shop, "A payment to a stranger was refused", x.blocked.attackerPayTo.txHash, "transfer", { succeeded: false, contract: c.xlmSacId, payer: x.payer });
 
@@ -280,6 +313,7 @@ export function ledgerClaims(d: RecordedRun): LedgerClaim[] {
   alphaCall("Its post-quantum key took money out of the reserve", p.pqWithdraw, "pq_withdraw");
   alphaCall("So did the offline recovery page", p.pqWithdrawRecoveryCli, "pq_withdraw");
   claim(one, "Its post-quantum key approved a token allowance", p.customAccountCheckAuth.txHash, "approve", { contract: c.xlmSacId, payer: alpha });
+  claim(one, "The key that set the fleet up handed over to the one that runs it", p.fleetKeyRotated.txHash, "pq_rotate_guardian", { contract: c.fleetManagerId });
   claim(one, `The whole fleet of ${c.fleetVaults.length} was stopped`, p.activateFleetLockdown.txHash, "activate_fleet_lockdown", { contract: c.fleetManagerId });
   claim(one, "And switched on again", p.restoreFleetNormal.txHash, "restore_fleet_normal", { contract: c.fleetManagerId });
   return claims;
@@ -299,19 +333,23 @@ export async function checkCode(server: LedgerEntries, d: RecordedRun): Promise<
   const { contracts: c, wasmHashes: w, proofs: p } = d;
   const code: [name: string, hash: string, contractId?: string][] = [
     ["Fleet manager", w.fleetManager, c.fleetManagerId],
-    ["Wallet", w.treasury],
+    ["Wallet", w.treasury, c.x402VaultId],
     ["Wallet while stopped", w.lockdown],
     ["Kill switch", w.killSwitch, p.killSwitch.killSwitchId],
     ["Price guard", w.priceGuard, c.priceGuardId],
     ["RedStone adapter", w.redstoneAdapter, c.redstoneAdapterId],
+    ["Chainlink adapter", w.chainlinkAdapter, c.chainlinkAdapterId],
     ["Payment channel", w.channel, c.channelId],
     ["Batch payments", w.batch, c.batchId],
-    ["Stop card", w.stopCard, c.stopCardId],
+    ["Stop card and signature alarm", w.stopCard, c.stopCardId],
+    ["Drill of the alarm", w.stopCard, c.drillStopCardId],
+    ["Hidden limits", w.hiddenLimits, c.hiddenLimitsId],
+    ["Dollar limits for other accounts", w.usdPolicy, c.usdPolicyId],
   ];
-  const openZeppelin = [p.killSwitch.openZeppelinAccount, p.stopCard.openZeppelinAccount];
+  const openZeppelin = [p.killSwitch.openZeppelinAccount, p.stopCard.openZeppelinAccount, { contractId: p.usdPolicy.account, source: p.usdPolicy.source }];
   const instances = [...code.flatMap(([, , id]) => (id ? [id] : [])), ...openZeppelin.map((a) => a.contractId), ...c.fleetVaults];
   const { entries } = await server.getLedgerEntries(
-    ...code.map(([, hash]) => xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") }))),
+    ...[...new Set(code.map(([, hash]) => hash))].map((hash) => xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") }))),
     ...instances.map((id) => new Contract(id).getFootprint()),
   );
   const onLedger = new Map<string, Uint8Array>();

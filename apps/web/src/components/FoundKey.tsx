@@ -1,7 +1,7 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { useEffect, useMemo, useState } from "react";
 import { contractUrl, shortHash } from "../format.js";
-import { type FoundKey, keyIn, readFoundKey, reportLeakedKey } from "../openKey.js";
+import { type FoundKey, keyIn, readFoundKey, reportLeakedKey, xlmText } from "../openKey.js";
 
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
 
@@ -55,7 +55,7 @@ export function FoundKeyPage() {
       <HomeLink />
         <h1 className="text-3xl font-semibold text-[#F4F1EA]">That key is dead.</h1>
         <p className="text-slate-300">
-          {done.rewardXlm > 0 ? `${done.rewardXlm} XLM went to ${shortHash(to, 5, 4)} in the same transaction. ` : "Its owner had not set a reward aside, but the key can never pay again. "}
+          {done.rewardXlm > 0 ? `${xlmText(done.rewardXlm)} went to ${shortHash(to, 5, 4)} in the same transaction. ` : "There was no reward for it, but the key can never pay again. "}
           <a className="text-[#F59E0B] underline" href={done.explorerUrl} target="_blank" rel="noreferrer">
             See it on Stellar
           </a>
@@ -79,7 +79,7 @@ export function FoundKeyPage() {
       {found && key?.known && !key.revoked && (
         <>
           <p className="text-lg text-[#F4F1EA]" data-testid="found-reward">
-            {key.rewardXlm > 0 ? `Reward: ${key.rewardXlm} XLM` : "No reward is set aside. You can still end the key."}{" "}
+            {key.rewardXlm > 0 ? `Reward: ${xlmText(key.rewardXlm)}` : key.setAsideXlm > 0 ? "The key has spent its daily limit, so the reward is gone for now. You can still end the key." : "No reward is set aside. You can still end the key."}{" "}
             <a className="mono-tabular text-sm text-slate-400 underline" href={contractUrl(found.vaultId)} target="_blank" rel="noreferrer">
               wallet {shortHash(found.vaultId, 5, 4)}
             </a>

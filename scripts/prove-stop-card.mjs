@@ -10,11 +10,11 @@
 //
 // Writes `proofs.stopCard` to deployments/testnet.json.
 //
-// Usage: stellar contract build && node scripts/prove-stop-card.mjs [--wasm-dir <dir>]
+// Usage: node scripts/build-contracts.mjs && node scripts/prove-stop-card.mjs [--wasm-dir <dir>]
 import fs from "node:fs";
 import path from "node:path";
 import { address, assert, bytes32, explorer, i128, newSecret, openKit, raisedBy, run, saveProof, sha256Hex, struct } from "./lib/proof-kit.mjs";
-import { StellarSdk } from "../packages/sdk/dist/index.js";
+import { StellarSdk, cardPolicyParams } from "../packages/sdk/dist/index.js";
 
 const VAULT_FLEET_LOCKED = 24;
 const PER_TX_CAP = 13;
@@ -24,7 +24,7 @@ const DRIP_STOPPED = 2;
 const BIG_PAYMENT = 20_000_000n;
 
 const dirArg = process.argv.indexOf("--wasm-dir");
-const WASM_DIR = dirArg > 0 ? path.resolve(process.argv[dirArg + 1]) : path.resolve(import.meta.dirname, "../target/wasm32v1-none/release");
+const WASM_DIR = dirArg > 0 ? path.resolve(process.argv[dirArg + 1]) : path.resolve(import.meta.dirname, "../target/ledger");
 
 run(async () => {
   const kit = await openKit();
@@ -59,7 +59,7 @@ run(async () => {
 
   // 4. The same card contract for an account and a contract that know nothing of Parsec.
   const ozPaper = newSecret();
-  const oz = await kit.openZeppelinAccount([[stopCardId, bytes32(sha256Hex(ozPaper))]]);
+  const oz = await kit.openZeppelinAccount([[stopCardId, cardPolicyParams(sha256Hex(ozPaper))]]);
   const ozPaid = await oz.pay();
   const ozStop = await stop(holder, oz.contractId, ozPaper);
   const ozRefused = await oz.refused(stopCardId, CARD_STOPPED, "CardError::Stopped");

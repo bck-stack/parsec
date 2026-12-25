@@ -43,6 +43,13 @@ export function showable(vault: OwnVault, payment: { to: string; asset: Asset; a
   }
 }
 
+/** Why no proof can be made for a payment the wallet refused. Null when one can, or when that is not known. */
+export function whyNotShowable(vault: OwnVault, payment: { to: string; asset: Asset; amount: string }, xlmUsd: number | null | undefined): string | null {
+  if (!vault.hidden || (payment.asset === "XLM" && !xlmUsd)) return null;
+  if (!vault.payees.includes(payment.to)) return "that address is not on the list you hid";
+  return showable(vault, payment, xlmUsd) ? null : `it is over the limits you hid: $${vault.perTxUsd} for one payment, $${vault.dailyUsd} in 24 hours`;
+}
+
 /** Shows on the ledger that the hidden rules allow `to`. True when the contract accepted the proof. */
 export function showLimits(vault: OwnVault, to: string, shown: ShownLimits): Promise<boolean> {
   return run("prove_limits", async () => {

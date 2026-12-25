@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { earnedReward } from "../src/relay/wallets.js";
 import express from "express";
 import request from "supertest";
 import { Account, Keypair, StrKey, rpc } from "@stellar/stellar-sdk";
@@ -14,7 +15,7 @@ const USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const SPONSOR = Keypair.random();
 const SHOP = Keypair.random().publicKey();
 const THIEF = Keypair.random().publicKey();
-const REWARD = { tokenId: XLM, amountStroops: "10000000" };
+const REWARD = { tokenId: XLM, amountStroops: "10000000", earnedStroops: "9980000" };
 const TX = { txHash: "ab".repeat(32), explorerUrl: "https://stellar.expert/x" };
 const agent = (round: number) => deriveServerKeypair(SPONSOR.secret(), `open-key-${round}`);
 
@@ -37,7 +38,8 @@ function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> |
   });
   const reportLeakedKey = vi.fn(async (p: { agent: string }) => {
     known!.forEach((k, i) => agent(i + 1).publicKey() === p.agent && (k.revoked = true));
-    return TX;
+    // Somebody spent with the key between the look and the report.
+    return { ...TX, reward: { tokenId: XLM, amountStroops: "7500000" } };
   });
   const fundWithFriendbot = vi.fn(async () => undefined);
   const relay = {
@@ -64,10 +66,29 @@ function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> |
   return { app, openWallets, submitVaultOrders, reportLeakedKey, fundWithFriendbot, onBlocked };
 }
 
+describe("what a report earns", () => {
+  const now = 1_000_000n;
+  const earns = (over: Partial<Parameters<typeof earnedReward>[0]> = {}) => earnedReward({ amount: 1_000n, spentE7: 0n, dailyCapE7: 100n, expiresAt: now + 10n * 86_400n, now, ...over });
+
+  it("is the whole reward for an unused key and less for one that spent first", () => {
+    expect(earns()).toBe(1_000n);
+    expect(earns({ spentE7: 25n })).toBe(750n);
+    expect(earns({ spentE7: 100n })).toBe(0n);
+    expect(earns({ spentE7: 120n })).toBe(0n);
+  });
+
+  it("runs out with the key and follows hidden limits like the contract", () => {
+    expect(earns({ expiresAt: now + 43_200n })).toBe(500n);
+    expect(earns({ expiresAt: now })).toBe(0n);
+    expect(earns({ dailyCapE7: 0n })).toBe(1_000n);
+    expect(earns({ dailyCapE7: 0n, spentE7: 1n })).toBe(0n);
+  });
+});
+
 describe("the vault with a public agent key", () => {
   beforeEach(() => {
     vi.spyOn(rpc.Server.prototype, "getAccount").mockImplementation(async (id) => new Account(id, String((6_400_000n << 32n) + 12n)));
-    vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({ sequence: 1000 } as never);
+    vi.spyOn(rpc.Server.prototype, "getHealth").mockResolvedValue({ latestLedger: 1000 } as never);
     vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValue({ error: "HostError: Error(Contract, #10)", events: [], latestLedger: 1 } as never);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -92,7 +113,7 @@ describe("the vault with a public agent key", () => {
       agentSecret: agent(1).secret(),
       shop: SHOP,
       mostSpendableUsd: 0.1,
-      rewardXlm: 1,
+      rewardXlm: 0.998,
       refused: { count: 12 },
     });
     expect(first.holdings).toEqual({ xlm: 61, usdc: 0, usd: 15.25 });
@@ -132,13 +153,13 @@ describe("the vault with a public agent key", () => {
     expect((await request(app).post("/api/leaked-keys").send({ ...good, finder: SHOP })).status).toBe(401);
     expect((await request(app).post("/api/leaked-keys").send(report(vaultId, Keypair.random()))).status).toBe(404);
     const look = async (key: Keypair) => (await request(app).get(`/api/leaked-keys/${vaultId}/${key.publicKey()}`)).body;
-    expect(await look(agent(1))).toEqual({ known: true, revoked: false, rewardXlm: 1 });
+    expect(await look(agent(1))).toEqual({ known: true, revoked: false, rewardXlm: 0.998, setAsideXlm: 1 });
     expect((await look(Keypair.random())).known).toBe(false);
     expect((await request(app).get("/api/leaked-keys/x/y")).status).toBe(400);
     const paid = await request(app).post("/api/leaked-keys").send(good);
-    expect(paid.body).toMatchObject({ txHash: TX.txHash, rewardXlm: 1 });
+    expect(paid.body).toMatchObject({ txHash: TX.txHash, rewardXlm: 0.75 });
     expect(reportLeakedKey).toHaveBeenCalledOnce();
-    expect(await status(app)).toMatchObject({ round: 2, agentPublicKey: agent(2).publicKey(), rewardXlm: 1 });
+    expect(await status(app)).toMatchObject({ round: 2, agentPublicKey: agent(2).publicKey(), rewardXlm: 0.998 });
     expect((await look(agent(1))).revoked).toBe(true);
     expect((await request(app).post("/api/leaked-keys").send(good)).status).toBe(409);
   });

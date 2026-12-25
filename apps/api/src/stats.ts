@@ -96,6 +96,8 @@ export interface StatsInputs {
     stopCardId?: string;
     x402VaultId?: string;
     fleetVaults?: string[];
+    /** The stop card for drills with its switch and wallet. */
+    alarmDrill?: string[];
   };
   proofCount: number;
   recorded: LoadedLiveRuns;

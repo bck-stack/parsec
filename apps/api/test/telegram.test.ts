@@ -168,7 +168,7 @@ describe("Telegram HTML escaping", () => {
     );
     expect(proofs.text).not.toContain("<script>");
     expect(proofs.text).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; co");
-    expect(proofs.text).toContain('<a href="https://stellar.expert/tx/&quot;&gt;&lt;b&gt;x">Explorer</a>');
+    expect(proofs.text).toContain('<a href="https://stellar.expert/tx/&quot;&gt;&lt;b&gt;x">&lt;script&gt;');
 
     const fleet = await buildTelegramReply(
       "/fleet",
@@ -181,18 +181,18 @@ describe("Telegram HTML escaping", () => {
     const failing = await buildTelegramReply(
       "/stats",
       deps({
+        log: () => undefined,
         getStats: async () => {
           throw new Error("<b>rpc</b> & down");
         },
       })
     );
-    expect(failing.text).toContain("&lt;b&gt;rpc&lt;/b&gt; &amp; down");
-    expect(failing.text.startsWith("<b>LIVE REQUEST FAILED</b>")).toBe(true);
+    expect(failing.text).toBe("Stellar Testnet did not answer /stats. Please try again shortly.");
     expect(layout(failing.replyMarkup)).toEqual([[["Retry", "cb:stats"]]]);
 
     const bad = await buildTelegramReply("/check <b>lots</b>", deps());
     expect(bad.text).toContain("&quot;&lt;b&gt;lots&lt;/b&gt;&quot; is not an XLM amount");
-    expect(bad.text.startsWith("<b>INVALID AMOUNT</b>")).toBe(true);
+    expect(bad.text.startsWith("<b>That is not an amount</b>")).toBe(true);
   });
 
   it("only emits the Telegram HTML tags b, code, pre and a", async () => {
@@ -232,40 +232,40 @@ describe("Telegram inline keyboards", () => {
         ["Live Proofs", app({ tab: "proofs" })],
       ],
       [
-        ["Fleet Status", "cb:fleet"],
-        ["Check 20 XLM", "cb:check:20"],
-        ["Live Stats", "cb:stats"],
+        ["The Fleet", "cb:fleet"],
+        ["Pay 20 XLM?", "cb:check:20"],
+        ["In Numbers", "cb:stats"],
       ],
     ]);
     expect(layout((await buildTelegramReply("/help", deps())).replyMarkup)).toEqual([
-      [["Open Parsec Mission Control", app()]],
+      [["Open Parsec", app()]],
       [
-        ["Fleet Status", "cb:fleet"],
-        ["Check 20 XLM", "cb:check:20"],
-        ["Live Stats", "cb:stats"],
+        ["The Fleet", "cb:fleet"],
+        ["Pay 20 XLM?", "cb:check:20"],
+        ["In Numbers", "cb:stats"],
       ],
-      [["Proof Ledger", "cb:proofs"]],
+      [["Transactions to Check", "cb:proofs"]],
     ]);
     expect(layout((await buildTelegramReply("/fleet", deps())).replyMarkup)).toEqual([
       [
-        ["Open Fleet & Lockdown", app({ tab: "qday" })],
-        ["Refresh Fleet", "cb:fleet"],
+        ["Stop the Fleet", app({ tab: "qday" })],
+        ["Refresh", "cb:fleet"],
       ],
     ]);
     expect(layout((await buildTelegramReply("/check 20", deps())).replyMarkup)).toEqual([
-      [["Open Red-Team Console", app({ tab: "redteam" })]],
+      [["Attack the Limits", app({ tab: "redteam" })]],
       [
-        ["Test 2 XLM", "cb:check:2"],
-        ["Test 20 XLM", "cb:check:20"],
+        ["Pay 2 XLM?", "cb:check:2"],
+        ["Pay 20 XLM?", "cb:check:20"],
       ],
     ]);
     expect(layout((await buildTelegramReply("/stats", deps())).replyMarkup)).toEqual([
       [
-        ["Open Live Stats", app({ view: "stats" })],
-        ["Refresh Stats", "cb:stats"],
+        ["Open the Numbers", app({ view: "stats" })],
+        ["Refresh", "cb:stats"],
       ],
     ]);
-    expect(layout((await buildTelegramReply("/proofs", deps())).replyMarkup)).toEqual([[["Open Proof Ledger", app({ tab: "proofs" })]]]);
+    expect(layout((await buildTelegramReply("/proofs", deps())).replyMarkup)).toEqual([[["Open the Transactions", app({ tab: "proofs" })]]]);
     for (const b of buttons((await buildTelegramReply("/start", deps())).replyMarkup)) {
       expect(Boolean(b.web_app) !== Boolean(b.callback_data)).toBe(true);
       if (b.callback_data) expect(Buffer.byteLength(b.callback_data)).toBeLessThanOrEqual(64);
@@ -282,13 +282,13 @@ describe("Telegram inline keyboards", () => {
     const start = await buildTelegramReply("/start", deps({ publicOrigin: "http://127.0.0.1:8787" }));
     expect(layout(start.replyMarkup)).toEqual([
       [
-        ["Fleet Status", "cb:fleet"],
-        ["Check 20 XLM", "cb:check:20"],
-        ["Live Stats", "cb:stats"],
+        ["The Fleet", "cb:fleet"],
+        ["Pay 20 XLM?", "cb:check:20"],
+        ["In Numbers", "cb:stats"],
       ],
     ]);
     expect((await buildTelegramReply("/proofs", deps({ publicOrigin: "http://127.0.0.1:8787" }))).replyMarkup).toBeUndefined();
-    expect(layout((await buildTelegramReply("/fleet", deps({ publicOrigin: "http://127.0.0.1:8787" }))).replyMarkup)).toEqual([[["Refresh Fleet", "cb:fleet"]]]);
+    expect(layout((await buildTelegramReply("/fleet", deps({ publicOrigin: "http://127.0.0.1:8787" }))).replyMarkup)).toEqual([[["Refresh", "cb:fleet"]]]);
   });
 
   it("uses plain url buttons in group chats, where Telegram rejects web_app buttons", async () => {
@@ -311,7 +311,7 @@ describe("Telegram callback queries", () => {
       expect(callbackDataToCommand(bad)).toBeNull();
     }
     expect(TELEGRAM_CALLBACKS).toEqual(["cb:fleet", "cb:check:<amount>", "cb:stats", "cb:proofs", "cb:help"]);
-    expect(callbackAnswerText("/check 20")).toBe("Simulating 20 XLM (read-only)");
+    expect(callbackAnswerText("/check 20")).toBe("Asking the contract about 20 XLM");
     expect(callbackAnswerText(null)).toBe("Unknown action");
   });
 
@@ -338,10 +338,10 @@ describe("Telegram callback queries", () => {
       const res = await request(app).post("/api/telegram/webhook").send(callbackUpdate(data));
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ ok: true, handled: true, callbackQuery: true, callbackData: data, callbackAnswered: false, command, delivered: false, chatId: 4242, parseMode: "HTML" });
-      if (command === "fleet") expect(res.body.reply.startsWith("<b>PARSEC FLEET TELEMETRY</b>")).toBe(true);
+      if (command === "fleet") expect(res.body.reply.startsWith("<b>The agents may pay")).toBe(true);
     }
     const blocked = await request(app).post("/api/telegram/webhook").send(callbackUpdate("cb:check:20"));
-    expect(blocked.body.reply.startsWith("<b>BLOCKED · TreasuryError::PerTxCapExceeded (#13)</b>")).toBe(true);
+    expect(blocked.body.reply.startsWith("<b>The contract refuses 20 XLM</b>")).toBe(true);
     expect(r.simulateSpend).toHaveBeenCalledWith({ amountXlm: 20 });
     expect(r.simulateSpend).toHaveBeenCalledWith({ amountXlm: 2 });
     for (const write of [r.settleVoucher, r.depositMuxed, r.runRedteam, r.qdayLockdown]) expect(write).not.toHaveBeenCalled();
@@ -359,12 +359,12 @@ describe("Telegram callback queries", () => {
     const app = createApp({ config: CONFIG, relay: relay(), telegramSender: sender });
     const res = await request(app).post("/api/telegram/webhook").set("X-Forwarded-Proto", "https").set("Host", "parsec.live").send(callbackUpdate("cb:check:20"));
     expect(res.body).toMatchObject({ ok: true, handled: true, callbackAnswered: true, command: "check", delivered: true });
-    expect(sender.answered).toEqual([{ id: "cbq-77", text: "Simulating 20 XLM (read-only)" }]);
+    expect(sender.answered).toEqual([{ id: "cbq-77", text: "Asking the contract about 20 XLM" }]);
     expect(sender.sent).toHaveLength(1);
     expect(sender.sent[0]!.chatId).toBe(4242);
     expect(sender.sent[0]!.options?.parseMode).toBe("HTML");
-    expect(sender.sent[0]!.text.startsWith("<b>BLOCKED")).toBe(true);
-    expect(layout(sender.sent[0]!.options?.replyMarkup)[0]).toEqual([["Open Red-Team Console", "https://parsec.live/?tg=1&tab=redteam"]]);
+    expect(sender.sent[0]!.text.startsWith("<b>The contract refuses")).toBe(true);
+    expect(layout(sender.sent[0]!.options?.replyMarkup)[0]).toEqual([["Attack the Limits", "https://parsec.live/?tg=1&tab=redteam"]]);
 
     const unknown = await request(app).post("/api/telegram/webhook").send(callbackUpdate("cb:nope"));
     expect(unknown.body).toMatchObject({ command: "unknown", callbackAnswered: true, delivered: false });
@@ -377,7 +377,7 @@ describe("Telegram callback queries", () => {
     const app = createApp({ config: CONFIG, relay: relay(), telegramSender: sender });
     const res = await request(app).post("/api/telegram/webhook").send(callbackUpdate("cb:stats"));
     expect(res.body).toMatchObject({ callbackAnswered: false, callbackError: "query is too old", command: "stats", delivered: true });
-    expect(sender.sent[0]!.text.startsWith("<b>PARSEC LIVE STATS</b>")).toBe(true);
+    expect(sender.sent[0]!.text.startsWith("<b>Parsec in numbers</b>")).toBe(true);
   });
 
   it("sends message replies with web_app buttons resolved from the request origin", async () => {
@@ -468,7 +468,7 @@ describe("TelegramBotClient HTML and callbacks", () => {
 
     expect(TELEGRAM_PROFILE.description.length).toBeLessThanOrEqual(512);
     expect(TELEGRAM_PROFILE.shortDescription.length).toBeLessThanOrEqual(120);
-    const profile = { getMyDescription: { description: "old" }, getMyShortDescription: { short_description: "" }, getMe: { id: 7 }, getUserProfilePhotos: { total_count: 0 }, getWebhookInfo: { url: "https://p.example/hook", allowed_updates: ["message"] } } as Record<string, unknown>;
+    const profile = { getMyDescription: { description: "old" }, getMyShortDescription: { short_description: "" }, getMyCommands: [{ command: "start", description: "old" }], getMe: { id: 7 }, getUserProfilePhotos: { total_count: 0 }, getWebhookInfo: { url: "https://p.example/hook", allowed_updates: ["message"] } } as Record<string, unknown>;
     const seen: string[] = [];
     const bot = new TelegramBotClient("123:ABC", (async (url: string, init: RequestInit) => {
       const method = url.split("/").pop()!;
@@ -479,6 +479,7 @@ describe("TelegramBotClient HTML and callbacks", () => {
       }
       if (method === "setMyDescription") profile.getMyDescription = JSON.parse(String(init.body));
       if (method === "setMyShortDescription") profile.getMyShortDescription = JSON.parse(String(init.body));
+      if (method === "setMyCommands") profile.getMyCommands = JSON.parse(String(init.body)).commands;
       if (method === "setMyProfilePhoto") {
         const form = init.body as FormData;
         expect(JSON.parse(String(form.get("photo")))).toEqual({ type: "static", photo: "attach://picture" });
@@ -487,7 +488,7 @@ describe("TelegramBotClient HTML and callbacks", () => {
       }
       return new Response(JSON.stringify({ ok: true, result: profile[method] ?? true }), { status: 200 });
     }) as unknown as typeof fetch);
-    expect(await bot.syncProfile(new Uint8Array(3), "s3cret")).toEqual(["button presses", "description", "short description", "picture"]);
+    expect(await bot.syncProfile(new Uint8Array(3), "s3cret")).toEqual(["button presses", "description", "short description", "commands", "picture"]);
     seen.length = 0;
     expect(await bot.syncProfile(new Uint8Array(3))).toEqual([]);
     expect(seen.every((m) => m.startsWith("get"))).toBe(true);
@@ -514,7 +515,7 @@ describe("TelegramBotClient HTML and callbacks", () => {
     const { text } = await buildTelegramReply("/proofs", deps({ deployment: { ...DEPLOYMENT, proofs: recorded.proofs } }));
     expect(text.length).toBeGreaterThan(TELEGRAM_MAX_MESSAGE_CHARS);
     expect(prepareTelegramText(text, "HTML")).toEqual({ text, parseMode: "HTML" });
-    expect(text).toContain("<b>21.</b> a leaked key hands itself in");
+    expect(text).toMatch(/<b>21\.<\/b> <a href="[^"]+">a leaked key hands itself in/);
   });
 
   it("falls back to plain text for an HTML card over the limit instead of cutting a tag", () => {
@@ -561,7 +562,7 @@ describe("Content-Security-Policy and framing", () => {
       expect(csp).toBe(SPA_CSP);
       expect(csp).toContain("default-src 'self'");
       expect(csp).toContain("script-src 'self';");
-      expect(csp).toContain("connect-src 'self' https://soroban-testnet.stellar.org https://horizon-testnet.stellar.org https://horizon.stellar.org;");
+      expect(csp).toContain("connect-src 'self' https://soroban-testnet.stellar.org https://soroban-rpc.testnet.stellar.gateway.fm https://horizon-testnet.stellar.org https://horizon.stellar.org;");
       expect(csp).toContain("frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
       expect(csp).not.toMatch(/script-src[^;]*(https?:|'unsafe-inline'|'unsafe-eval')/);
       expect(res.headers["x-frame-options"]).toBeUndefined();

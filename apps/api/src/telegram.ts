@@ -29,11 +29,11 @@ export const TELEGRAM_MAX_CHECK_XLM = 1_000_000;
 
 export const TELEGRAM_COMMANDS = [
   { command: "start", usage: "/start", description: "What Parsec is and how to use this bot" },
-  { command: "help", usage: "/help", description: "List the commands" },
-  { command: "fleet", usage: "/fleet", description: "Live fleet mode (NORMAL or LOCKDOWN) and vault balances" },
-  { command: "check", usage: "/check <amount>", description: "Simulate an agent spend of <amount> XLM against Vault Alpha's live limits" },
-  { command: "stats", usage: "/stats", description: "Live counters: ledger, prices, guard runs, blocked spends, TTL, SHA-256" },
-  { command: "proofs", usage: "/proofs", description: "The recorded Testnet proof transactions with explorer links" },
+  { command: "help", usage: "/help", description: "All commands" },
+  { command: "fleet", usage: "/fleet", description: "Can the agents pay right now, and what is in each vault" },
+  { command: "check", usage: "/check <amount>", description: "Ask the contract whether an agent may pay this many XLM" },
+  { command: "stats", usage: "/stats", description: "Refused payments, prices and checks in numbers" },
+  { command: "proofs", usage: "/proofs", description: "Transactions you can check on Stellar" },
 ] as const;
 
 export type TelegramCommandName = (typeof TELEGRAM_COMMANDS)[number]["command"];
@@ -280,6 +280,11 @@ export class TelegramBotClient implements TelegramSender {
       await this.call("setMyShortDescription", { short_description: TELEGRAM_PROFILE.shortDescription });
       changed.push("short description");
     }
+    const commands = TELEGRAM_COMMANDS.map(({ command, description }) => ({ command, description }));
+    if (JSON.stringify(((await this.call("getMyCommands", {})) as unknown[]).map((c) => ({ command: (c as { command: string }).command, description: (c as { description: string }).description }))) !== JSON.stringify(commands)) {
+      await this.call("setMyCommands", { commands });
+      changed.push("commands");
+    }
     if (pictureJpg) {
       const me = (await this.call("getMe", {})) as { id: number };
       const photos = (await this.call("getUserProfilePhotos", { user_id: me.id, limit: 1 })) as { total_count?: number };
@@ -348,6 +353,8 @@ export interface TelegramBotDeps {
   getStats(): Promise<StatsPayload>;
   /** Optional live re-check of the recorded CustomAccount proof for `/proofs`. */
   verifyP30Auth?(): Promise<{ liveRpcVerified: boolean; txStatus: string; ledger: number | null; latestLedger: number | null }>;
+  /** Where a failed live read is reported. */
+  log?(line: string): void;
 }
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -398,7 +405,7 @@ function keyboard(rows: Array<Array<TelegramInlineButton | null>>): TelegramRepl
   return kept.length > 0 ? { inline_keyboard: kept } : undefined;
 }
 
-const quickRow = () => [cb("Fleet Status", "cb:fleet"), cb("Check 20 XLM", "cb:check:20"), cb("Live Stats", "cb:stats")];
+const quickRow = () => [cb("The Fleet", "cb:fleet"), cb("Pay 20 XLM?", "cb:check:20"), cb("In Numbers", "cb:stats")];
 
 function commandList(): string[] {
   return TELEGRAM_COMMANDS.map((c) => `${code(c.usage)}  ${escapeHtml(c.description)}`);
@@ -411,11 +418,11 @@ interface Card {
 
 function helpCard(deps: TelegramBotDeps): Card {
   return {
-    text: ["<b>PARSEC COMMANDS</b> · read-only, 0 XLM spent", "", ...commandList()].join("\n"),
+    text: ["<b>Commands</b>", "Nothing here signs or spends anything.", "", ...commandList()].join("\n"),
     replyMarkup: keyboard([
-      [miniAppButton(deps, "Open Parsec Mission Control")],
+      [miniAppButton(deps, "Open Parsec")],
       quickRow(),
-      [cb("Proof Ledger", "cb:proofs")],
+      [cb("Transactions to Check", "cb:proofs")],
     ]),
   };
 }
@@ -464,28 +471,29 @@ async function fleetCard(deps: TelegramBotDeps): Promise<Card> {
   const price = state.priceGuard as { priceUsd?: number } | null | undefined;
   const mode = fleet
     ? fleet.lockdownActive
-      ? "<b>LOCKDOWN</b> · every vault frozen, agent spends rejected (#100)"
-      : "<b>NORMAL</b> · agents spend within on-chain limits"
-    : "<b>UNKNOWN</b> · fleet manager unreachable";
-  const lines = [
-    "<b>PARSEC FLEET TELEMETRY</b>",
-    `Mode     ${mode}`,
-    `Ledger   ${code(fmtInt(state.latestLedger as number | null))} · Protocol ${code(state.protocolVersion ?? "-")}`,
-    `Vaults   ${code(fleet?.fleetSize ?? vaults.length)}${fleet?.pqNonce !== undefined ? ` · Guardian nonce ${code(fleet.pqNonce)}` : ""}`,
-  ];
+      ? "<b>Every agent is stopped</b>\nThe contract refuses each payment until the guardian lifts the stop."
+      : "<b>The agents may pay, within their limits</b>"
+    : "<b>The fleet did not answer just now</b>";
+  const size = fleet?.fleetSize ?? vaults.length;
+  const lines = [mode, `${code(size)} ${size === 1 ? "vault follows" : "vaults follow"} one stop order, signed once.`];
   if (vaults.length > 0) {
     lines.push(`<pre>${escapeHtml(vaultTable(vaults))}</pre>`);
-    lines.push(vaults.map((v) => `${escapeHtml((v.name ?? "Vault").replace(/^Vault\s+/i, ""))} ${code(short(v.contractId ?? ""))}`).join(" · "));
+    const named = vaults.map((v) => {
+      const name = escapeHtml((v.name ?? "Vault").replace(/^Vault\s+/i, ""));
+      return /^C[A-Z2-7]{55}$/.test(v.contractId ?? "") ? `<a href="https://stellar.expert/explorer/testnet/contract/${v.contractId}">${name}</a>` : name;
+    });
+    lines.push(`On Stellar: ${named.join(" · ")}`);
   }
-  if (typeof price?.priceUsd === "number") lines.push(`Reflector XLM/USD ${code(`$${price.priceUsd.toFixed(4)}`)}`);
+  if (typeof price?.priceUsd === "number") lines.push(`1 XLM is ${code(`$${price.priceUsd.toFixed(4)}`)} (Reflector)`);
+  lines.push(`Ledger ${code(fmtInt(state.latestLedger as number | null))}, protocol ${code(state.protocolVersion ?? "-")}`);
   return {
     text: lines.join("\n"),
-    replyMarkup: keyboard([[miniAppButton(deps, "Open Fleet & Lockdown", { tab: "qday" }), cb("Refresh Fleet", "cb:fleet")]]),
+    replyMarkup: keyboard([[miniAppButton(deps, "Stop the Fleet", { tab: "qday" }), cb("Refresh", "cb:fleet")]]),
   };
 }
 
 const checkKeyboard = (deps: TelegramBotDeps) =>
-  keyboard([[miniAppButton(deps, "Open Red-Team Console", { tab: "redteam" })], [cb("Test 2 XLM", "cb:check:2"), cb("Test 20 XLM", "cb:check:20")]]);
+  keyboard([[miniAppButton(deps, "Attack the Limits", { tab: "redteam" })], [cb("Pay 2 XLM?", "cb:check:2"), cb("Pay 20 XLM?", "cb:check:20")]]);
 
 async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
   if (args.length === 0) {
@@ -494,23 +502,18 @@ async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
     return { ...shown, text: `${shown.text}\n\n<i>This is an example. Ask about your own amount: /check 2</i>` };
   }
   const parsed = parseCheckAmount(args);
-  if (!parsed.ok) return { text: `<b>INVALID AMOUNT</b>\n${escapeHtml(parsed.error)}`, replyMarkup: checkKeyboard(deps) };
+  if (!parsed.ok) return { text: `<b>That is not an amount</b>\n${escapeHtml(parsed.error)}`, replyMarkup: checkKeyboard(deps) };
   const r = await deps.simulateSpend({ amountXlm: parsed.amountXlm });
   const usd = r.usdE7 !== null ? Number(r.usdE7) / 1e7 : r.estimatedUsd;
-  const usdText = typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(4)}` : "unknown";
+  const worth = typeof usd === "number" && Number.isFinite(usd) ? `That is ${r.allowed ? "" : "about "}${code(`$${usd.toFixed(2)}`)}. ` : "";
   const codeNum = /#(\d+)/.exec(r.errorCode ?? "")?.[1];
-  const verdict = r.allowed
-    ? "<b>ALLOWED</b>"
-    : `<b>BLOCKED · ${escapeHtml(r.errorName)} (${escapeHtml(codeNum ? `#${codeNum}` : r.errorCode)})</b>`;
   return {
     text: [
-      verdict,
-      `Amount      ${code(`${parsed.amountXlm} XLM`)}`,
-      `USD value   ${code(r.allowed ? usdText : `about ${usdText}`)}`,
-      `Per-tx cap  ${code(`$${r.capUsd.toFixed(2)}`)} (Vault Alpha)`,
-      r.allowed
-        ? `Within the cap. Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`
-        : `Refused by the contract (${escapeHtml(r.errorCode)}). Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`,
+      `<b>The contract ${r.allowed ? "would pay" : "refuses"} ${parsed.amountXlm} XLM</b>`,
+      `${worth}This agent may pay ${code(`$${r.capUsd.toFixed(2)}`)} at a time.`,
+      ...(r.allowed ? [] : [`The contract's own answer: ${code(`${r.errorName} (${codeNum ? `#${codeNum}` : r.errorCode})`)}`]),
+      "",
+      "Asked on Stellar Testnet just now. Nothing was signed or sent.",
     ].join("\n"),
     replyMarkup: checkKeyboard(deps),
   };
@@ -524,45 +527,49 @@ async function statsCard(deps: TelegramBotDeps): Promise<Card> {
   const ttl = s.ttl as { status?: string; minRemainingDays?: number | null };
   const origin = cleanOrigin(deps.publicOrigin);
   const lines = [
-    `<b>PARSEC LIVE STATS</b> · ${escapeHtml(s.network)}`,
-    `Ledger      ${code(fmtInt(s.latestLedger))} · Protocol ${code(s.protocolVersion ?? "-")}`,
-    `Contracts   ${code(s.contracts.deployed)} · Proof txs ${code(s.proofs.count)}`,
-    `Guard runs  ${code(fmtInt(hb.totalRuns))} (${hb.recordedRuns} recorded + ${hb.sessionRuns} this session) · ${hb.totalVerified} verified`,
-    `Reflector   XLM ${code(xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-")} · USDC ${code(usdc ? `$${usdc.priceUsd.toFixed(4)}` : "-")}${usdc && !usdc.depegHealthy ? " <b>DEPEG ALERT</b>" : ""}`,
-    `Blocked     ${code(fmtInt(s.blocked.total))} spends · MPP cursor seq ${code(s.mpp.lastSeq ?? "-")}`,
-    `TTL         ${code(ttl.status ?? "unavailable")}${typeof ttl.minRemainingDays === "number" ? ` (min ${ttl.minRemainingDays} days)` : ""}`,
-    `<code>SHA-256</code> ${code(s.sha256)}`,
+    "<b>Parsec in numbers</b>",
+    `Payments the contract refused: ${code(fmtInt(s.blocked.total))}`,
+    `Contracts on Stellar ${escapeHtml(s.network)}: ${code(s.contracts.deployed)}, with ${code(s.proofs.count)} recorded proofs`,
+    `Checks of the price guard: ${code(`${fmtInt(hb.totalVerified)} of ${fmtInt(hb.totalRuns)}`)} passed`,
+    `Prices from Reflector: XLM ${code(xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-")}, USDC ${code(usdc ? `$${usdc.priceUsd.toFixed(4)}` : "-")}${usdc && !usdc.depegHealthy ? " <b>USDC has lost its dollar</b>" : ""}`,
+    `Micropayments: the last voucher is number ${code(s.mpp.lastSeq ?? "-")}`,
+    ...(typeof ttl.minRemainingDays === "number" ? [`The contracts stay on the ledger for at least ${code(`${ttl.minRemainingDays} days`)}`] : []),
+    `Ledger ${code(fmtInt(s.latestLedger))}, protocol ${code(s.protocolVersion ?? "-")}`,
+    "",
+    `Fingerprint of these numbers (${code("SHA-256")}):`,
+    code(s.sha256),
   ];
   if (origin) {
     const href = `${origin}/?view=stats`;
     lines.push(`<a href="${escapeHtml(href)}">${escapeHtml(href)}</a>`);
   }
-  if (s.liveErrors.length) lines.push(`Live errors: ${escapeHtml(s.liveErrors.join("; "))}`);
+  if (s.liveErrors.length) lines.push(`Did not answer just now: ${escapeHtml(s.liveErrors.join("; "))}`);
   return {
     text: lines.join("\n"),
-    replyMarkup: keyboard([[miniAppButton(deps, "Open Live Stats", { view: "stats" }), cb("Refresh Stats", "cb:stats")]]),
+    replyMarkup: keyboard([[miniAppButton(deps, "Open the Numbers", { view: "stats" }), cb("Refresh", "cb:stats")]]),
   };
 }
 
 async function proofsCard(deps: TelegramBotDeps): Promise<Card> {
   const proofs = numberedProofs(deps.deployment.proofs ?? {});
-  const replyMarkup = keyboard([[miniAppButton(deps, "Open Proof Ledger", { tab: "proofs" })]]);
-  if (proofs.length === 0) return { text: "<b>PARSEC PROOF LEDGER</b>\nNo proof transactions are recorded in deployments/testnet.json.", replyMarkup };
-  const lines = [`<b>PARSEC PROOF LEDGER</b> · ${proofs.length} recorded Stellar Testnet proof transactions`];
+  const replyMarkup = keyboard([[miniAppButton(deps, "Open the Transactions", { tab: "proofs" })]]);
+  if (proofs.length === 0) return { text: "<b>Transactions you can check</b>\nNo proof transactions are recorded in deployments/testnet.json.", replyMarkup };
+  const lines = ["<b>Transactions you can check</b>", `Recorded on Stellar Testnet: ${proofs.length}. Each name opens its transaction.`, ""];
   proofs.forEach(({ number, label, proof: p }) => {
-    const link = /^https:\/\//.test(p.explorerUrl ?? "") ? ` · <a href="${escapeHtml(p.explorerUrl)}">Explorer</a>` : "";
-    lines.push(`<b>${number}.</b> ${escapeHtml(label)}\n    ${code(short(p.txHash, 8, 8))}${link}`);
+    const name = escapeHtml(label);
+    lines.push(`<b>${number}.</b> ${/^https:\/\//.test(p.explorerUrl ?? "") ? `<a href="${escapeHtml(p.explorerUrl)}">${name}</a>` : `${name} ${code(short(p.txHash, 8, 8))}`}`);
   });
   if (deps.verifyP30Auth) {
     try {
       const v = await deps.verifyP30Auth();
       lines.push(
         v.liveRpcVerified
-          ? `<b>LIVE RE-CHECK</b> · the CustomAccount ${code("__check_auth")} proof is ${code(v.txStatus)} at ledger ${code(fmtInt(v.ledger))} and its enforcing-mode simulation still passes (latest ledger ${code(fmtInt(v.latestLedger))}).`
-          : `<b>LIVE RE-CHECK</b> · the CustomAccount proof did not fully verify (tx ${code(v.txStatus)}).`
+          ? `\n<b>Checked again just now:</b> the payment an agent's own account approved (${code("__check_auth")}) is ${code(v.txStatus)} at ledger ${code(fmtInt(v.ledger))}, and its signature still passes at ledger ${code(fmtInt(v.latestLedger))}.`
+          : `\n<b>Checked again just now:</b> the payment an agent's own account approved did not fully verify (${code(v.txStatus)}).`
       );
     } catch (err) {
-      lines.push(`<b>LIVE RE-CHECK</b> · unavailable: ${escapeHtml(errText(err))}`);
+      (deps.log ?? console.error)(`[telegram] /proofs could not check its proof again: ${errText(err)}`);
+      lines.push("\nStellar Testnet did not answer, so nothing was checked again just now.");
     }
   }
   return { text: lines.join("\n"), replyMarkup };
@@ -608,8 +615,9 @@ export async function buildTelegramReply(text: string, deps: TelegramBotDeps): P
     }
   } catch (err) {
     const name = cmd.name as TelegramCommandName;
+    (deps.log ?? console.error)(`[telegram] /${name} failed: ${errText(err)}`);
     return reply(name, {
-      text: `<b>LIVE REQUEST FAILED</b> · /${escapeHtml(name)}\nLive Stellar Testnet request failed for /${escapeHtml(name)}: ${escapeHtml(errText(err))}. Please try again shortly.`,
+      text: `Stellar Testnet did not answer /${escapeHtml(name)}. Please try again shortly.`,
       replyMarkup: keyboard([[cb("Retry", `cb:${name}`)]].filter(() => ["fleet", "stats", "proofs"].includes(name))),
     });
   }
@@ -619,9 +627,9 @@ export async function buildTelegramReply(text: string, deps: TelegramBotDeps): P
 export function callbackAnswerText(command: string | null): string {
   if (!command) return "Unknown action";
   const check = /^\/check (.+)$/.exec(command);
-  if (check) return `Simulating ${check[1]} XLM (read-only)`;
+  if (check) return `Asking the contract about ${check[1]} XLM`;
   return (
-    { "/fleet": "Loading live fleet telemetry", "/stats": "Loading live stats", "/proofs": "Loading proof ledger", "/help": "Commands", "/start": "Parsec" }[command] ??
+    { "/fleet": "Reading the fleet", "/stats": "Reading the numbers", "/proofs": "Reading the transactions", "/help": "Commands", "/start": "Parsec" }[command] ??
     "Working"
   );
 }

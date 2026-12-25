@@ -54,7 +54,7 @@ async function work(vaultId: string, job: Job, info: AgentInfo): Promise<void> {
   for (let round = 0; round < ROUNDS; round++) {
     const stoppedBefore = Boolean(currentOwner()?.killSwitch.frozen);
     try {
-      const run = await askAgent(jobMessage(job, info), vaultId);
+      const run = await askAgent(jobMessage(job, info), vaultId, undefined, true);
       const now = workers[vaultId]!;
       const marks = run.steps.flatMap(({ outcome }): FleetMark[] =>
         (outcome.status === "paid" || outcome.status === "blocked") && outcome.ledger ? [{ ledger: outcome.ledger, paid: outcome.status === "paid", txHash: outcome.txHash ?? null }] : []

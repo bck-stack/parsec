@@ -132,8 +132,8 @@ Without `--settle` the stream runs and nothing is submitted on-chain.
 ## 5. Verify a CAP-84 `W...` deposit address before funding it
 
 ```bash
-parsec muxed CDVNM3MOMNGKQLDUWL5BU6BIFXOFPLWJBXFRC6UZWZGXVL4SZDST6D2P 4021
-parsec decode WDVNM3MOMNGKQLDUWL5BU6BIFXOFPLWJBXFRC6UZWZGXVL4SZDST6AAAAAAAAAAPWUKNO
+parsec muxed CD3YOOBTLFJINXCEBS6ASXGLGCU4HTQ7GF3SBT6C5W4E26S26QD4LCHI 4021
+parsec decode WD3YOOBTLFJINXCEBS6ASXGLGCU4HTQ7GF3SBT6C5W4E26S26QD4KAAAAAAAAAAPWVMCI
 ```
 
 Check that the decoded base contract is one of the vaults listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
@@ -148,15 +148,15 @@ The buckets are vault-wide: `BucketBalance(Bucket, Address)` is shared by every 
 curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
 ```
 
-The endpoint confirms transaction `6c4dba23d7d7ccbce351dc4644183dc3d247a285e7f74a3aa028121dd784b513` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (fails with `host.0.storage.try_borrow_mut` until the RPC includes [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), then succeeds). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) recording mode gave one of those two results. Nothing is submitted and 0 XLM is spent.
+The endpoint confirms transaction `d9dde301f9f76ab0cea8e4ef48a5cbf4ca0a786ff692fb2a8a0f6e37712411fa` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (fails with `host.0.storage.try_borrow_mut` until the RPC includes [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), then succeeds). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) recording mode gave one of those two results. Nothing is submitted and 0 XLM is spent.
 
 The control experiments are in `deployments/p30-bug-controls.json` (`node scripts/prove-p30-bug-controls.mjs`): the same call recorded against a normal `Wasm` treasury succeeds, and the `ExternalRef` vault itself records `deposit_muxed` and `get_state` fine, so the bug needs an `ExternalRef` contract authorizing itself as a CustomAccount.
 
 ## 6b. Pay x402 resources from a vault
 
-An agent whose policy has `key_signs` signs `XLM_SAC.transfer(vault, to, amount)` for the vault exactly like an ordinary account: give a stock `@x402/stellar` client `{ ...createEd25519Signer(secret, "stellar:testnet"), address: vaultId }`, and any facilitator settles the payment. `buyWithVault` in `@parsec/sdk` does the same without the package. A CAP-71 delegate can authorize the same call with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `50423be8fdb120d6f79d0a33b9be8a055ff7738008f123010b863df37fc868d0` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
+An agent whose policy has `key_signs` signs `XLM_SAC.transfer(vault, to, amount)` for the vault exactly like an ordinary account: give a stock `@x402/stellar` client `{ ...createEd25519Signer(secret, "stellar:testnet"), address: vaultId }`, and any facilitator settles the payment. `buyWithVault` in `@parsec/sdk` does the same without the package. A CAP-71 delegate can authorize the same call with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `345e8ba13ad18e430e2409a79544809d8676bf181eda943d6a34fc4775bee9d3` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
 
-x402 v2 (`exact`, `stellar:testnet`) uses this call. Deploy the vault as a normal `Wasm` executable, because `@x402/stellar` simulates in recording mode and `ExternalRef` vaults hit the Protocol 30 host bug in section 6. Proof #14 `b939ee0002cfb14f65b914ca6004d971766f7e3948afc917f6b346904fcedb58` is a payment to `POST /api/x402/agent-service` settled by the unchanged `@x402/stellar` facilitator; the public facilitator of x402.org settled another. `scripts/prove-x402-agent.mjs --dry-run` runs the whole flow without submitting.
+x402 v2 (`exact`, `stellar:testnet`) uses this call. `buyWithVault` pays from any Parsec vault, fleet vaults included. For the published `@x402/stellar` client the vault has to be a normal `Wasm` executable, because that client simulates in recording mode and `ExternalRef` vaults hit the Protocol 30 host bug in section 6. Proof #14 `ca31bbced3d1202f980d35c54f8c38dca5c8feb3025f837c15674d48d8a402e2` is a payment to `POST /api/x402/agent-service` settled by the unchanged `@x402/stellar` facilitator; the public facilitator of x402.org settled another. `scripts/prove-x402-agent.mjs --dry-run` runs the whole flow without submitting.
 
 ```bash
 curl -s -i -X POST http://127.0.0.1:8787/api/x402/agent-service -H 'content-type: application/json' -d '{"units":1}'
@@ -183,7 +183,7 @@ curl -s http://127.0.0.1:8787/api/audit-log
 curl -s -o parsec-audit-log.csv http://127.0.0.1:8787/api/audit-log.csv
 ```
 
-The log combines the 21 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
+The log combines the 26 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
 
 ## 8. Subscribe to signed policy and kill-switch alerts
 
@@ -224,4 +224,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 219 Rust tests and `pnpm test` runs 607 TypeScript tests (178 `@parsec/sdk`, 31 `@parsec/cli`, 24 `@parsec/mcp`, 311 `@parsec/api`, 63 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.
+`cargo test --workspace` runs 254 Rust tests and `pnpm test` runs 661 TypeScript tests (199 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 333 `@parsec/api`, 68 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.

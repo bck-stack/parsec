@@ -82,14 +82,16 @@ export function registerTelegramRoutes(
       detail: htmlToPlainText(reply.text).split("\n")[0]!.slice(0, 160),
     });
 
-  /** Delivers one reply card; failures are reported, never thrown, so Telegram does not redeliver. */
+  /** Delivers one reply card; failures are logged, never thrown, so Telegram does not redeliver. */
   async function deliverTelegram(chatId: number | string, reply: TelegramReply): Promise<{ delivered: boolean; deliveryError?: string }> {
     if (!telegramSender) return { delivered: false };
     try {
       await telegramSender.sendMessage(chatId, reply.text, { parseMode: reply.parseMode, replyMarkup: reply.replyMarkup });
       return { delivered: true };
     } catch (err) {
-      return { delivered: false, deliveryError: errText(err) };
+      const deliveryError = errText(err);
+      console.error(`[telegram] a reply was not delivered: ${deliveryError}`);
+      return { delivered: false, deliveryError };
     }
   }
 
@@ -115,6 +117,7 @@ export function registerTelegramRoutes(
           callbackAnswered = true;
         } catch (err) {
           callbackError = errText(err);
+          console.error(`[telegram] a button press was not answered: ${callbackError}`);
         }
       }
       const base = { ok: true, handled: true, callbackQuery: true, callbackData: callback.data, callbackAnswered, ...(callbackError ? { callbackError } : {}) };

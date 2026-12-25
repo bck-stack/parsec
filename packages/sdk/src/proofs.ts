@@ -21,6 +21,11 @@ export const PROOFS: ReadonlyArray<readonly [key: string, fn: string]> = [
   ["sharedCap", "pq_set_shared_cap"],
   ["helper", "set_helper"],
   ["leakedKey", "report_leaked_key"],
+  ["hiddenLimits", "show"],
+  ["alarmDrill", "raise_alarm"],
+  ["usdPolicy", "swap_exact_tokens_for_tokens"],
+  ["threeWallets", "run"],
+  ["fleetKeyRotated", "pq_rotate_guardian"],
 ];
 
 export interface NumberedProof<P> {

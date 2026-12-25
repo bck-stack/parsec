@@ -99,7 +99,7 @@ describe("the recorded claims", () => {
 
   it("expect the refusals to be failed transactions after the order", () => {
     const refused = claims.filter((c) => !c.expected.succeeded);
-    expect(refused).toHaveLength(18);
+    expect(refused).toHaveLength(21);
     expect(refused.filter((c) => c.expected.notBefore === recorded.proofs.killSwitch.ledger)).toHaveLength(3);
   });
 
@@ -117,6 +117,7 @@ describe("code check", () => {
   const { contracts: c, proofs: p } = recorded;
   const oz = p.killSwitch.openZeppelinAccount;
   const byCard = p.stopCard.openZeppelinAccount;
+  const inDollars = p.usdPolicy;
   const names = Object.keys(recorded.wasmHashes) as (keyof RecordedRun["wasmHashes"])[];
   const wasm = Object.fromEntries(names.map((n, i) => [n, Buffer.from([0, 97, 115, 109, i])])) as Record<keyof RecordedRun["wasmHashes"], Buffer>;
   const run: RecordedRun = { ...recorded, wasmHashes: Object.fromEntries(names.map((n) => [n, createHash("sha256").update(wasm[n]).digest("hex")])) as RecordedRun["wasmHashes"] };
@@ -130,6 +131,12 @@ describe("code check", () => {
       [p.killSwitch.killSwitchId, wasmExecutable(w.killSwitch)],
       [c.priceGuardId, wasmExecutable(w.priceGuard)],
       [c.redstoneAdapterId, wasmExecutable(w.redstoneAdapter)],
+      [c.chainlinkAdapterId, wasmExecutable(w.chainlinkAdapter)],
+      [c.hiddenLimitsId, wasmExecutable(w.hiddenLimits)],
+      [c.usdPolicyId, wasmExecutable(w.usdPolicy)],
+      [c.x402VaultId, wasmExecutable(w.treasury)],
+      [c.drillStopCardId, wasmExecutable(w.stopCard)],
+      [inDollars.account, wasmExecutable(inDollars.source.sha256["multisig_account_example.wasm"]!)],
       [c.channelId, wasmExecutable(w.channel)],
       [c.batchId, wasmExecutable(w.batch)],
       [c.stopCardId, wasmExecutable(w.stopCard)],

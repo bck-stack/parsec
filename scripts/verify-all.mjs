@@ -125,7 +125,7 @@ async function main() {
     ttlRows = targets.map((t, n) => ({ name: t.name, kind: t.kind, remaining: ttl[n] === null ? null : ttl[n] - latest }));
     const missing = ttlRows.filter((r) => r.remaining === null);
     assert(missing.length === 0, `missing: ${missing.map((r) => r.name).join(", ")}`);
-    return `price guard, RedStone adapter, fleet manager, channel, x402 vault and ${c.fleetVaults.length} fleet vaults`;
+    return `price guard and its adapters, fleet manager, channel, stop cards, hidden limits, dollar limits, x402 vault and ${c.fleetVaults.length} fleet vaults`;
   });
 
   await check("2b. Instance + WASM TTL >= 7 days", async () => {
@@ -140,7 +140,7 @@ async function main() {
     const candidates = dataTargets(deploy);
     const { latest, ttl } = await readLiveUntil(server, candidates);
     const live = candidates.map((t, i) => ({ name: t.name, remaining: ttl[i] === null ? null : ttl[i] - latest })).filter((r) => r.remaining !== null);
-    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "x402Vault AgentHot XLM", `channel #${deploy.activeChannelId} state`]) {
+    for (const critical of ["vaultAlpha AgentPolicy", "vaultAlpha CAP-71 agent AgentPolicy", "vaultAlpha AgentHot XLM", "vaultBeta AgentHot XLM", "vaultGamma AgentHot XLM", "x402Vault AgentHot XLM", "liveVault AgentHot USDC", `channel #${deploy.activeChannelId} state`]) {
       assert(live.some((r) => r.name === critical), `critical entry ${critical} not found on-chain`);
     }
     const registered = live.filter((r) => r.name.startsWith("fleetManager FleetVaultAt #")).length;
@@ -151,7 +151,7 @@ async function main() {
     return `${live.length} live data entries (vault buckets, policies, channel #${deploy.activeChannelId}, fleet registry), min ${min.toLocaleString("en-US")} ledgers (~${Math.floor((min * 5) / 86_400)} days)`;
   });
 
-  await check("3. Reflector + RedStone agree on XLM and USDC via parsec-price-guard", async () => {
+  await check("3. Two of Reflector, RedStone and Chainlink agree on XLM and USDC via parsec-price-guard", async () => {
     const client = new ParsecRpcClient({ rpcUrl: deploy.rpcUrl, networkPassphrase: deploy.networkPassphrase, priceGuardId: c.priceGuardId });
     const [xlm, usdc] = await Promise.all([client.getGuardedPriceE7("XLM"), client.getGuardedPriceE7("USDC")]);
     const minSources = deploy.oracleQuorum.minQuorum;
@@ -170,7 +170,7 @@ async function main() {
     assert(status.lockdown_active === false, "the fleet is in lockdown");
     const { vaults4, full } = deploy.fleetLockdownCpu;
     const growth = (full - vaults4) / vaults4;
-    assert(Math.abs(growth) < 0.05, `lockdown CPU moved ${(growth * 100).toFixed(1)}% between 3 and ${c.fleetVaults.length} vaults`);
+    assert(Math.abs(growth) < 0.05, `lockdown CPU moved ${(growth * 100).toFixed(1)}% between 4 and ${c.fleetVaults.length} vaults`);
     await proofsSucceeded("activateFleetLockdown", "restoreFleetNormal");
     return `${status.fleet_size} vaults, 1 lockdown tx: ${vaults4.toLocaleString("en-US")} CPU at 4 vaults, ${full.toLocaleString("en-US")} at ${c.fleetVaults.length} (${(growth * 100).toFixed(2)}%)`;
   });
@@ -259,7 +259,7 @@ async function main() {
 
   await check("4g. Proof #17: purchase from an outside x402 seller", async () => {
     const { payer, purchases } = deploy.proofs.outsideSellers;
-    assert(payer === c.x402VaultId, "the payer is not the x402 vault");
+    assert(payer === c.liveVaultId, "the payer is not the live agent's fleet vault");
     const rows = await Promise.all(
       purchases.map(async (b) => {
         const res = await fetch(`${HORIZON_URL}/transactions/${b.txHash}/operations`, { signal: AbortSignal.timeout(15_000) });
@@ -352,7 +352,7 @@ async function main() {
       const text = await res.text();
       assert(res.status === 200, `HTTP ${res.status}`);
       assert(res.headers.get("content-type")?.startsWith("text/plain"), `content-type ${res.headers.get("content-type")}`);
-      for (const id of [c.priceGuardId, c.redstoneAdapterId, c.fleetManagerId, c.channelId, c.x402VaultId, ...c.treasuryVaults]) {
+      for (const id of [c.priceGuardId, c.redstoneAdapterId, c.chainlinkAdapterId, c.fleetManagerId, c.channelId, c.hiddenLimitsId, c.usdPolicyId, c.stopCardId, c.x402VaultId, c.liveVaultId, ...c.treasuryVaults]) {
         assert(text.includes(id), `missing contract ${id}`);
       }
       assert(!/[\u2013\u2014]/.test(text), "contains an em or en dash");

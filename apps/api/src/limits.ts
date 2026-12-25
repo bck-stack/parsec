@@ -61,6 +61,12 @@ export class UsageLimit {
     this.day.push(...used);
   }
 
+  /** Takes back the last turn of a visitor who got nothing for it. */
+  giveBack(visitor: string): void {
+    this.visitors.get(visitor)?.pop();
+    this.day.pop();
+  }
+
   /** `check`, and counts the turns when they are left. */
   take(visitor: string, now = Date.now(), turns = 1): UsedUp | null {
     const usedUp = this.check(visitor, now, turns);

@@ -253,6 +253,9 @@ async function runToolCall(call: AgentToolCall, message: string, supplier: strin
   return { ...step, outcome: await wallet.pay(to, stroops) };
 }
 
+/** The model takes no more requests this minute. Asking again a little later helps. */
+export class ModelBusyError extends Error {}
+
 export async function runAgent(params: {
   message: string;
   supplier: string;
@@ -260,6 +263,8 @@ export async function runAgent(params: {
   wallet: AgentWallet;
   /** Where the agent reaches the x402 resources, for example `http://127.0.0.1:8787`. */
   baseUrl?: string;
+  /** Ends the run with what the wallet answered, without asking the model for a closing sentence. */
+  brief?: boolean;
 }): Promise<AgentRun> {
   const { message, supplier, model, wallet } = params;
   const messages: AgentMessage[] = [
@@ -284,6 +289,7 @@ export async function runAgent(params: {
     reply = res.content.trim().replace(/\s*\u2014\s*/g, ", ");
     const calls = allowTools ? res.toolCalls.slice(0, AGENT_MAX_PAYMENTS_PER_RUN - steps.length) : [];
     if (calls.length === 0) break;
+    if (params.brief) reply = "";
     messages.push({
       role: "assistant",
       content: res.content || null,
@@ -294,6 +300,7 @@ export async function runAgent(params: {
       steps.push(step);
       messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ...describeOutcome(step.outcome), ...(step.report ? { report: step.report } : {}), ...(step.price ? { price: step.price } : {}) }) });
     }
+    if (params.brief) break;
   }
   return { model: modelName, message, steps, reply: reply.replace(/\b[GCM][A-Z2-7]{40,70}\b/g, (a) => addressFromMessage(a, message)).slice(0, 800) };
 }
@@ -329,6 +336,7 @@ export function createOpenRouterModel(opts: {
       signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     });
     // The provider's error text is not passed on: it can describe the account behind the key.
+    if (res.status === 429 && ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error === "busy") throw new ModelBusyError("the language model is busy");
     if (!res.ok) throw new Error(`the model provider answered HTTP ${res.status}`);
     const body = (await res.json()) as {
       model?: string;
@@ -390,7 +398,7 @@ export function firstAvailableModel(models: AgentModel[]): AgentModel {
         try {
           return await model.complete(messages, allowTools);
         } catch (e) {
-          last = e;
+          if (!(last instanceof ModelBusyError)) last = e;
           console.warn(`[parsec-api] a model provider failed: ${e instanceof Error ? e.message : String(e)}`);
         }
       }

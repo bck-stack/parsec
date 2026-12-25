@@ -13,22 +13,22 @@ host.0.storage.try_borrow_mut failed
 
 The failure happens in recording mode, which is the default `simulateTransaction` path that discovers auth entries. The contract code is not involved: the same call never reaches `__check_auth`. The host message sits in the diagnostic events (`fn_return approve error ... host.0.storage.try_borrow_mut failed`), not in the RPC `error` string, which reads only `HostError: Error(Context, InternalError)`.
 
-**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,428,287).** To isolate the cause I compared four recording-mode simulations on Testnet:
+**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,438,536).** To isolate the cause I compared four recording-mode simulations on Testnet:
 
 | Run | Contract executable | Who authorizes | Result |
 |---|---|---|---|
 | Baseline: `XLM_SAC.approve(Vault Alpha, sponsor, ...)` | Vault Alpha, `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`) | Vault Alpha as a CustomAccount | FAILED, `try_borrow_mut` |
-| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CBWKMBL5...QCZM5S`, `contractExecutableWasm`, same treasury WASM `249803e5...` | The control vault as a CustomAccount | SUCCESS, 2,411,879 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
-| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 2,063,187 CPU |
-| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,130,925 CPU |
+| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CBWMB4SX...65U3JG`, `contractExecutableWasm`, same treasury WASM `93735102...` | The control vault as a CustomAccount | SUCCESS, 2,565,781 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
+| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 2,068,282 CPU |
+| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,131,828 CPU |
 
 The same WASM works as a custom account when it is a normal `Wasm` executable, and the `ExternalRef` vault runs fine in recording mode as long as it is not the address being authorized. The failure therefore needs both: an `ExternalRef` executable and that contract authorizing itself through `__check_auth`. `pnpm verify:live` re-runs Control A live on every run.
 
 **Cause and upstream fix.** [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), merged on 15 December 2026, fixes exactly this line: in recording mode, `emulate_authentication` kept the storage borrow of the reference entry alive while it loaded the Wasm behind it. The public Testnet RPC reports `30.0.1`, built on 11 November, so it still fails there as of 25 December. The checks in this repository accept both results, so an RPC upgrade does not turn them red.
 
-**Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) on the fleet vaults use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
+**Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@stellar/stellar-sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) on the fleet vaults use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
 
-**Result.** Transaction `6c4dba23d7d7ccbce351dc4644183dc3d247a285e7f74a3aa028121dd784b513` is `SUCCESS` on Testnet, metered at `4,971,313` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
+**Result.** Transaction `d9dde301f9f76ab0cea8e4ef48a5cbf4ca0a786ff692fb2a8a0f6e37712411fa` is `SUCCESS` on Testnet, metered at `4,973,575` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
 
@@ -40,7 +40,7 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Cause.** Recording-mode simulation does not run `__check_auth`, because there is no signature yet. The CPU cost of `ml_dsa_65_verify` (about 2.7M instructions on its own) is therefore missing from the resource estimate, and the ledger rejects a transaction that then does far more work than it declared.
 
-**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,964,027` CPU for `activate_fleet_lockdown` and `4,971,313` for `__check_auth`, about 4.8 and 6.1 times a roughly 820k Ed25519 baseline and 4% and 5% of the 100M per-transaction budget.
+**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `4,034,778` CPU for `activate_fleet_lockdown` and `4,973,575` for `__check_auth`, about 4.9 and 6.1 times a roughly 820k Ed25519 baseline and 4% and 5% of the 100M per-transaction budget.
 
 ## 3. Post-quantum keys are large, so I store commitments
 
@@ -159,3 +159,35 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** Contracts number their errors independently. The wallet asks the switch first, the switch answers with its own `#10`, and the wallet then refuses with `#30`. The host writes the switch's answer into an event in the wallet's name ("contract try_call failed"), and my reader took the first number it saw there.
 
 **Fix.** The reader skips events that only report an answer and takes the last error the wallet raised itself. The test uses the events of the real transaction. The same reader now explains a payment that is stopped between its check and its settlement, which used to show an internal code of the payment service.
+
+## 18. The fleet vault that could pay after all
+
+**Symptom.** My notes said that a CAP-85 fleet vault cannot pay an x402 seller because of the host bug in section 1. So the live agent had a vault with its own code, outside the fleet it was meant to show.
+
+**Cause.** The bug is in the recording simulation, and that is a step of one client. The seller and its payment service never see it. They get a signed entry and simulate with it.
+
+**Fix.** The SDK already writes and signs the entry without a recording run. I pointed it at a fleet vault, and the public service of x402.org settled the payment. The live agent now pays from a fleet vault, and one signature stops it together with the other hundred.
+
+## 19. An alarm needs keys that nobody has
+
+**Symptom.** The stop card can stop agents, but somebody has to notice that something is wrong. If Ed25519 breaks, the first person to know is the thief.
+
+**Cause.** A quantum computer leaves no trace on a ledger. A forged signature looks like a real one.
+
+**Fix.** The contract names two public keys made from the hash of a sentence. Nobody has their private keys, so a signature under one of them is the trace. Whoever makes one gets the reward and stops everything that asks the contract. To try it without breaking Ed25519, the same code runs a second time with keys that everybody can have, and that drill ends by itself after about two minutes.
+
+## 20. A proof that cost twice as much as it had to
+
+**Symptom.** The first version of the hidden limits had a proving file of double the size, which a phone would have had to load before its first payment.
+
+**Cause.** The circuit hashed four values at once. The Poseidon implementation I use grows steeply from four inputs on.
+
+**Fix.** The same values go through hashes of at most three inputs. The contract does the same with the host's own Poseidon function, and a test compares both sides.
+
+## 21. The node was slow, and I asked it for too much
+
+**Symptom.** On one evening every page took five seconds longer than usual, and a guard check of one second took 26.
+
+**Cause.** The public RPC node of Testnet needed 4 to 9 seconds for every question, a health check included. Only simulations still came back in 0.2 seconds. On top of that I read the number of the newest ledger with `getLatestLedger`, whose answer now carries the whole ledger, up to 776 KB.
+
+**Fix.** The number comes from `getHealth`, 205 bytes. Reads go to a second public node too when the first has not answered after 0.7 seconds, and answers from before the newest ledger already seen are not used. A transaction that one node refuses while the other one stays silent counts as sent, because it may still reach the ledger and a new one could pay twice. Tests with two local nodes: `packages/sdk/test/rpc-retry.test.ts`.

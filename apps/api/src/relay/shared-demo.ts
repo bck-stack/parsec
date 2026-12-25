@@ -480,7 +480,7 @@ export abstract class SharedDemo extends FeePayer {
         diagnostic: `Live XLM quote uses ${price.sources_used} oracle source(s) with ${price.spread_bps} bps spread.`,
         explanation:
           price.sources_used > 1
-            ? "Reflector and RedStone agree right now, so the guard quotes a price. If they drift apart by more than the configured limit, it returns GuardError::OracleDivergence (#5) and every agent spend stops; the Rust suite covers that path with mock oracles."
+            ? `${price.sources_used} independent sources agree right now, so the guard quotes a price. If they drift apart by more than the configured limit, it returns GuardError::OracleDivergence (#5) and every agent spend stops; the Rust suite covers that path with mock oracles.`
             : "This price guard has one live source, so cross-source divergence cannot occur live. GuardError::OracleDivergence (#5) is covered by the Rust test suite with mock oracles.",
       };
     }

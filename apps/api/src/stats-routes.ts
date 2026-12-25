@@ -92,7 +92,7 @@ export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildSt
         return null;
       }),
     ]);
-    const { contracts } = config.deployment;
+    const { contracts, alarmDrill: drill } = config.deployment;
     return buildStatsPayload({
       generatedAt: new Date().toISOString(),
       network: config.deployment.network || "testnet",
@@ -111,6 +111,7 @@ export function registerStatsRoutes(app: Express, ctx: ServerContext): { buildSt
         ...(contracts.stopCardId ? { stopCardId: contracts.stopCardId } : {}),
         ...(contracts.x402VaultId ? { x402VaultId: contracts.x402VaultId } : {}),
         ...(contracts.fleetVaults ? { fleetVaults: contracts.fleetVaults } : {}),
+        ...(drill ? { alarmDrill: [drill.stopCardId, drill.killSwitchId, drill.vaultId] } : {}),
       },
       proofCount: Object.keys(config.deployment.proofs ?? {}).length,
       recorded: liveRuns.load(),

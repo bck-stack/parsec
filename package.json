@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build:contracts": "stellar contract build",
-    "test:contracts": "cargo test",
+    "test:contracts": "stellar contract build && cargo test --workspace",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
     "start": "node apps/api/dist/index.js",

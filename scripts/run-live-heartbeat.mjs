@@ -7,8 +7,11 @@
 // simulations for 2 XLM (allowed) and 20 XLM (TreasuryError #13), and
 // parsec-fleet-manager get_fleet_status (NORMAL or LOCKDOWN).
 //
-// Usage: pnpm build && pnpm heartbeat
-//        node scripts/run-live-heartbeat.mjs --runs 15 [--interval-ms 6000] [--reset] [--dry-run]
+// The runs are ten minutes apart, so they show the deployment over hours. Each one is written as soon
+// as it is done.
+//
+// Usage: pnpm build && pnpm heartbeat --reset      (--reset after a new deployment)
+//        node scripts/run-live-heartbeat.mjs --runs 15 [--interval-ms 600000] [--reset] [--dry-run]
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,7 +24,7 @@ const MAX_RUNS_KEPT = 500;
 const MAX_ATTEMPTS = 3;
 
 function parseArgs(argv) {
-  const args = { runs: 15, intervalMs: 6000, reset: false, dryRun: false };
+  const args = { runs: 15, intervalMs: 600_000, reset: false, dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--runs") args.runs = Number(argv[++i]);
@@ -29,7 +32,7 @@ function parseArgs(argv) {
     else if (a === "--reset") args.reset = true;
     else if (a === "--dry-run") args.dryRun = true;
     else if (a === "--help" || a === "-h") {
-      console.log("node scripts/run-live-heartbeat.mjs --runs 15 [--interval-ms 6000] [--reset] [--dry-run]");
+      console.log("node scripts/run-live-heartbeat.mjs --runs 15 [--interval-ms 600000] [--reset] [--dry-run]");
       process.exit(0);
     } else throw new Error(`Unknown argument: ${a}`);
   }
@@ -66,6 +69,28 @@ async function main() {
   console.log(`Parsec live guard heartbeat: ${args.runs} read-only runs on Stellar Testnet (0 XLM), ${existing.length} already recorded`);
   const fresh = [];
   let failures = 0;
+  /** Writes what there is so far. */
+  const save = () => {
+    const runs = [...existing, ...fresh].slice(-MAX_RUNS_KEPT);
+    const doc = {
+      schema: "parsec-live-runs/v1",
+      description:
+        "Consecutive read-only live guard checks of the Parsec Stellar Testnet deployment (pnpm heartbeat). Nothing was signed or submitted; 0 XLM spent.",
+      network: config.deployment.network || "testnet",
+      rpcUrl: config.rpcUrl,
+      contracts: { vaultAlpha: c.treasuryVaults[0], priceGuard: c.priceGuardId, fleetManager: c.fleetManagerId },
+      fingerprint: { algorithm: "SHA-256", canonicalization: sdk.CANONICALIZATION_NOTE, fields: sdk.HEARTBEAT_FINGERPRINT_FIELDS },
+      generatedAt: new Date().toISOString(),
+      runCount: runs.length,
+      verifiedCount: runs.filter((r) => r.verified).length,
+      runs,
+    };
+    const invalid = runs.filter((r) => !sdk.verifyLiveGuardRun(r).valid).length;
+    if (invalid > 0) throw new Error(`${invalid} run(s) fail fingerprint re-verification; not writing`);
+
+    if (!args.dryRun) fs.writeFileSync(OUT_FILE, `${JSON.stringify(doc, null, 2)}\n`);
+  };
+
   for (let i = 0; i < args.runs; i++) {
     let run = null;
     let lastErr = null;
@@ -89,32 +114,10 @@ async function main() {
         `${run.verified ? "PASS" : "FAIL"}  #${String(run.run).padStart(3)}  ledger ${run.latestLedger}  XLM $${run.prices.XLM.priceUsd.toFixed(4)}  USDC $${run.prices.USDC.priceUsd.toFixed(4)}  ${run.passed}/${run.total}  ${run.elapsedMs} ms  sha256 ${run.fingerprint}${failed.length ? `  [${failed.join("; ")}]` : ""}`
       );
     }
+    save();
     if (i < args.runs - 1 && args.intervalMs > 0) await sleep(args.intervalMs);
   }
 
-  const runs = [...existing, ...fresh].slice(-MAX_RUNS_KEPT);
-  const doc = {
-    schema: "parsec-live-runs/v1",
-    description:
-      "Consecutive read-only live guard checks of the Parsec Stellar Testnet deployment (pnpm heartbeat). Nothing was signed or submitted; 0 XLM spent.",
-    network: config.deployment.network || "testnet",
-    rpcUrl: config.rpcUrl,
-    contracts: { vaultAlpha: c.treasuryVaults[0], priceGuard: c.priceGuardId, fleetManager: c.fleetManagerId },
-    fingerprint: { algorithm: "SHA-256", canonicalization: sdk.CANONICALIZATION_NOTE, fields: sdk.HEARTBEAT_FINGERPRINT_FIELDS },
-    generatedAt: new Date().toISOString(),
-    runCount: runs.length,
-    verifiedCount: runs.filter((r) => r.verified).length,
-    runs,
-  };
-  const invalid = runs.filter((r) => !sdk.verifyLiveGuardRun(r).valid).length;
-  if (invalid > 0) throw new Error(`${invalid} run(s) fail fingerprint re-verification; not writing`);
-
-  if (args.dryRun) {
-    console.log(`--dry-run: not writing ${path.relative(ROOT, OUT_FILE)}`);
-  } else {
-    fs.writeFileSync(OUT_FILE, `${JSON.stringify(doc, null, 2)}\n`);
-    console.log(`Wrote ${path.relative(ROOT, OUT_FILE)}: ${doc.runCount} runs (${doc.verifiedCount} verified)`);
-  }
   const verifiedFresh = fresh.filter((r) => r.verified).length;
   console.log(`${verifiedFresh}/${args.runs} new runs verified${failures === 0 ? " (100% PASS)" : ""}, 0 XLM spent`);
   process.exit(failures === 0 ? 0 : 1);

@@ -6,7 +6,7 @@
 // The build is reproducible per platform, not across platforms: the live contracts were built on
 // Linux (ubuntu-latest, stellar 30.1.0), so a build on Windows or macOS gives other hashes.
 //
-// Usage: stellar contract build && node scripts/verify-deployment.mjs [--wasm-dir <dir>]
+// Usage: node scripts/build-contracts.mjs && node scripts/verify-deployment.mjs [--wasm-dir <dir>]
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +18,7 @@ const client = new ParsecRpcClient({ rpcUrl: deploy.rpcUrl, networkPassphrase: d
 const { contracts: c } = deploy;
 
 const dirArg = process.argv.indexOf("--wasm-dir");
-const WASM_DIR = dirArg > 0 ? path.resolve(process.argv[dirArg + 1]) : path.join(ROOT, "target/wasm32v1-none/release");
+const WASM_DIR = dirArg > 0 ? path.resolve(process.argv[dirArg + 1]) : path.join(ROOT, "target/ledger");
 const built = (crate) => crypto.createHash("sha256").update(fs.readFileSync(path.join(WASM_DIR, `${crate}.wasm`))).digest("hex");
 
 /** Wasm hash of a contract that carries its own code. */
@@ -36,9 +36,13 @@ const rows = [
   ["fleet manager", "parsec_fleet_manager", await onLedger(c.fleetManagerId)],
   ["channel", "parsec_channel", await onLedger(c.channelId)],
   ["RedStone adapter", "parsec_redstone_adapter", await onLedger(c.redstoneAdapterId)],
+  ["Chainlink adapter", "parsec_chainlink_adapter", await onLedger(c.chainlinkAdapterId)],
+  ["hidden limits", "parsec_hidden_limits", await onLedger(c.hiddenLimitsId)],
+  ["dollar limits policy", "parsec_usd_policy", await onLedger(c.usdPolicyId)],
   ["x402 vault", "parsec_treasury", await onLedger(c.x402VaultId)],
   ["batch", "parsec_batch", await onLedger(c.batchId)],
   ["stop card", "parsec_stop_card", await onLedger(c.stopCardId)],
+  ["stop card for drills", "parsec_stop_card", await onLedger(c.drillStopCardId)],
   ["kill switch (opened per owner)", "parsec_kill_switch", deploy.wasmHashes.killSwitch],
   [`${deploy.fleetSize} fleet vaults, normal image`, "parsec_treasury", fleet.normal],
   [`${deploy.fleetSize} fleet vaults, freeze image`, "parsec_lockdown_wasm", fleet.lockdown],

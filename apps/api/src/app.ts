@@ -351,6 +351,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
       res.type(req.path.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
       return res.sendFile(packed, { cacheControl: false });
     });
+    // The name of a built file changes with its content, so a browser may keep it.
+    app.use("/assets", express.static(path.join(webDistDir, "assets"), { index: false, maxAge: "1y", immutable: true }));
     app.use(express.static(webDistDir, { index: false, maxAge: "1h" }));
     // Without this the SPA fallback would answer npx with a web page and a 200.
     app.get("/parsec-mcp.tgz", (_req, res) => {

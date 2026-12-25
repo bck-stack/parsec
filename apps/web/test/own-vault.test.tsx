@@ -93,7 +93,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         return res;
       }
       if (url.startsWith("/api/leaked-keys")) {
-        if (!init) return json({ known: true, revoked: Boolean(sent.reports.length), rewardXlm });
+        if (!init) return json({ known: true, revoked: Boolean(sent.reports.length), rewardXlm, setAsideXlm: rewardXlm });
         sent.reports.push(body);
         return json({ ...tx(), rewardXlm });
       }
@@ -378,6 +378,7 @@ describe("the visitor's own wallets", () => {
     fireEvent.click(screen.getByText("Pay 1 XLM"));
     await screen.findByTestId("approve-once");
     expect(screen.queryByTestId("prove-allowed")).toBeNull();
+    expect(screen.getByTestId("agent-result").textContent).toContain("it is over the limits you hid: $0.05 for one payment, $0.1 in 24 hours (#36)");
     // With room for it, the proof is offered instead.
     fireEvent.change(screen.getByTestId("own-limit-tx"), { target: { value: "0.5" } });
     fireEvent.change(screen.getByTestId("own-limit-day"), { target: { value: "1" } });
@@ -392,6 +393,32 @@ describe("the visitor's own wallets", () => {
     forgetOwner();
     await restoreKey(file);
     expect(owner().vaults[0]).toMatchObject({ perTxUsd: 0.5, dailyUsd: 1, payees, hidden: { saltHex: expect.any(String) } });
+  });
+
+  it("inside Telegram the key is also given and taken back as text", async () => {
+    api();
+    await create();
+    await screen.findByText("Download my key");
+    expect(screen.queryByText("Copy my key as text")).toBeNull();
+    window.history.replaceState(null, "", "/?tg=1");
+    try {
+      const mine = owner();
+      cleanup();
+      render(<OwnVaultCard owner={mine} vault={mine.vaults[0]!} mode="plain" />);
+      // jsdom has no clipboard, like a web view that keeps it closed.
+      fireEvent.click(screen.getByText("Copy my key as text"));
+      const text = ((await screen.findByTestId("key-text")) as HTMLTextAreaElement).value;
+      expect(JSON.parse(text)).toEqual(JSON.parse(JSON.stringify(keyFileOf(mine))));
+      cleanup();
+      forgetOwner();
+      render(<OwnAgents mode="plain" />);
+      fireEvent.click(await screen.findByText("Paste the text of my key"));
+      fireEvent.change(screen.getByTestId("restore-key-text"), { target: { value: text } });
+      fireEvent.click(screen.getByText("Bring my wallets back"));
+      await waitFor(() => expect(owner()?.vaults[0]?.contractId).toBe(mine.vaults[0]!.contractId));
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("says so when the contract divides deposits in another way than was chosen", async () => {

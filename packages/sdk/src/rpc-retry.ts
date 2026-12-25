@@ -1,4 +1,5 @@
 import { rpc, type FeeBumpTransaction, type Transaction } from "@stellar/stellar-sdk";
+import { firstAnswer, SECOND_AFTER_MS, secondNodeOf } from "./rpc-nodes.js";
 
 /** JSON-RPC code of an RPC node whose simulation queue is full ("preflight queue full; retry later"). */
 export const RPC_BUSY_CODE = -32004;
@@ -7,7 +8,7 @@ const RETRY_DELAYS_MS = [300, 700, 1_500, 3_000];
 export const RPC_TRY_TIMEOUT_MS = 10_000;
 
 /** Calls that only read. Sending a transaction is not on the list. */
-const READS = ["simulateTransaction", "getTransaction", "getLedgerEntry", "getLedgerEntries", "getLatestLedger", "getEvents"] as const;
+const READS = ["simulateTransaction", "getTransaction", "getLedgerEntry", "getLedgerEntries", "getHealth", "getNetwork", "getEvents"] as const;
 type Call = (this: rpc.Server, ...args: unknown[]) => Promise<unknown>;
 const patientCalls = new WeakSet<Call>();
 
@@ -72,7 +73,7 @@ export async function sendSigned(
   const onLedger = async () => (await server.getTransaction(hash)).status !== rpc.Api.GetTransactionStatus.NOT_FOUND;
   for (let attempt = 0; ; attempt++) {
     try {
-      const sent = await server.sendTransaction(envelope);
+      const sent = await handIn(server, envelope);
       // The node did not take it: its queue is full or this account already has a transaction waiting.
       if (sent.status === "TRY_AGAIN_LATER") {
         if (attempt >= delaysMs.length) throw new Error(`transaction ${hash} was not accepted: the network is busy, try again in a minute`);
@@ -111,10 +112,98 @@ export async function confirmSigned(
     if (Date.now() - sentAt >= resendMs) {
       sentAt = Date.now();
       // The ledger has the last word, so an answer such as "already known" needs no handling.
-      await server.sendTransaction(envelope).catch(() => undefined);
+      await handIn(server, envelope).catch(() => undefined);
     }
     await new Promise((r) => setTimeout(r, everyMs));
   }
+}
+
+/** Answers name the ledger the node had reached; those of a node that is behind would show the past. */
+const ledgerOf = (answer: unknown): number | null => (answer as { latestLedger?: number } | undefined)?.latestLedger ?? null;
+/** The highest ledger any node has named so far, for each network. */
+const newest = new Map<string, number>();
+const others = new WeakMap<rpc.Server, rpc.Server>();
+
+/** The second public node next to `server`; null next to a node of your own. */
+function otherNode(server: rpc.Server): rpc.Server | null {
+  const url = secondNodeOf(String((server as { serverURL?: unknown }).serverURL ?? ""));
+  if (!url) return null;
+  let other = others.get(server);
+  if (!other) {
+    other = new rpc.Server(url, { timeout: RPC_TRY_TIMEOUT_MS, allowHttp: url.startsWith("http://") });
+    // Two headers with the name and version of the library. This node allows a browser only Content-Type.
+    const headers = other.httpClient.defaults.headers as unknown as Record<string, unknown>;
+    delete headers["X-Client-Name"];
+    delete headers["X-Client-Version"];
+    others.set(server, other);
+  }
+  return other;
+}
+
+/** The first node comes first. Only where it was slow within the last minute both are asked at once. */
+const SLOW_FOR_MS = 60_000;
+const slowUntil = new Map<string, number>();
+
+/** Asks `server`, and the second node too when the answer takes long. */
+async function askNodes<T>(server: rpc.Server, name: string, ask: (node: rpc.Server) => Promise<T>, good: (answer: T) => boolean = () => true): Promise<T> {
+  const other = otherNode(server);
+  if (!other) return ask(server);
+  const net = String(server.serverURL);
+  const slow = `${net} ${name}`;
+  const isBehind = (answer: T): boolean => {
+    const ledger = ledgerOf(answer);
+    if (ledger === null) return false;
+    if (ledger < (newest.get(net) ?? 0)) return true;
+    newest.set(net, ledger);
+    return false;
+  };
+  const isRead = name !== "sendTransaction";
+  const start = Date.now();
+  return firstAnswer(
+    async () => {
+      const answer = await ask(server);
+      const behind = isBehind(answer);
+      if (Date.now() - start > SECOND_AFTER_MS) slowUntil.set(slow, Date.now() + SLOW_FOR_MS);
+      else slowUntil.delete(slow);
+      if (!behind || !isRead) return answer;
+      // The other node has shown a newer ledger, perhaps the one with the transaction this question is about.
+      const newer = await ask(other).catch(() => null);
+      return newer === null || isBehind(newer) ? answer : newer;
+    },
+    async () => {
+      // It may be a ledger behind the first one; a second later it is not.
+      for (let left = isRead ? 5 : 0; ; left--) {
+        const answer = await ask(other);
+        if (left === 0 || !isBehind(answer)) return answer;
+        await pause(1_000);
+      }
+    },
+    {
+      afterMs: Date.now() < (slowUntil.get(slow) ?? 0) ? 0 : SECOND_AFTER_MS,
+      good: (answer) => (isRead ? !isBehind(answer) : good(answer)),
+      // An unhealthy node says so with an error of its own.
+      retry: (e) => name === "getHealth" || isTransientRpcError(e),
+    },
+  );
+}
+
+const isTaken = (sent: rpc.Api.SendTransactionResponse): boolean => sent.status === "PENDING" || sent.status === "DUPLICATE";
+
+/**
+ * Hands an envelope to the network, which applies it once at most, whichever nodes it went through. A refusal
+ * by the first node is final only when the second one does not have the envelope either; while that is unknown
+ * the envelope counts as handed in, and the ledger decides. Otherwise a new one could pay a second time.
+ */
+function handIn(server: rpc.Server, envelope: Transaction | FeeBumpTransaction): Promise<rpc.Api.SendTransactionResponse> {
+  let elsewhere: Promise<rpc.Api.SendTransactionResponse> | null = null;
+  const ask = async (node: rpc.Server): Promise<rpc.Api.SendTransactionResponse> => {
+    if (node !== server) return (elsewhere = node.sendTransaction(envelope));
+    const sent = await node.sendTransaction(envelope);
+    if (isTaken(sent) || !elsewhere) return sent;
+    const other = await elsewhere.catch(() => null);
+    return other === null ? { ...sent, status: "PENDING" } : isTaken(other) ? other : sent;
+  };
+  return askNodes(server, "sendTransaction", ask, isTaken);
 }
 
 /** The prototype has no client of its own; each server made from it gets the limit with its first reading call. */
@@ -138,7 +227,7 @@ export function withRpcRetry<T extends rpc.Server>(server: T, delaysMs: readonly
       limitWait(this);
       for (let attempt = 0; ; attempt++) {
         try {
-          return await call.apply(this, args);
+          return await askNodes(this, name, (node) => call.apply(node, args));
         } catch (e) {
           if (!isTransientRpcError(e) || attempt >= delaysMs.length) throw e;
           await pause(delaysMs[attempt]!);
@@ -148,5 +237,9 @@ export function withRpcRetry<T extends rpc.Server>(server: T, delaysMs: readonly
     patientCalls.add(patient);
     calls[name] = patient;
   }
+  // The answer of getLatestLedger carries the whole ledger, up to 700 KB. Its number is in getHealth, in 200 bytes.
+  server.getLatestLedger = async function (this: rpc.Server) {
+    return { sequence: (await this.getHealth()).latestLedger } as rpc.Api.GetLatestLedgerResponse;
+  };
   return server;
 }

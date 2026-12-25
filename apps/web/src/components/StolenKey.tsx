@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { UiMode } from "../copy.js";
 import { EXPLORER, contractUrl, copyText, shortHash } from "../format.js";
-import { type OpenKey, payWithOpenKey, reportLeakedKey } from "../openKey.js";
+import { type OpenKey, payWithOpenKey, reportLeakedKey, xlmText } from "../openKey.js";
 import { useOwnVault } from "../ownVault.js";
 import { VERDICT, plainReason } from "./AgentChat.js";
 
@@ -38,7 +38,7 @@ export function StolenKey({ mode, openKey, reload }: { mode: UiMode; openKey: Op
     try {
       if (action === "report") {
         const done = await reportLeakedKey({ vaultId: openKey.vaultId, agentSecret: openKey.agentSecret, finder: to });
-        entry = { action, verdict: "handed_in", text: `${done.rewardXlm} XLM paid to ${shortHash(to, 5, 4)}. This key can never pay again. Key number ${openKey.round + 1} is up now.`, url: done.explorerUrl };
+        entry = { action, verdict: "handed_in", text: `${xlmText(done.rewardXlm)} paid to ${shortHash(to, 5, 4)}. This key can never pay again. Key number ${openKey.round + 1} is up now.`, url: done.explorerUrl };
       } else {
         const amount = action === "take" ? all : SHOP_XLM;
         const done = await payWithOpenKey(openKey, params!.xlmSacId, action === "take" ? to : openKey.shop, BigInt(Math.round(amount * STROOPS)));
@@ -90,7 +90,7 @@ export function StolenKey({ mode, openKey, reload }: { mode: UiMode; openKey: Op
         {row("take", `Send all ${all} XLM to yourself`, "Signed with the key above, in this browser", true)}
         <div className="grid gap-2 sm:grid-cols-2">
           {row("shop", `Spend ${SHOP_XLM} XLM at the shop`, `The one address it may pay, up to $${openKey.limits.dailyUsd.toFixed(2)} in 24 hours`)}
-          {row("report", `Hand the key in for ${openKey.rewardXlm} XLM`, "Ends this key for good and pays you for it")}
+          {row("report", `Hand the key in for ${xlmText(openKey.rewardXlm)}`, "Ends this key for good and pays you for it. The more was spent with it today, the less it earns")}
         </div>
       </div>
       <ul className="space-y-2" aria-live="polite" data-testid="key-log">

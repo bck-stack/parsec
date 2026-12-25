@@ -2,7 +2,7 @@ import { useState } from "react";
 import { type AgentInfo, type AgentRun, type BoughtPrice, type Outcome, type PayeeReport, type Step, askAgent } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
 import { contractUrl, formatXlm, shortHash } from "../format.js";
-import { showLimits, showable } from "../hiddenLimits.js";
+import { showLimits, showable, whyNotShowable } from "../hiddenLimits.js";
 import { type Asset, type OwnVault, approvePayment, refreshVault, setVaultBuckets, toStroops, useOwnVault } from "../ownVault.js";
 import type { BucketSnapshot } from "../types.js";
 
@@ -57,7 +57,7 @@ export const VERDICT: Record<Outcome["status"], { text: string; className: strin
   failed: { text: "NOT SENT", className: "bg-slate-700 text-slate-200" },
 };
 
-function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean, provable: boolean) {
+function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean, provable: boolean, whyNot: string | null) {
   if (o.status === "paid") {
     return (
       <>
@@ -72,7 +72,7 @@ function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean, prova
   if (o.status !== "blocked") return o.reason;
   const { code, qualifiedName } = o.contractError;
   // Under hidden limits the contract knows only what was proved, so #13 and #14 are about that.
-  const reason = !plain ? null : provable && code !== 36 ? "it is over what has been proved of your hidden limits so far" : plainReason(code, limits, own);
+  const reason = !plain ? null : whyNot ? whyNot : provable && code !== 36 ? "it is over what has been proved of your hidden limits so far" : plainReason(code, limits, own);
   return (
     <>
       {reason ? `The wallet said no: ${reason} (#${code}).` : `#${code} ${qualifiedName}`}{" "}
@@ -206,6 +206,12 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
   /** What a proof would show for this step, when the hidden limits do allow it. */
   const provable = (s: Step, payment: OnePayment | null) =>
     vault && payment && s.outcome.status === "blocked" && CAN_PROVE.has(s.outcome.contractError.code) ? showable(vault, payment, own.params?.xlmUsd) : null;
+  /** For a wallet with hidden rules: what this browser knows and the ledger does not. */
+  const whyNot = (s: Step) => {
+    if (!vault || s.outcome.status !== "blocked" || !CAN_PROVE.has(s.outcome.contractError.code)) return null;
+    const to = s.toLabel === "outside_seller" ? info.outsideSeller?.payTo : s.to;
+    return to ? whyNotShowable(vault, { to, asset: s.asset ?? "XLM", amount: s.amountXlm }, own.params?.xlmUsd) : null;
+  };
   const askAgain = (s: Step, payment: OnePayment) =>
     send(s.toLabel === "outside_seller" ? PRICE_MESSAGE : `Pay ${s.toLabel === "supplier" ? "our supplier" : s.to} ${payment.amount} XLM.`);
   const approve = async (s: Step, payment: OnePayment) => {
@@ -268,7 +274,7 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
                 {s.amountXlm && s.to && <span className="text-base text-slate-100">
                   {s.amountXlm} {s.asset ?? "XLM"} to {s.toLabel === "supplier" ? "the supplier" : s.toLabel === "outside_seller" ? (info.outsideSeller?.name ?? "another company") : <span className="mono-tabular">{shortHash(s.to, 5, 4)}</span>}
                 </span>}
-                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits, vault !== null, shown !== null)}</span>
+                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits, vault !== null, shown !== null, whyNot(s))}</span>
                 {s.report && <ReportCard report={s.report} />}
                 {s.price && <PriceCard price={s.price} />}
                 {payment && shown ? (

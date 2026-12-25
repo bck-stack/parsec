@@ -108,13 +108,14 @@ run(async () => {
   const deadKey = await kit.mustRefuse(leaky.pays, leaky.contractId, NOT_A_SIGNER, SMALL);
   console.log(`Reward set ${reward.txHash}, key handed in ${report.txHash}, the key refused ${deadKey.txHash}`);
   saveProof("leakedKey", {
-    label: "Proof #21: a leaked key hands itself in for 1 XLM and never pays again",
+    label: "Proof #21: a leaked key hands itself in for a reward and never pays again",
     txHash: report.txHash,
     ledger: report.ledger,
     wallet: leaky.contractId,
     agent: leaky.agent.publicKey(),
     finder: finder.publicKey(),
-    rewardStroops: "10000000",
+    /** What the vault paid: the reward, less the share of its daily cap that the key had spent. */
+    rewardStroops: String(scValToNative(report.returnValue).amount),
     rewardTxHash: reward.txHash,
     refused: deadKey,
   });

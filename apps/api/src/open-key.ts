@@ -23,7 +23,7 @@ import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
 import { UsageLimit } from "./limits.js";
 import { createRefusalRecorder } from "./refusal.js";
-import type { AgentKeyState, ParsecRelay } from "./relay.js";
+import type { ParsecRelay } from "./relay.js";
 import { deriveServerKeypair, deriveServerSeed } from "./server-keys.js";
 import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 import { CONTRACT_ID } from "./vault-routes.js";
@@ -70,6 +70,7 @@ export interface OpenKeyStatus {
   holdings: { xlm: number; usdc: number; usd: number | null };
   /** What a thief can spend in 24 hours, at the shop above and nowhere else. */
   mostSpendableUsd: number;
+  /** What handing the key in earns now: less than was set aside once somebody has spent with it. */
   rewardXlm: number;
   refused: { count: number; account: string };
   /** Today's keys are all handed in; the next one comes then. Null while the key above works. */
@@ -324,7 +325,7 @@ export function registerOpenKeyRoutes(
       mostSpendableUsd: mostSpendableUsd([
         { dailyCapsUsd: [OPEN_KEY_LIMITS.dailyUsd], agentBalanceUsd: price === null ? Number.POSITIVE_INFINITY : units(xlm?.agent_hot) * price + units(usdc?.agent_hot) },
       ]),
-      rewardXlm: units(key?.reward?.amountStroops),
+      rewardXlm: units(key?.reward?.earnedStroops),
       refused: { count, account: refusalAccounts[0]!.key.publicKey() },
       nextKeyAt: key?.revoked ? new Date(Date.now() + (rounds.check("round")?.retryAfterSecs ?? 0) * 1000).toISOString() : null,
     };
@@ -405,7 +406,7 @@ export function registerOpenKeyRoutes(
     signatureHex: z.string().regex(/^[0-9a-f]{128}$/i),
   });
 
-  const rewardXlmOf = (key: AgentKeyState) => (key.reward?.tokenId === xlmSacId ? Number(key.reward.amountStroops) / 1e7 : 0);
+  const xlmOf = (tokenId: string | undefined, stroops: string | undefined) => (tokenId === xlmSacId ? Number(stroops) / 1e7 : 0);
 
   /** Whether a wallet knows this key, whether it still pays, and what its finder gets. */
   app.get("/api/leaked-keys/:vaultId/:agent", deps.rateLimit, async (req, res) => {
@@ -415,7 +416,7 @@ export function registerOpenKeyRoutes(
     try {
       const key = await relay.readAgentKey!(vault, agent);
       res.setHeader("Cache-Control", "no-store");
-      return res.status(200).json(key ? { known: true, revoked: key.revoked, rewardXlm: rewardXlmOf(key) } : { known: false, revoked: false, rewardXlm: 0 });
+      return res.status(200).json(key ? { known: true, revoked: key.revoked, rewardXlm: xlmOf(key.reward?.tokenId, key.reward?.earnedStroops), setAsideXlm: xlmOf(key.reward?.tokenId, key.reward?.amountStroops) } : { known: false, revoked: false, rewardXlm: 0, setAsideXlm: 0 });
     } catch (e) {
       return res.status(502).json({ error: `The wallet could not be read: ${e instanceof Error ? e.message : "unknown error"}` });
     }
@@ -436,8 +437,8 @@ export function registerOpenKeyRoutes(
       if (key.revoked) return res.status(409).json({ error: "Somebody handed this key in already. It cannot pay any more." });
       reports.count(visitor);
       if (StrKey.isValidEd25519PublicKey(finder) && !(await server.getAccount(finder).catch(() => null))) await relay.fundWithFriendbot!(finder);
-      const sent = await relay.reportLeakedKey!({ contractId: parsed.data.vaultId, agent, finder, signatureHex });
-      const rewardXlm = rewardXlmOf(key);
+      const { reward, ...sent } = await relay.reportLeakedKey!({ contractId: parsed.data.vaultId, agent, finder, signatureHex });
+      const rewardXlm = xlmOf(reward?.tokenId, reward?.amountStroops);
       deps.recordSession({
         kind: "leaked_key_reported",
         label: "Leaked agent key handed in",

@@ -66,9 +66,11 @@ export function saveProof(key, proof) {
   fs.writeFileSync(DEPLOY_PATH, JSON.stringify(doc, null, 2) + "\n", "utf8");
 }
 
-export async function openKit() {
+/** `stopCardId`: another stop card contract than the shared one, for the drill of the alarm. */
+export async function openKit({ stopCardId: otherCards } = {}) {
   const deploy = JSON.parse(fs.readFileSync(DEPLOY_PATH, "utf8"));
-  const { xlmSacId, usdcSacId, stopCardId } = deploy.contracts;
+  const { xlmSacId, usdcSacId } = deploy.contracts;
+  const stopCardId = otherCards ?? deploy.contracts.stopCardId;
   const { networkPassphrase, rpcUrl, merchantPublicKey: merchant } = deploy;
   process.env.PARSEC_FEE_PAYER_SECRET = envSecret("PARSEC_FEE_PAYER_SECRET");
   const sponsor = Keypair.fromSecret(process.env.PARSEC_FEE_PAYER_SECRET);
@@ -79,7 +81,8 @@ export async function openKit() {
   const { createParsecX402Facilitator } = await load("x402.js");
   const { createRefusalRecorder } = await load("refusal.js");
   const { createVaultWallet } = await load("agent.js");
-  const relay = new LiveStellarRelay(loadApiConfig());
+  const config = loadApiConfig();
+  const relay = new LiveStellarRelay({ ...config, deployment: { ...config.deployment, contracts: { ...config.deployment.contracts, stopCardId } } });
 
   /** Signs `tx`, sends it and waits for the ledger. */
   const send = async (tx, expected = "SUCCESS", signer = sponsor) => {
@@ -127,11 +130,14 @@ export async function openKit() {
       networkPassphrase,
       facilitator,
       supplier: merchant,
-      refusals: createRefusalRecorder({ feePayerSecret: sponsor.secret(), rpcUrl, networkPassphrase, submit: (job) => job() }),
+      refusals: createRefusalRecorder({ feePayerSecret: sponsor.secret(), rpcUrl, networkPassphrase, submit: (job) => job(), lockdownWasmHash: deploy.wasmHashes.lockdown }),
     });
 
-  /** Opens a wallet with one agent on `killSwitch`; the first wallet brings the switch and its card. */
-  const openWallet = async (killSwitch, { perTxUsd = 1, dailyUsd = 5 } = {}) => {
+  /**
+   * One agent and the orders that open its wallet. `hiddenRootHex` keeps the payees and limits off the
+   * ledger: the policy then holds zeros and an empty list.
+   */
+  const planWallet = ({ perTxUsd = 1, dailyUsd = 5, hiddenRootHex = null, days = 30 } = {}) => {
     const agent = Keypair.random();
     const wallet = fresh();
     const orders = buildOpeningOrders({
@@ -139,11 +145,12 @@ export async function openKit() {
       contractId: wallet.contractId,
       policy: {
         agent: agent.publicKey(),
-        dailyUsdCapE7: BigInt(Math.round(dailyUsd * 1e7)),
-        perTxUsdCapE7: BigInt(Math.round(perTxUsd * 1e7)),
+        dailyUsdCapE7: hiddenRootHex ? 0n : BigInt(Math.round(dailyUsd * 1e7)),
+        perTxUsdCapE7: hiddenRootHex ? 0n : BigInt(Math.round(perTxUsd * 1e7)),
         minIntervalSecs: 0n,
-        allowlist: [merchant],
-        expiresAt: BigInt(Math.floor(Date.now() / 1000) + 30 * 86_400),
+        allowlist: hiddenRootHex ? [] : [merchant],
+        hidden: hiddenRootHex ? { contractId: deploy.contracts.hiddenLimitsId, rootHex: hiddenRootHex } : null,
+        expiresAt: BigInt(Math.floor(Date.now() / 1000) + days * 86_400),
         revoked: false,
         keySigns: true,
       },
@@ -153,9 +160,15 @@ export async function openKit() {
       ],
       reconciler: sponsor.publicKey(),
     });
-    const { txHash } = await relay.openWallets({ guardianPublicKey: owner.publicKey, killSwitch, wallets: [{ ...wallet, orders: orders.map((c) => ({ call: c, signature: signature(c.message) })) }] });
-    return { contractId: wallet.contractId, openTxHash: txHash, agent, nextNonce: BigInt(orders.length), pays: payer(agent, wallet.contractId) };
+    return { opening: { ...wallet, orders: orders.map((c) => ({ call: c, signature: signature(c.message) })) }, opened: { contractId: wallet.contractId, agent, nextNonce: BigInt(orders.length), pays: payer(agent, wallet.contractId) } };
   };
+  /** Opens one wallet per entry of `terms` on `killSwitch`, all in one transaction; the first ones bring the switch and its card. */
+  const openWallets = async (killSwitch, terms) => {
+    const plans = terms.map(planWallet);
+    const { txHash } = await relay.openWallets({ guardianPublicKey: owner.publicKey, killSwitch, wallets: plans.map((p) => p.opening) });
+    return plans.map((p) => ({ ...p.opened, openTxHash: txHash }));
+  };
+  const openWallet = async (killSwitch, terms) => (await openWallets(killSwitch, [terms]))[0];
 
   const ordered = async (contractId, orderCall, nonce, more = {}) => {
     const { txHash } = await relay.submitVaultAction({ contractId, call: orderCall, nonce, publicKey: owner.publicKey, signature: signature(orderCall.message), ...more });
@@ -193,9 +206,10 @@ export async function openKit() {
 
   /**
    * A smart account as OpenZeppelin builds it: rule 0 is the owner's, rule 1 the agent's, for transfers
-   * of XLM only. `policies` are attached to the agent's rule: `[contract, install parameter]`.
+   * of XLM only, or for anything its policies allow. `policies` are attached to the agent's rule:
+   * `[contract, install parameter]`.
    */
-  const openZeppelinAccount = async (policies) => {
+  const openZeppelinAccount = async (policies, { anyCall = false } = {}) => {
     const verifier = await create(await upload(wasm("multisig_ed25519_verifier_example.wasm")), []);
     const [accountOwner, agent] = [Keypair.random(), Keypair.random()];
     const signerOf = (kp) => xdr.ScVal.scvVec([symbol("External"), address(verifier.contractId), xdr.ScVal.scvBytes(kp.rawPublicKey())]);
@@ -203,15 +217,17 @@ export async function openKit() {
     const id = account.contractId;
 
     /** `fn(args)` on `contract`, authorized by the account under one of its rules. */
-    const authorized = async (kp, rule, contract, fn, args) => {
+    const authorized = async (kp, rule, contract, fn, args, inner = []) => {
       const nonce = xdr.Int64.fromString(crypto.randomBytes(8).readBigInt64BE().toString());
       const signatureExpirationLedger = (await server.getLatestLedger()).sequence + 60;
-      const rootInvocation = new xdr.SorobanAuthorizedInvocation({
-        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-          new xdr.InvokeContractArgs({ contractAddress: Address.fromString(contract).toScAddress(), functionName: fn, args })
-        ),
-        subInvocations: [],
-      });
+      const invocation = ([contract, functionName, args], subInvocations) =>
+        new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+            new xdr.InvokeContractArgs({ contractAddress: Address.fromString(contract).toScAddress(), functionName, args })
+          ),
+          subInvocations,
+        });
+      const rootInvocation = invocation([contract, fn, args], inner.map((call) => invocation(call, [])));
       const payload = hash(
         Buffer.from(
           xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(
@@ -219,7 +235,7 @@ export async function openKit() {
           ).toXDR()
         )
       );
-      const ruleIds = xdr.ScVal.scvVec([xdr.ScVal.scvU32(rule)]);
+      const ruleIds = xdr.ScVal.scvVec([rule, ...inner.map(() => rule)].map((r) => xdr.ScVal.scvU32(r)));
       const digest = hash(Buffer.from(struct({ account: address(id), context_rule_ids: ruleIds, signature_payload: xdr.ScVal.scvBytes(payload) }).toXDR()));
       const signers = xdr.ScVal.scvMap([new xdr.ScMapEntry({ key: signerOf(kp), val: xdr.ScVal.scvBytes(kp.sign(digest)) })]);
       const auth = new xdr.SorobanAuthorizationEntry({
@@ -245,30 +261,33 @@ export async function openKit() {
     /** Something the owner of the account does, under rule 0. */
     const byOwner = async (contract, fn, args) => submit((await authorized(accountOwner, 0, contract, fn, args)).op);
 
-    const kind = xdr.ScVal.scvVec([symbol("CallContract"), address(xlmSacId)]);
+    const kind = xdr.ScVal.scvVec(anyCall ? [symbol("Default")] : [symbol("CallContract"), address(xlmSacId)]);
     const attached = xdr.ScVal.scvMap(
       [...policies].sort(([a], [b]) => Buffer.compare(StellarSdk.StrKey.decodeContract(a), StellarSdk.StrKey.decodeContract(b))).map(([contract, val]) => new xdr.ScMapEntry({ key: address(contract), val }))
     );
     await byOwner(id, "add_context_rule", [kind, xdr.ScVal.scvString("agent"), xdr.ScVal.scvVoid(), xdr.ScVal.scvVec([signerOf(agent)]), attached]);
     await submit(call(xlmSacId, "transfer", [address(sponsor.publicKey()), address(id), i128(50_000_000n)]));
 
-    const payment = () => authorized(agent, 1, xlmSacId, "transfer", [address(id), address(merchant), i128(PAYMENT_STROOPS)]);
-    /** Nonce and footprint of the last payment that went through: a refused one touches the same entries. */
+    const payment = (amount = PAYMENT_STROOPS) => authorized(agent, 1, xlmSacId, "transfer", [address(id), address(merchant), i128(amount)]);
+    /** Nonce and footprint of the last call that went through: a refused one touches the same entries. */
     let passed = null;
     return {
       ...account,
       source: JSON.parse(fs.readFileSync(path.join(OZ_DIR, "source.json"), "utf8")),
       byOwner,
-      async pay() {
-        const p = await payment();
+      payment,
+      /** A call of the agent under its own rule; `inner` are the calls that `contract` makes for it. */
+      byAgent: (contract, fn, args, inner) => authorized(agent, 1, contract, fn, args, inner),
+      async pay(planned = payment()) {
+        const p = await planned;
         const tx = await server.prepareTransaction(await build(p.op));
         const done = await send(tx);
         passed = { nonceKey: p.nonceKey, data: tx.toEnvelope().v1.tx.ext.sorobanData };
         return done.txHash;
       },
-      /** The same payment, which policy `by` has to refuse with `code`. */
-      async refused(by, code, name) {
-        const p = await payment();
+      /** A call like the last one, which policy `by` has to refuse with `code`. */
+      async refused(by, code, name, planned = payment()) {
+        const p = await planned;
         const data = new SorobanDataBuilder(passed.data);
         const others = data.getReadWrite().filter((k) => k.toXDR("base64") !== passed.nonceKey.toXDR("base64"));
         const failed = await send(await build(p.op, data.setReadWrite([...others, p.nonceKey]).build()), "FAILED");
@@ -279,7 +298,7 @@ export async function openKit() {
     };
   };
 
-  return { deploy, merchant, xlmSacId, stopCardId, networkPassphrase, rpcUrl, server, sponsor, owner, relay, submit, build, send, call, create, upload, stranger, fresh, openWallet, orderSwitch, orderWallet, payer, mustPay, mustRefuse, openZeppelinAccount };
+  return { deploy, merchant, xlmSacId, stopCardId, networkPassphrase, rpcUrl, server, sponsor, owner, relay, submit, build, send, call, create, upload, stranger, fresh, openWallet, openWallets, orderSwitch, orderWallet, payer, mustPay, mustRefuse, openZeppelinAccount };
 }
 
 export const run = (main) =>

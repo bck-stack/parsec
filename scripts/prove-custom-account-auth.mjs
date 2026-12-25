@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   ParsecRpcClient,
   StellarSdk,
-  authorizeEntry,
   buildPqSignatureScVal,
   contractErrorCodeFromEvents,
   decodeContractError,
@@ -22,6 +21,7 @@ const {
   Keypair,
   Operation,
   TransactionBuilder,
+  authorizeEntry,
   hash: sha256,
   nativeToScVal,
   rpc,

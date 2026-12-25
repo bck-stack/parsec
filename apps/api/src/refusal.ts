@@ -1,4 +1,4 @@
-import { Address, Keypair, Networks, SorobanDataBuilder, type Transaction, TransactionBuilder, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Contract, Keypair, Networks, SorobanDataBuilder, type Transaction, TransactionBuilder, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { paymentOwnKeys, readRefusal, withRpcRetry } from "@parsec/sdk";
 import { alsoReadCode, firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 
@@ -12,7 +12,8 @@ import { alsoReadCode, firstOperation, sorobanDataOf, submitOperation } from "./
  * A failed simulation does not return the ledger entries the check reads. They are the same as for a
  * payment that passes, so the footprint comes from the last payment of that vault that did, in the
  * same token, plus the nonce of the refused authorization and the two entries that belong to one
- * payment only (`paymentOwnKeys`).
+ * payment only (`paymentOwnKeys`). When the limits of the agent are hidden, the vault also asks another
+ * contract, so what that one reads for this payee is added.
  */
 export interface LedgerRefusal {
   txHash: string;
@@ -55,6 +56,35 @@ const nonceKey = (vaultId: string, nonce: xdr.Int64): xdr.LedgerKey =>
     })
   );
 
+/** What the vault's question about hidden limits reads for `payTo`. Null when the limits are public. */
+async function hiddenLimitsReads(p: { server: rpc.Server; payer: string; networkPassphrase: string; vaultId: string; agent: string; payTo: string }): Promise<SorobanDataBuilder | null> {
+  const view = async (contractId: string, method: string, ...args: xdr.ScVal[]) => {
+    const tx = new TransactionBuilder(new Account(p.payer, "0"), { fee: "100", networkPassphrase: p.networkPassphrase })
+      .addOperation(new Contract(contractId).call(method, ...args))
+      .setTimeout(30)
+      .build();
+    const sim = await p.server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new Error(`${method}: ${sim.error.split("\n")[0]}`);
+    return sim;
+  };
+  const policy = scValToNative((await view(p.vaultId, "get_agent_policy", Address.fromString(p.agent).toScVal())).result!.retval) as { hidden?: [string, string?, Uint8Array?] } | null;
+  const [kind, contractId, root] = policy?.hidden ?? ["No"];
+  if (kind !== "Yes" || !contractId || !root) return null;
+  return (await view(contractId, "limits", xdr.ScVal.scvBytes(Buffer.from(root)), Address.fromString(p.payTo).toScVal())).transactionData;
+}
+
+/** Lets a transaction also read what `more` reads, with the resources for it. */
+function alsoRead(data: SorobanDataBuilder, more: SorobanDataBuilder): SorobanDataBuilder {
+  const [a, b] = [data.build(), more.build()];
+  const listed = new Set([...data.getReadOnly(), ...data.getReadWrite()].map((k) => k.toXDR("base64")));
+  const added = [...more.getReadOnly(), ...more.getReadWrite()].filter((k) => !listed.has(k.toXDR("base64")));
+  if (added.length === 0) return data;
+  return data
+    .setReadOnly([...data.getReadOnly(), ...added])
+    .setResources(a.resources.instructions + b.resources.instructions, a.resources.diskReadBytes + b.resources.diskReadBytes, a.resources.writeBytes + b.resources.writeBytes)
+    .setResourceFee(BigInt(a.resourceFee) + BigInt(b.resourceFee));
+}
+
 export function createRefusalRecorder(opts: {
   feePayerSecret: string;
   rpcUrl: string;
@@ -87,7 +117,9 @@ export function createRefusalRecorder(opts: {
         this.remember(vaultId, probed);
         if (!passed.has(key)) return null;
       }
-      const good = new SorobanDataBuilder(passed.get(key)!);
+      const hidden = await hiddenLimitsReads({ server, payer: payer.publicKey(), networkPassphrase: opts.networkPassphrase, vaultId, agent, payTo: transfer.payTo });
+      const remembered = new SorobanDataBuilder(passed.get(key)!);
+      const good = hidden ? alsoRead(remembered, hidden) : remembered;
       const listed = new Set([...good.getReadOnly(), ...good.getReadWrite()].map((k) => k.toXDR("base64")));
       const own = paymentOwnKeys({ vaultId, agent, ...transfer }).filter((k) => !listed.has(k.toXDR("base64")));
       // A payment that passed its simulation and was refused later is the remembered one itself, and the network takes no key twice.
@@ -101,12 +133,10 @@ export function createRefusalRecorder(opts: {
         const { hash, final } = await submitOperation({ server, payer, networkPassphrase: opts.networkPassphrase, operation: firstOperation(refused), data });
         if (final.status !== "FAILED") return null;
         const events = (final as { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }).diagnosticEventsXdr ?? [];
-        return {
-          txHash: hash,
-          ledger: final.ledger,
-          explorerUrl: `https://stellar.expert/explorer/${network}/tx/${hash}`,
-          errorCode: readRefusal(events, vaultId).vaultErrorCode,
-        };
+        const errorCode = readRefusal(events, vaultId).vaultErrorCode;
+        // The owner has changed what the check reads since that payment, so the next refusal looks again.
+        if (errorCode === null) passed.delete(key);
+        return { txHash: hash, ledger: final.ledger, explorerUrl: `https://stellar.expert/explorer/${network}/tx/${hash}`, errorCode };
       });
     },
   };

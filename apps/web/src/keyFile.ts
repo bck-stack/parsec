@@ -27,8 +27,10 @@ export function keyFileOf(owner: Owner): KeyFile {
   };
 }
 
+export const keyText = (owner: Owner): string => JSON.stringify(keyFileOf(owner), null, 2);
+
 export function downloadKey(owner: Owner) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(keyFileOf(owner), null, 2)], { type: "application/json" }));
+  const url = URL.createObjectURL(new Blob([keyText(owner)], { type: "application/json" }));
   const a = document.createElement("a");
   a.href = url;
   a.download = "parsec-owner-key.json";

@@ -45,6 +45,18 @@ const hiddenRoot = (hidden: HiddenOnLedger | undefined): string | null => (hidde
 /** Sub-account number of the first deposit into a self-service vault. */
 const SELF_SERVICE_SUB_ACCOUNT = 1;
 
+/**
+ * What a report of a leaked key earns now, worked out like `leak::earned` in the vault: spending
+ * before the report costs the same share of the reward, and in the last day of the key it runs out.
+ */
+export function earnedReward(p: { amount: bigint; spentE7: bigint; dailyCapE7: bigint; expiresAt: bigint; now: bigint }): bigint {
+  const unspent = p.dailyCapE7 > p.spentE7 ? p.dailyCapE7 - p.spentE7 : 0n;
+  if (p.spentE7 > 0n && unspent === 0n) return 0n;
+  const left = p.expiresAt > p.now ? p.expiresAt - p.now : 0n;
+  const share = (amount: bigint, part: bigint, whole: bigint) => (part >= whole ? amount : (amount * part) / whole);
+  return share(share(p.amount, unspent, p.dailyCapE7), left, 86_400n);
+}
+
 /** Wallets of visitors: opening them, their orders, their switch and their stop card. */
 export abstract class Wallets extends Observer {
   /** `deposit_muxed` by the sponsor into the first sub-account of a self-service wallet. */
@@ -287,15 +299,20 @@ export abstract class Wallets extends Observer {
   public async readAgentKey(contractId: string, agent: string): Promise<AgentKeyState | null> {
     if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.treasury))) return null;
     const who = [Address.fromString(agent).toScVal()];
-    const [policy, reward] = await Promise.all([
-      this.rpcClient.readContractView<{ revoked: boolean } | null>(contractId, "get_agent_policy", who),
+    const [policy, reward, spentE7] = await Promise.all([
+      this.rpcClient.readContractView<{ revoked: boolean; daily_usd_cap_e7: bigint; expires_at: bigint } | null>(contractId, "get_agent_policy", who),
       this.rpcClient.readContractView<{ token: string; amount: bigint } | null>(contractId, "get_leak_reward", who),
+      this.rpcClient.readContractView<bigint>(contractId, "get_agent_daily_spend", who),
     ]);
-    return policy ? { revoked: policy.revoked, reward: reward ? { tokenId: String(reward.token), amountStroops: String(reward.amount) } : null } : null;
+    if (!policy) return null;
+    if (!reward) return { revoked: policy.revoked, reward: null };
+    const amount = BigInt(reward.amount);
+    const earned = earnedReward({ amount, spentE7: BigInt(spentE7), dailyCapE7: BigInt(policy.daily_usd_cap_e7), expiresAt: BigInt(policy.expires_at), now: BigInt(Math.floor(Date.now() / 1000)) });
+    return { revoked: policy.revoked, reward: { tokenId: String(reward.token), amountStroops: String(amount), earnedStroops: String(earned) } };
   }
 
-  public async reportLeakedKey(p: LeakReport): Promise<{ txHash: string; explorerUrl: string }> {
-    const { txHash } = await this.submitContractTx(
+  public async reportLeakedKey(p: LeakReport): Promise<{ txHash: string; explorerUrl: string; reward: { tokenId: string; amountStroops: string } | null }> {
+    const { txHash, returnValue } = await this.submitContractTx(
       p.contractId,
       "report_leaked_key",
       [
@@ -305,7 +322,8 @@ export abstract class Wallets extends Observer {
       ],
       `Leaked agent key ${p.agent} handed in`
     );
-    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+    const paid = returnValue as { token: string; amount: bigint } | null | undefined;
+    return { txHash, explorerUrl: explorerTxUrl(txHash), reward: paid ? { tokenId: String(paid.token), amountStroops: String(paid.amount) } : null };
   }
 
   /** Simulated with any account as the source, so nothing is sent and no key is needed. */

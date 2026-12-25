@@ -59,7 +59,7 @@ export function verdictOf(v: AddressView, xlmUsd: number | null = null): Verdict
 const TONE = { bad: "text-[#EF4444]", good: "text-[#10B981]", neutral: "text-slate-200" } as const;
 const FIELD = "mono-tabular mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#F59E0B] focus:outline-none";
 
-/** `/?view=address`: what one stolen key could take from any address. The browser asks Stellar's own servers. */
+/** `/?view=address`: what one stolen key could take from any address. The browser asks public Stellar servers. */
 export function AddressCheck({ state, onBack }: { state: ParsecState | null; onBack: () => void }) {
   const [address, setAddress] = useState(() => new URLSearchParams(window.location.search).get("address") ?? "");
   const [agent, setAgent] = useState(() => new URLSearchParams(window.location.search).get("agent") ?? "");
@@ -125,7 +125,7 @@ export function AddressCheck({ state, onBack }: { state: ParsecState | null; onB
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-balance text-2xl font-semibold sm:text-3xl">What could one stolen key take?</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300 sm:text-base">Enter an address. Your browser reads the answer from Stellar's own servers. Nothing is signed and nothing is sent.</p>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300 sm:text-base">Enter an address. Your browser reads the answer from public Stellar servers. Nothing is signed and nothing is sent.</p>
         </div>
         <button type="button" onClick={onBack} className="text-sm font-medium text-[#F59E0B] underline">
           Back to the agents

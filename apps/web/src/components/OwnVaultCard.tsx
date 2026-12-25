@@ -20,7 +20,8 @@ import {
   withdrawSavings,
 } from "../ownVault.js";
 import { SPLIT_PRESETS } from "@parsec/sdk/browser";
-import { downloadKey } from "../keyFile.js";
+import { downloadKey, keyText } from "../keyFile.js";
+import { isTelegramMiniApp } from "../telegramWebApp.js";
 import { ConnectAgent } from "./ConnectAgent.js";
 import { useCardWatch } from "../useCardWatch.js";
 
@@ -334,11 +335,52 @@ export function RestoreKey({ onText, children }: { onText: (text: string) => voi
     e.target.value = "";
     if (file) void file.text().then(onText);
   };
-  return (
+  const [pasted, setPasted] = useState<string | null>(null);
+  const choose = (
     <label className="cursor-pointer text-xs text-slate-400 underline focus-within:text-slate-200">
       {children}
       <input type="file" accept=".json,application/json" className="sr-only" onChange={read} data-testid="restore-key" />
     </label>
+  );
+  if (!isTelegramMiniApp()) return choose;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-3">
+        {choose}
+        <button type="button" className="text-xs text-slate-400 underline" onClick={() => setPasted((p) => (p === null ? "" : null))}>
+          Paste the text of my key
+        </button>
+      </div>
+      {pasted !== null && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onText(pasted);
+          }}
+        >
+          <textarea value={pasted} onChange={(e) => setPasted(e.target.value)} rows={4} aria-label="The text of your key" autoComplete="off" spellCheck={false} className={`${FIELD} mono-tabular text-xs`} data-testid="restore-key-text" />
+          <button type="submit" disabled={!pasted.trim()} className={BUTTON}>
+            Bring my wallets back
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** Telegram does not promise to save a file that a page has made, so there the same key is also given as text. */
+function KeyAsText({ owner }: { owner: Owner }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  return (
+    <div className="space-y-2">
+      <p className="text-xs leading-relaxed text-slate-400">Telegram may not save the file. Copy the key as text as well and keep it where only you can read it.</p>
+      <button type="button" className={BUTTON} onClick={() => void copyText(keyText(owner)).then(setCopied)}>
+        Copy my key as text
+      </button>
+      {copied !== null && <p className="text-xs text-slate-300">{copied ? "Copied. Paste it somewhere safe before you leave." : "Select this text and copy it:"}</p>}
+      {copied === false && <textarea readOnly value={keyText(owner)} rows={6} onFocus={(e) => e.target.select()} aria-label="The text of your key" className={`${FIELD} mono-tabular text-xs`} data-testid="key-text" />}
+    </div>
   );
 }
 
@@ -464,11 +506,12 @@ export function OwnVaultCard({
           <button
             type="button"
             className="text-xs text-slate-400 underline"
-            onClick={() => window.confirm("Remove your key and wallets from this browser? You need the downloaded key file to bring them back.") && forgetOwner()}
+            onClick={() => window.confirm("Remove your key and wallets from this browser? You need the copy of your key to bring them back.") && forgetOwner()}
           >
             Remove from this browser
           </button>
         </div>
+        {isTelegramMiniApp() && <KeyAsText owner={owner} />}
       </div>
     </div>
   );

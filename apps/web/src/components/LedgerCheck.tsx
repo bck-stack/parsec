@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rpc } from "@stellar/stellar-sdk";
-import { STELLAR_TESTNET, checkClaims, checkCode, horizonReader, ledgerClaims, type ClaimResult, type CodeResult, type RecordedRun } from "@parsec/sdk/browser";
+import { STELLAR_TESTNET, checkClaims, checkCode, horizonReader, ledgerClaims, withRpcRetry, type ClaimResult, type CodeResult, type RecordedRun } from "@parsec/sdk/browser";
 import { shortHash } from "../format.js";
 import type { ParsecState } from "../types.js";
 
@@ -17,7 +17,7 @@ function Status({ status }: { status: keyof typeof BADGE }) {
 }
 
 /**
- * `/?view=check`: the visitor's own browser asks Stellar's public servers about every recorded
+ * `/?view=check`: the visitor's own browser asks public Stellar servers about every recorded
  * transaction and hashes the contract code they return. This site supplies the claims, never an answer.
  */
 export function LedgerCheck({ state, stateError, onBack }: { state: ParsecState | null; stateError: string | null; onBack: () => void }) {
@@ -42,7 +42,7 @@ export function LedgerCheck({ state, stateError, onBack }: { state: ParsecState 
     const started = performance.now();
     try {
       await Promise.all([
-        checkCode(new rpc.Server(STELLAR_TESTNET.rpcUrl), run).then(setCode),
+        checkCode(withRpcRetry(new rpc.Server(STELLAR_TESTNET.rpcUrl)), run).then(setCode),
         checkClaims(horizonReader(STELLAR_TESTNET.horizonUrl), claims, (r) => setResults((m) => new Map(m).set(r.claim.text + r.claim.txHash, r))),
       ]);
       setSeconds((performance.now() - started) / 1000);
@@ -72,7 +72,7 @@ export function LedgerCheck({ state, stateError, onBack }: { state: ParsecState 
         <div className="min-w-0">
           <h1 className="text-balance text-2xl font-semibold sm:text-3xl">Do not take this website's word for it</h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300 sm:text-base">
-            Your browser asks Stellar's own servers about every claim below. Parsec only supplies the list, never the answers.
+            Your browser asks public Stellar servers about every claim below. Parsec only supplies the list, never the answers.
           </p>
         </div>
         <button type="button" onClick={onBack} className="text-sm font-medium text-[#F59E0B] underline">

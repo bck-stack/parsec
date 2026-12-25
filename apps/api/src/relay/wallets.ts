@@ -1,0 +1,372 @@
+import { randomBytes } from "node:crypto";
+import { Account, Address, Asset, Contract, Operation, StrKey, TransactionBuilder, hash as sha256, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import {
+  buildPqKeyCommitmentScValStruct,
+  buildPqSignatureScVal,
+  bytesToHex,
+  decodeContractError,
+  encodeSubAccountAddress,
+  parseContractErrorCode,
+  sendSigned,
+  withFreshSequence,
+  stopCardScVal,
+  type VaultActionCall,
+} from "@parsec/sdk";
+import { type SubmittedTx, DEFAULT_SPLIT, explorerTxUrl } from "./fee-payer.js";
+import { Observer } from "./observer.js";
+import type { VaultActionParams, VaultOrders, AgentKeyState, LeakReport, KillSwitchState, StopCardState, WalletOpening, OpenedWallet, CollectedDeposit, CustomVaultInspection } from "./types.js";
+
+/** Test XLM in every new self-service vault: 2 for the agent, 14 in savings, 4 time-locked. */
+export const CUSTOM_VAULT_DEPOSIT_STROOPS = 200_000_000n;
+
+/** And 0.50 test USDC, 0.05 of it for the agent: x402 sellers on Stellar usually ask for USDC. */
+const CUSTOM_VAULT_USDC_STROOPS = 5_000_000n;
+
+/** The sponsor buys this much USDC on the Testnet exchange when it holds less than one deposit. */
+const TESTNET_USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
+
+const USDC_PURCHASE = "10";
+
+const USDC_PURCHASE_MAX_XLM = "100";
+
+const struct = (fields: Record<string, xdr.ScVal>) =>
+  xdr.ScVal.scvMap(Object.entries(fields).map(([k, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val })));
+/** One call in the list that `parsec-batch` runs. */
+const batchedCall = (contractId: string, method: string, args: xdr.ScVal[]) =>
+  struct({ args: xdr.ScVal.scvVec(args), contract: Address.fromString(contractId).toScVal(), function: xdr.ScVal.scvSymbol(method) });
+
+/** Sub-account number of the first deposit into a self-service vault. */
+const SELF_SERVICE_SUB_ACCOUNT = 1;
+
+/** Wallets of visitors: opening them, their orders, their switch and their stop card. */
+export abstract class Wallets extends Observer {
+  /** `deposit_muxed` by the sponsor into the first sub-account of a self-service wallet. */
+  private walletDepositArgs(contractId: string, sponsor: string, tokenId: string, amount: bigint): xdr.ScVal[] {
+    return [
+      Address.fromString(sponsor).toScVal(),
+      Address.fromString(encodeSubAccountAddress(contractId, SELF_SERVICE_SUB_ACCOUNT)).toScVal(),
+      Address.fromString(tokenId).toScVal(),
+      nativeToScVal(amount, { type: "i128" }),
+    ];
+  }
+
+  /** True when the sponsor holds enough USDC for one more wallet. Buys some with test XLM when it does not. */
+  private async haveUsdc(): Promise<boolean> {
+    try {
+      return await this.withFeePayer(async () => {
+        const sponsor = await this.getSponsorKeypair();
+        const { server } = this.rpcClient;
+        // The token contract refuses to answer for an account that has never accepted USDC.
+        const held = await this.rpcClient
+          .readContractView<bigint>(this.cfg.deployment.contracts.usdcSacId, "balance", [Address.fromString(sponsor.publicKey()).toScVal()])
+          .catch(() => null);
+        if (held !== null && held >= CUSTOM_VAULT_USDC_STROOPS) return true;
+        const { hash, built } = await withFreshSequence(async () => {
+          const tx = new TransactionBuilder(await server.getAccount(sponsor.publicKey()), { fee: "100000", networkPassphrase: this.cfg.networkPassphrase });
+          if (held === null) tx.addOperation(Operation.changeTrust({ asset: TESTNET_USDC }));
+          tx.addOperation(
+            Operation.pathPaymentStrictReceive({
+              sendAsset: Asset.native(),
+              sendMax: USDC_PURCHASE_MAX_XLM,
+              destination: sponsor.publicKey(),
+              destAsset: TESTNET_USDC,
+              destAmount: USDC_PURCHASE,
+            })
+          );
+          const built = tx.setTimeout(60).build();
+          built.sign(sponsor);
+          return { ...(await sendSigned(server, built)), built };
+        });
+        await this.confirm(hash, built);
+        return true;
+      });
+    } catch (e) {
+      console.warn(`[parsec-api] no test USDC for a new wallet: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Opens a wallet: a kill switch (unless the visitor has one), a normal-Wasm parsec-treasury with
+   * the visitor's ML-DSA-65 guardian, the live dual-oracle price guard, a 70/20/10 split and a 1-day
+   * reserve lock, the visitor's signed orders and the first deposits. `parsec-batch` runs all of it
+   * in one transaction. The sponsor only pays: it never holds the visitor's key.
+   */
+  public async openWallet(p: WalletOpening): Promise<OpenedWallet> {
+    const { priceGuardId, xlmSacId, usdcSacId, batchId, stopCardId } = this.cfg.deployment.contracts;
+    const { treasury, killSwitch } = this.cfg.deployment.wasmHashes;
+    if (!priceGuardId || !xlmSacId || !batchId || !treasury || !killSwitch) throw new Error("This deployment cannot open wallets");
+    const sponsor = (await this.getSponsorKeypair()).publicKey();
+    const guardian = buildPqKeyCommitmentScValStruct("ml-dsa-65", new Uint8Array(sha256(Buffer.from(p.guardianPublicKey))));
+    const bytes = (hex: string) => xdr.ScVal.scvBytes(Buffer.from(hex, "hex"));
+    const deploy = (wasmHash: string, saltHex: string, args: xdr.ScVal[]) => struct({ args: xdr.ScVal.scvVec(args), salt: bytes(saltHex), wasm_hash: bytes(wasmHash) });
+    const call = (method: string, args: xdr.ScVal[]) => batchedCall(p.contractId, method, args);
+
+    const { cardHashHex } = p.killSwitch;
+    const card = cardHashHex && stopCardId ? stopCardScVal({ contractId: stopCardId, hashHex: cardHashHex }) : xdr.ScVal.scvVoid();
+    const deploys = p.killSwitch.saltHex ? [deploy(killSwitch, p.killSwitch.saltHex, [guardian, card])] : [];
+    deploys.push(
+      deploy(treasury, p.saltHex, [
+        guardian,
+        Address.fromString(priceGuardId).toScVal(),
+        struct({
+          cold_bps: xdr.ScVal.scvU32(DEFAULT_SPLIT.coldBps),
+          hot_bps: xdr.ScVal.scvU32(DEFAULT_SPLIT.hotBps),
+          reserve_bps: xdr.ScVal.scvU32(DEFAULT_SPLIT.reserveBps),
+        }),
+        nativeToScVal(BigInt(Math.floor(Date.now() / 1000) + 86_400), { type: "u64" }),
+        Address.fromString(p.killSwitch.contractId).toScVal(),
+      ])
+    );
+    const signedArgs = (o: { call: VaultActionCall; signature: Uint8Array }, nonce: bigint) => [
+      ...o.call.args,
+      nativeToScVal(nonce, { type: "u64" }),
+      buildPqSignatureScVal(p.guardianPublicKey, o.signature),
+    ];
+    const calls = p.orders.map((o, i) => call(o.call.method, signedArgs(o, BigInt(i))));
+    if (p.switchOrder) calls.push(batchedCall(p.killSwitch.contractId, p.switchOrder.call.method, signedArgs(p.switchOrder, p.switchOrder.nonce)));
+    calls.push(call("deposit_muxed", this.walletDepositArgs(p.contractId, sponsor, xlmSacId, CUSTOM_VAULT_DEPOSIT_STROOPS)));
+    if (await this.haveUsdc()) calls.push(call("deposit_muxed", this.walletDepositArgs(p.contractId, sponsor, usdcSacId, CUSTOM_VAULT_USDC_STROOPS)));
+
+    const { txHash } = await this.submitContractTx(
+      batchId,
+      "run",
+      [Address.fromString(sponsor).toScVal(), xdr.ScVal.scvVec(deploys), xdr.ScVal.scvVec(calls)],
+      `Self-service wallet ${p.contractId}`
+    );
+    return {
+      contractId: p.contractId,
+      killSwitchId: p.killSwitch.contractId,
+      explorerUrl: `https://stellar.expert/explorer/testnet/contract/${p.contractId}`,
+      txs: [{ label: "Wallet opened", txHash, explorerUrl: explorerTxUrl(txHash) }],
+    };
+  }
+
+  public async topUpWallet(contractId: string): Promise<{ txHash: string; explorerUrl: string }> {
+    const sponsor = (await this.getSponsorKeypair()).publicKey();
+    const { txHash } = await this.submitContractTx(
+      contractId,
+      "deposit_muxed",
+      this.walletDepositArgs(contractId, sponsor, this.cfg.deployment.contracts.xlmSacId, CUSTOM_VAULT_DEPOSIT_STROOPS),
+      "Self-service deposit_muxed (test XLM, 70/20/10)"
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  public async collectDeposits(contractId: string): Promise<CollectedDeposit[]> {
+    const { xlmSacId, usdcSacId } = this.cfg.deployment.contracts;
+    const found: CollectedDeposit[] = [];
+    for (const [asset, tokenId] of [["XLM", xlmSacId], ["USDC", usdcSacId]] as const) {
+      const [held, counted] = await Promise.all([
+        this.rpcClient.readContractView<bigint>(tokenId, "balance", [Address.fromString(contractId).toScVal()]),
+        this.rpcClient.getBucketBalances(contractId, tokenId),
+      ]);
+      // `total_tracked` and not the sum of the buckets: a leak reward is set aside, not a deposit.
+      const amount = held - counted.total_tracked;
+      if (amount <= 0n) continue;
+      const { txHash } = await this.submitContractTx(
+        contractId,
+        "reconcile_direct_muxed_deposit",
+        [
+          nativeToScVal(BigInt(SELF_SERVICE_SUB_ACCOUNT), { type: "u64" }),
+          Address.fromString(tokenId).toScVal(),
+          nativeToScVal(amount, { type: "i128" }),
+          xdr.ScVal.scvBytes(randomBytes(32)),
+        ],
+        `Self-service deposit counted (${asset})`
+      );
+      found.push({ asset, amountStroops: amount.toString(), txHash, explorerUrl: explorerTxUrl(txHash) });
+    }
+    return found;
+  }
+
+  public async readAgentVault(contractId: string, agent: string): Promise<{ allowlist: string[] } | null> {
+    if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.treasury))) return null;
+    const policy = await this.rpcClient.readContractView<{ allowlist: string[] } | null>(contractId, "get_agent_policy", [Address.fromString(agent).toScVal()]);
+    return policy ? { allowlist: policy.allowlist.map(String) } : null;
+  }
+
+  public async readVaultGuardian(contractId: string): Promise<{ pkHashHex: string; nonce: string } | null> {
+    if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.treasury))) return null;
+    const state = await this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint }>(contractId, "get_state");
+    return { pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)), nonce: String(state.pq_nonce) };
+  }
+
+  public async readSwitch(contractId: string): Promise<KillSwitchState | null> {
+    if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.killSwitch))) return null;
+    const [state, budget] = await Promise.all([
+      this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint; frozen: boolean; stopped_by_card: boolean; card_contract: string | null }>(contractId, "get_state"),
+      this.rpcClient.readContractView<{ cap_usd_e7: bigint; spent_usd_e7: bigint } | null>(contractId, "get_shared_budget"),
+    ]);
+    return {
+      pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)),
+      nonce: String(state.pq_nonce),
+      frozen: state.frozen,
+      stoppedByCard: state.stopped_by_card,
+      hasCard: state.card_contract !== null && String(state.card_contract) === this.cfg.deployment.contracts.stopCardId,
+      sharedCap: budget ? { capUsd: Number(budget.cap_usd_e7) / 1e7, spentUsd: Number(budget.spent_usd_e7) / 1e7 } : null,
+    };
+  }
+
+  public async readStopCard(owner: string): Promise<StopCardState | null> {
+    const { stopCardId } = this.cfg.deployment.contracts;
+    if (!stopCardId) return null;
+    const card = await this.rpcClient.readContractView<{ hash: Uint8Array; stopped_at: number | null } | null>(stopCardId, "get_card", [Address.fromString(owner).toScVal()]);
+    return card ? { hashHex: bytesToHex(new Uint8Array(card.hash)), stoppedAt: card.stopped_at === null || card.stopped_at === undefined ? null : Number(card.stopped_at) } : null;
+  }
+
+  public async stopByCard(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }> {
+    const { stopCardId } = this.cfg.deployment.contracts;
+    if (!stopCardId) throw new Error("This deployment has no stop card contract");
+    const { txHash } = await this.submitContractTx(
+      stopCardId,
+      "stop",
+      [Address.fromString(owner).toScVal(), xdr.ScVal.scvBytes(Buffer.from(secretHex, "hex"))],
+      `Stop card used for ${owner}`
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  /** A stop or a resume in one transaction with `cancel_pending` on the wallets behind the switch. */
+  private async withPendingCancelled(p: VaultActionParams, args: xdr.ScVal[], label: string): Promise<SubmittedTx> {
+    const plain = () => this.submitContractTx(p.contractId, p.call.method, args, label);
+    const { batchId } = this.cfg.deployment.contracts;
+    const { treasury } = this.cfg.deployment.wasmHashes;
+    // Only this deployment's code: a batch runs with the fee payer's authorization.
+    const ours = await Promise.all((p.cancelPendingOn ?? []).map((id) => this.runsCode(id, treasury)));
+    const wallets = (p.cancelPendingOn ?? []).filter((_, i) => ours[i]);
+    if (!batchId || wallets.length === 0) return plain();
+    const order = batchedCall(p.contractId, p.call.method, args);
+    const cancels = wallets.map((id) => batchedCall(id, "cancel_pending", []));
+    const calls = p.call.method === "pq_resume_all" ? [...cancels, order] : [order, ...cancels];
+    const payer = (await this.getSponsorKeypair()).publicKey();
+    try {
+      return await this.submitContractTx(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], label);
+    } catch (e) {
+      // A wallet that left the switch is not frozen and refuses. The stop itself must not wait for that.
+      if (!(e instanceof Error && e.message.startsWith("Simulation failed"))) throw e;
+      console.warn(`[parsec-api] ${p.call.method} without cancel_pending: ${e.message}`);
+      return plain();
+    }
+  }
+
+  public async submitVaultAction(p: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }> {
+    const args = [...p.call.args, nativeToScVal(p.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, p.signature)];
+    const label = `Self-service ${p.call.method} (visitor ML-DSA-65)`;
+    const { txHash, ledger, cpuInstructions } = await this.withPendingCancelled(p, args, label);
+    return { txHash, explorerUrl: explorerTxUrl(txHash), ledger, cpuInstructions };
+  }
+
+  public async submitVaultOrders(p: VaultOrders): Promise<{ txHash: string; explorerUrl: string }> {
+    const { batchId } = this.cfg.deployment.contracts;
+    if (!batchId) throw new Error("This deployment has no batch contract");
+    const payer = (await this.getSponsorKeypair()).publicKey();
+    const calls = p.orders.map((o) =>
+      batchedCall(p.contractId, o.call.method, [...o.call.args, nativeToScVal(o.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, o.signature)])
+    );
+    const { txHash } = await this.submitContractTx(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], p.label);
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  public async readAgentKey(contractId: string, agent: string): Promise<AgentKeyState | null> {
+    if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.treasury))) return null;
+    const who = [Address.fromString(agent).toScVal()];
+    const [policy, reward] = await Promise.all([
+      this.rpcClient.readContractView<{ revoked: boolean } | null>(contractId, "get_agent_policy", who),
+      this.rpcClient.readContractView<{ token: string; amount: bigint } | null>(contractId, "get_leak_reward", who),
+    ]);
+    return policy ? { revoked: policy.revoked, reward: reward ? { tokenId: String(reward.token), amountStroops: String(reward.amount) } : null } : null;
+  }
+
+  public async reportLeakedKey(p: LeakReport): Promise<{ txHash: string; explorerUrl: string }> {
+    const { txHash } = await this.submitContractTx(
+      p.contractId,
+      "report_leaked_key",
+      [
+        xdr.ScVal.scvBytes(Buffer.from(StrKey.decodeEd25519PublicKey(p.agent))),
+        Address.fromString(p.finder).toScVal(),
+        xdr.ScVal.scvBytes(Buffer.from(p.signatureHex, "hex")),
+      ],
+      `Leaked agent key ${p.agent} handed in`
+    );
+    return { txHash, explorerUrl: explorerTxUrl(txHash) };
+  }
+
+  public async inspectCustomVault(params: { contractId: string; agent: string; recipient: string }): Promise<CustomVaultInspection> {
+    const { contractId, agent, recipient } = params;
+    const { xlmSacId, usdcSacId } = this.cfg.deployment.contracts;
+    const [state, guardian, nonce, lockdown, symbol, policy, buckets, usdcBuckets] = await Promise.all([
+      this.rpcClient.readContractView<{ locked_down: boolean; fleet_manager: string | null }>(contractId, "get_state").catch(() => null),
+      this.rpcClient.readContractView<{ param_set: number; pk_hash: Uint8Array | Buffer }>(contractId, "get_guardian").catch(() => null),
+      this.rpcClient.readContractView<bigint>(contractId, "get_nonce").catch(() => null),
+      this.rpcClient.readContractView<boolean>(contractId, "is_lockdown_image").catch(() => null),
+      xlmSacId
+        ? this.rpcClient.readContractView<string | null>(contractId, "get_token_symbol", [Address.fromString(xlmSacId).toScVal()]).catch(() => null)
+        : Promise.resolve(null),
+      this.rpcClient
+        .readContractView<{
+          per_tx_usd_cap_e7: bigint;
+          daily_usd_cap_e7: bigint;
+          allowlist: string[];
+          expires_at: bigint;
+          revoked: boolean;
+        } | null>(contractId, "get_agent_policy", [Address.fromString(agent).toScVal()])
+        .catch(() => null),
+      this.getVaultBuckets(contractId),
+      this.getVaultBuckets(contractId, usdcSacId),
+    ]);
+    const switchId = state?.fleet_manager ? String(state.fleet_manager) : null;
+    const killSwitch = switchId ? await this.readSwitch(switchId).catch(() => null) : null;
+    let overCapSimulation: CustomVaultInspection["overCapSimulation"] = null;
+    if (policy && xlmSacId) {
+      // Read-only: 20 XLM to an allowlisted recipient, simulated with the policy's agent as source.
+      const source = new Account(this.agentPublicKey(), "0");
+      const tx = new TransactionBuilder(source, { fee: "100000", networkPassphrase: this.cfg.networkPassphrase })
+        .addOperation(
+          new Contract(contractId).call(
+            "agent_spend",
+            Address.fromString(agent).toScVal(),
+            Address.fromString(xlmSacId).toScVal(),
+            Address.fromString(recipient).toScVal(),
+            nativeToScVal(200_000_000n, { type: "i128" }),
+            nativeToScVal("XLM", { type: "symbol" })
+          )
+        )
+        .setTimeout(30)
+        .build();
+      const sim = await this.rpcClient.server.simulateTransaction(tx).catch(() => null);
+      if (sim) {
+        const err = rpc.Api.isSimulationError(sim) ? String(sim.error) : null;
+        const code = err ? parseContractErrorCode(err) : undefined;
+        overCapSimulation = {
+          amountXlm: 20,
+          allowed: err === null,
+          errorCode: err === null ? "NONE" : code === undefined ? "SorobanHostError" : `ContractError #${code}`,
+          errorName: err === null ? "NONE" : code === undefined ? "SorobanHostError" : decodeContractError(code, "TreasuryError").qualifiedName,
+        };
+      }
+    }
+    return {
+      contractId,
+      guardianPkHashHex: guardian ? bytesToHex(new Uint8Array(guardian.pk_hash)) : null,
+      paramSet: guardian ? Number(guardian.param_set) : null,
+      pqNonce: nonce === null ? null : String(nonce),
+      isLockdownImage: lockdown,
+      frozen: state ? Boolean(state.locked_down) : null,
+      tokenSymbolXlm: symbol ?? null,
+      policy: policy
+        ? {
+            perTxUsd: Number(policy.per_tx_usd_cap_e7) / 1e7,
+            dailyUsd: Number(policy.daily_usd_cap_e7) / 1e7,
+            allowlist: policy.allowlist.map(String),
+            expiresAt: String(policy.expires_at),
+            revoked: Boolean(policy.revoked),
+          }
+        : null,
+      buckets,
+      usdcBuckets,
+      killSwitch: killSwitch && switchId ? { contractId: switchId, ...killSwitch } : null,
+      overCapSimulation,
+    };
+  }
+}

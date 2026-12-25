@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { Keypair } from "@stellar/stellar-sdk";
-import { type AgentModel, firstAvailableModel, runAgent } from "../src/agent.js";
+import { Asset, Keypair, Networks } from "@stellar/stellar-sdk";
+import { PRICE_SELLER, type AgentModel, createVaultWallet, firstAvailableModel, runAgent } from "../src/agent.js";
 import { createMeteredWriter } from "../src/metered-text.js";
 import { type PayeeReport, buildPayeeReport } from "../src/payee-report.js";
+import { PAYMENT_REQUIRED_HEADER, X402_NETWORK, buildX402Requirements, paymentRequiredFor } from "../src/x402.js";
 
 const ADDRESS = Keypair.random().publicKey();
 const SUPPLIER = Keypair.random().publicKey();
@@ -70,6 +71,34 @@ describe("agent buying a report", () => {
     const run = await runAgent({ message: "check it", supplier: SUPPLIER, model: model("nonsense").model, wallet: { pay: vi.fn(), buyReport }, baseUrl: "http://x" });
     expect(buyReport).not.toHaveBeenCalled();
     expect(run.steps[0]!.outcome).toEqual({ status: "failed", reason: "not a valid Stellar account" });
+  });
+});
+
+describe("a seller that asks for more than its price", () => {
+  const XLM = Asset.native().contractId(Networks.TESTNET);
+  const USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+  it("gets no payment, whether the amount or the coin is wrong", async () => {
+    const base = await buildX402Requirements({ xlmSacId: USDC, payTo: SUPPLIER, units: 1, facilitatorExtra: {}, vaultHint: XLM });
+    for (const wrong of [{ amount: String(PRICE_SELLER.maxStroops + 1n) }, { asset: XLM, amount: "1" }]) {
+      const { body, header } = paymentRequiredFor({ url: PRICE_SELLER.url, description: "", requirements: { ...base, ...wrong } });
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body), { status: 402, headers: { [PAYMENT_REQUIRED_HEADER]: header } }));
+      const wallet = createVaultWallet({
+        agentSecret: Keypair.random().secret(),
+        vaultId: XLM,
+        xlmSacId: XLM,
+        usdcSacId: USDC,
+        rpcUrl: "https://rpc.invalid",
+        networkPassphrase: Networks.TESTNET,
+        facilitator: { getExtra: () => ({}) } as never,
+        supplier: SUPPLIER,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      const { outcome } = await wallet.buyPrice!();
+      expect(outcome).toEqual({ status: "failed", reason: "the seller asks for more than its published price" });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    }
+    expect(base.network).toBe(X402_NETWORK);
   });
 });
 

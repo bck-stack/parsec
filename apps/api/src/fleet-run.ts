@@ -3,6 +3,7 @@ import { Address, Contract, type Keypair, SorobanDataBuilder, type Transaction, 
 import { confirmSigned, contractErrorCodeFromEvents, decodeContractError, parseContractErrorCode, sendSigned, withFreshSequence, withRpcRetry } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
+import { UsageLimit } from "./limits.js";
 import type { ParsecRelay } from "./relay.js";
 import { deriveServerKeypair } from "./server-keys.js";
 
@@ -266,8 +267,7 @@ export function registerFleetRunRoutes(
     run: runner?.current() ?? null,
     lastOrder: deps.lastOrder(),
   });
-  const starts = new Map<string, number[]>();
-  const today: number[] = [];
+  const starts = new UsageLimit({ perVisitor: STARTS_PER_WINDOW, windowMs: WINDOW_MS, perDay: RUNS_PER_DAY });
 
   app.get("/api/fleet/agents", (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -277,17 +277,11 @@ export function registerFleetRunRoutes(
   app.post("/api/fleet/agents/run", deps.rateLimit, (req, res) => {
     if (!runner) return res.status(503).json({ error: "The fleet agents are not configured on this API (they need PARSEC_FEE_PAYER_SECRET and PARSEC_FLEET_GUARDIAN_SEED_HEX)" });
     if (!runner.current()?.running) {
-      const now = Date.now();
-      const ip = req.ip || "local";
-      const recent = (starts.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-      while (today.length > 0 && now - today[0]! > 86_400_000) today.shift();
-      const first = recent.length >= STARTS_PER_WINDOW ? recent[0]! + WINDOW_MS : today.length >= RUNS_PER_DAY ? today[0]! + 86_400_000 : null;
-      if (first !== null) {
-        const retryAfterSecs = Math.ceil((first - now) / 1000);
+      const usedUp = starts.take(req.ip || "local");
+      if (usedUp) {
+        const { retryAfterSecs } = usedUp;
         return res.status(429).setHeader("retry-after", String(retryAfterSecs)).json({ error: `These agents have run often enough for now. The next start is free in ${Math.ceil(retryAfterSecs / 60)} min.`, retryAfterSecs });
       }
-      starts.set(ip, [...recent, now]);
-      today.push(now);
     }
     runner.start();
     return res.status(200).json(view());

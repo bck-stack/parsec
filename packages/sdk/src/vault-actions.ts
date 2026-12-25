@@ -1,11 +1,14 @@
 import { Address, StrKey, hash, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import {
   type BucketName,
+  type PqAlgorithm,
   bucketToU32,
   buildPqActionMessage,
+  buildPqKeyCommitmentScVal,
   buildPqWithdrawPayloadHash,
   buildRegisterTokenPayloadHash,
   concatBytes,
+  hexToBytes,
 } from "./pq-payloads.js";
 import { type AgentPolicyInput, buildAgentPolicyScVal } from "./stellar.js";
 
@@ -49,7 +52,19 @@ export type SwitchAction =
   | { type: "resume_all"; newCardHashHex?: string | null }
   | { type: "set_card"; card: StopCardOrder }
   /** One 24-hour cap for all wallets together, and wallets to add to it. null takes the cap away. */
-  | { type: "set_shared_cap"; capUsdE7: bigint | null; wallets: string[] };
+  | { type: "set_shared_cap"; capUsdE7: bigint | null; wallets: string[] }
+  /** Wallets that no longer count against the shared cap, and that no longer pay while there is one. */
+  | { type: "remove_wallets"; wallets: string[] };
+
+/** Orders to a `parsec-fleet-manager`. */
+export type FleetAction =
+  | { type: "lock" }
+  | { type: "restore" }
+  | { type: "rotate_guardian"; alg: PqAlgorithm; pkHashHex: string }
+  /** Code the fleet runs while it is stopped. Takes effect after the timelock. */
+  | { type: "propose_lockdown_code"; wasmHashHex: string }
+  /** The contract whose alarm lets anybody stop the fleet; null for none. */
+  | { type: "set_alarm"; alarm: string | null };
 
 /** The `parsec-stop-card` contract and the SHA-256 of the secret on the card. */
 export interface StopCardOrder {
@@ -164,11 +179,79 @@ export function buildSwitchAction(params: SignedAt & { action: SwitchAction }): 
       const card = stopCardScVal(action.card);
       return order(at, "pq_set_card", "set_card", [card], sha256(xdrOf(card)));
     }
+    case "remove_wallets": {
+      const wallets = xdr.ScVal.scvVec(action.wallets.map(address));
+      return order(at, "pq_remove_wallets", "rm_wallets", [wallets], sha256(xdrOf(wallets)));
+    }
     case "set_shared_cap": {
       const args = [action.capUsdE7 === null ? xdr.ScVal.scvVoid() : i128(action.capUsdE7), xdr.ScVal.scvVec(action.wallets.map(address))];
       return order(at, "pq_set_shared_cap", "shared_cap", args, sha256(concatBytes(...args.map(xdrOf))));
     }
   }
+}
+
+/** The same for a fleet manager. */
+export function buildFleetAction(params: SignedAt & { action: FleetAction }): VaultActionCall {
+  const { action, ...at } = params;
+  switch (action.type) {
+    case "lock":
+      return order(at, "activate_fleet_lockdown", "fleet_lock", [], text("FLEET_LOCKDOWN"));
+    case "restore":
+      return order(at, "restore_fleet_normal", "fleet_rest", [], text("FLEET_RESTORE"));
+    case "rotate_guardian": {
+      const next = buildPqKeyCommitmentScVal(action.alg, hexToBytes(action.pkHashHex));
+      return order(at, "pq_rotate_guardian", "rot_guard", [next], sha256(xdrOf(next)));
+    }
+    case "propose_lockdown_code":
+      return order(at, "propose_lockdown_code", "prop_lock", [bytes32(action.wasmHashHex)], sha256(hexToBytes(action.wasmHashHex)));
+    case "set_alarm": {
+      const alarm = action.alarm ? address(action.alarm) : xdr.ScVal.scvVoid();
+      return order(at, "pq_set_alarm", "set_alarm", [alarm], sha256(xdrOf(alarm)));
+    }
+  }
+}
+
+/** Parameters that attach a `parsec-kill-switch` to a rule: how many signers it asks for, or all. */
+export const switchPolicyParams = (minSigners: number | null = null) => (minSigners === null ? xdr.ScVal.scvVoid() : xdr.ScVal.scvU32(minSigners));
+
+/** Parameters that attach a `parsec-stop-card` to a rule. */
+export const cardPolicyParams = (cardHashHex: string, minSigners: number | null = null) =>
+  symbolMap([["card_hash", bytes32(cardHashHex)], ["min_signers", switchPolicyParams(minSigners)]]);
+
+/** What `parsec-usd-policy` lets an agent do on a rule of an OpenZeppelin smart account. */
+export interface UsdTerms {
+  priceGuard: string;
+  tokens: Array<{ tokenId: string; symbol: string }>;
+  limits: { recipients: string[]; perPaymentUsdE7: bigint; perDayUsdE7: bigint } | { hiddenLimits: string; rootHex: string };
+  swapRouter?: string | null;
+  maxSwapLossBps?: number;
+  minSigners?: number | null;
+}
+
+/** Map keys the way the host sorts addresses: accounts before contracts, then by their bytes. */
+const byAddress = (a: string, b: string) => Buffer.compare(Address.fromString(a).toScAddress().toXDR(), Address.fromString(b).toScAddress().toXDR());
+
+export function usdTermsScVal(t: UsdTerms): xdr.ScVal {
+  const limits =
+    "rootHex" in t.limits
+      ? [xdr.ScVal.scvSymbol("Hidden"), address(t.limits.hiddenLimits), bytes32(t.limits.rootHex)]
+      : [
+          xdr.ScVal.scvSymbol("Open"),
+          symbolMap([
+            ["per_day_usd_e7", i128(t.limits.perDayUsdE7)],
+            ["per_payment_usd_e7", i128(t.limits.perPaymentUsdE7)],
+            ["recipients", xdr.ScVal.scvVec(t.limits.recipients.map(address))],
+          ]),
+        ];
+  const tokens = [...t.tokens].sort((a, b) => byAddress(a.tokenId, b.tokenId));
+  return symbolMap([
+    ["limits", xdr.ScVal.scvVec(limits)],
+    ["max_swap_loss_bps", xdr.ScVal.scvU32(t.maxSwapLossBps ?? 0)],
+    ["min_signers", switchPolicyParams(t.minSigners ?? null)],
+    ["price_guard", address(t.priceGuard)],
+    ["swap_router", t.swapRouter ? address(t.swapRouter) : xdr.ScVal.scvVoid()],
+    ["tokens", xdr.ScVal.scvMap(tokens.map((x) => new xdr.ScMapEntry({ key: address(x.tokenId), val: xdr.ScVal.scvSymbol(x.symbol) })))],
+  ]);
 }
 
 /**

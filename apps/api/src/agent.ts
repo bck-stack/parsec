@@ -131,7 +131,7 @@ const REPORT_TOOL = {
 } as const;
 
 /** x402 seller of another company, with its fixed price on Testnet. */
-export const PRICE_SELLER = { name: "SorobanScan", url: "https://prices-api.sorobanscan.com/x402/v1/assets/native/price", amountUsdc: "0.001" };
+export const PRICE_SELLER = { name: "SorobanScan", url: "https://prices-api.sorobanscan.com/x402/v1/assets/native/price", amountUsdc: "0.001", maxStroops: 10_000n };
 
 const PRICE_TOOL = {
   type: "function",
@@ -404,6 +404,7 @@ export function createVaultWallet(opts: {
   agentSecret: string;
   vaultId: string;
   xlmSacId: string;
+  usdcSacId: string;
   rpcUrl: string;
   networkPassphrase: string;
   facilitator: ParsecX402Facilitator;
@@ -416,7 +417,7 @@ export function createVaultWallet(opts: {
   fetchImpl?: typeof fetch;
 }): AgentWallet {
   const agent = Keypair.fromSecret(opts.agentSecret);
-  const { vaultId, xlmSacId, rpcUrl, networkPassphrase, refusals } = opts;
+  const { vaultId, xlmSacId, usdcSacId, rpcUrl, networkPassphrase, refusals } = opts;
   const transactionOf = (payload: PaymentPayload) => (payload.payload as { transaction: string }).transaction;
   const transfer = async (to: string, amountStroops: bigint) => {
     const base = await buildX402Requirements({ xlmSacId, payTo: to, units: 1, facilitatorExtra: opts.facilitator.getExtra(X402_NETWORK), vaultHint: vaultId });
@@ -465,7 +466,7 @@ export function createVaultWallet(opts: {
     return refused({ payload, preflight: { ok: false, error: now.firstLine, contractError: now } });
   };
   /** The full x402 loop with any seller: 402 challenge, vault-signed payment, retry. */
-  const purchase = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ outcome: AgentPayment; body: unknown }> => {
+  const purchase = async (url: string, agreed: { asset: string; atMost: bigint }, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ outcome: AgentPayment; body: unknown }> => {
     try {
       const request = (header?: string) =>
         (opts.fetchImpl ?? fetch)(url, {
@@ -479,6 +480,8 @@ export function createVaultWallet(opts: {
       const paymentRequired = decodePaymentRequiredHeader(required);
       const requirements = paymentRequired.accepts.find((a) => a.scheme === "exact" && a.network === X402_NETWORK);
       if (!requirements) return { outcome: failed("the seller does not take payments on this network"), body: null };
+      // The price is known beforehand. A seller that asks for more gets nothing, even within the owner's limits.
+      if (requirements.asset !== agreed.asset || BigInt(requirements.amount) > agreed.atMost) return { outcome: failed("the seller asks for more than its published price"), body: null };
       const payment = await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase });
       if (!payment.preflight.ok) return { outcome: await refused(payment), body: null };
       refusals?.remember(vaultId, transactionOf(payment.payload));
@@ -494,7 +497,7 @@ export function createVaultWallet(opts: {
   };
   return {
     async buyReport(address, baseUrl) {
-      const { outcome, body } = await purchase(`${baseUrl}/api/x402/payee-report`, {
+      const { outcome, body } = await purchase(`${baseUrl}/api/x402/payee-report`, { asset: xlmSacId, atMost: X402_UNIT_PRICE_STROOPS }, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ address }),
@@ -502,7 +505,7 @@ export function createVaultWallet(opts: {
       return { outcome, report: (body as { report?: PayeeReport } | null)?.report ?? null };
     },
     async buyPrice() {
-      const { outcome, body } = await purchase(PRICE_SELLER.url);
+      const { outcome, body } = await purchase(PRICE_SELLER.url, { asset: usdcSacId, atMost: PRICE_SELLER.maxStroops });
       const quote = body as { price_usd?: unknown; updated_at?: unknown } | null;
       // The seller's text reaches the page and the model, so only a plain number is taken from it.
       const priceUsd = /^\d{1,9}(?:\.\d{1,18})?$/.test(String(quote?.price_usd)) ? String(quote!.price_usd) : null;

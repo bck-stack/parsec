@@ -155,7 +155,7 @@ describe("@parsec/sdk CAP-84 W... muxed contract addresses", () => {
 
   it("returns false for non-W addresses in isValidMuxedContract", () => {
     expect(isValidMuxedContract(SAMPLE_CONTRACT)).toBe(false);
-    expect(isValidMuxedContract(Keypair.random().publicKey())).toThrow === undefined;
+    expect(isValidMuxedContract(Keypair.random().publicKey())).toBe(false);
     expect(isValidMuxedContract("invalid")).toBe(false);
   });
 
@@ -402,6 +402,7 @@ describe("@parsec/sdk helpers and Soroban ScVal builders", () => {
       "allowlist",
       "daily_usd_cap_e7",
       "expires_at",
+      "hidden",
       "key_signs",
       "min_interval_secs",
       "per_tx_usd_cap_e7",

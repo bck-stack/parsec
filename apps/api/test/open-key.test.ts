@@ -4,7 +4,7 @@ import request from "supertest";
 import { Account, Keypair, StrKey, rpc } from "@stellar/stellar-sdk";
 import { type VaultActionCall, buildLeakReportMessage, signVaultTransfer } from "@parsec/sdk";
 import type { ApiConfig } from "../src/config.js";
-import { registerOpenKeyRoutes } from "../src/open-key.js";
+import { ROUNDS_PER_DAY, registerOpenKeyRoutes } from "../src/open-key.js";
 import type { ParsecRelay, WalletOpening } from "../src/relay.js";
 import { deriveServerKeypair } from "../src/server-keys.js";
 
@@ -142,6 +142,26 @@ describe("the vault with a public agent key", () => {
     expect((await look(agent(1))).revoked).toBe(true);
     expect((await request(app).post("/api/leaked-keys").send(good)).status).toBe(409);
   });
+
+  it("starts a bounded number of rounds per day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { app, reportLeakedKey } = setup();
+    await status(app);
+    for (let round = 1; round <= ROUNDS_PER_DAY; round++) {
+      // Handed in at the contract, past this server.
+      await reportLeakedKey({ agent: agent(round).publicKey() });
+      vi.setSystemTime(Date.now() + 6_000);
+      expect((await status(app)).round).toBe(round + 1);
+    }
+    await reportLeakedKey({ agent: agent(ROUNDS_PER_DAY + 1).publicKey() });
+    vi.setSystemTime(Date.now() + 6_000);
+    const resting = await status(app);
+    expect(resting.round).toBe(ROUNDS_PER_DAY + 1);
+    expect(Date.parse(resting.nextKeyAt)).toBeGreaterThan(Date.now() + 80_000_000);
+    vi.setSystemTime(Date.now() + 86_400_000);
+    expect(await status(app)).toMatchObject({ round: ROUNDS_PER_DAY + 2, nextKeyAt: null });
+    vi.useRealTimers();
+  }, 30_000);
 
   it("gives a finder without an account one, so the reward can arrive", async () => {
     const { app, fundWithFriendbot } = setup();

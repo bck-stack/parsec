@@ -8,7 +8,9 @@ use soroban_sdk::{
     crypto::Hash,
     symbol_short,
     testutils::{Address as _, Ledger as _, MuxedAddress as _},
-    vec, Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, String, Symbol, Val, Vec,
+    vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, IntoVal, Map, MuxedAddress, String, Symbol, Val, Vec,
 };
 use stellar_accounts::smart_account::{
     self, AuthPayload, ContextRule, ContextRuleType, Signer, SmartAccountError,
@@ -479,4 +481,54 @@ fn only_the_account_changes_its_terms_and_the_day_goes_on() {
     w.account.remove_policy(&0, &0);
     assert_eq!(w.policy.get_terms(&w.account.address, &0), None);
     assert_eq!(w.spent(), 0);
+}
+
+/// Same inputs as packages/sdk/test/new-orders.test.ts.
+#[test]
+fn terms_match_sdk_vectors() {
+    let env = Env::default();
+    let at = |s: &str| Address::from_str(&env, s);
+    let vault = at("CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA");
+    let xlm = at("CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC");
+    let payee = at("GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H");
+    let mut tokens = Map::new(&env);
+    tokens.set(xlm.clone(), symbol_short!("XLM"));
+    tokens.set(vault.clone(), symbol_short!("USDC"));
+    let open = UsdTerms {
+        price_guard: vault.clone(),
+        tokens,
+        limits: Limits::Open(OpenLimits {
+            recipients: vec![
+                &env,
+                MuxedAddress::from(payee),
+                MuxedAddress::new(vault.clone(), 9),
+            ],
+            per_payment_usd_e7: 5,
+            per_day_usd_e7: 12,
+        }),
+        swap_router: Some(xlm.clone()),
+        max_swap_loss_bps: 100,
+        min_signers: Some(2),
+    };
+    let hidden = UsdTerms {
+        limits: Limits::Hidden(xlm, BytesN::from_array(&env, &[0xab; 32])),
+        swap_router: None,
+        max_swap_loss_bps: 0,
+        min_signers: None,
+        ..open.clone()
+    };
+    for (terms, expected) in [
+        (
+            open,
+            "08e36817ead41e3db33f3def5fe1ef246060c64026fad2f5c9386cd161012f4d",
+        ),
+        (
+            hidden,
+            "2a816aeaad2d2823ec68fa8d84ae9bcdb323e2f9d8be5e43b8965b7b3d74e94a",
+        ),
+    ] {
+        let hash = env.crypto().sha256(&terms.to_xdr(&env)).to_array();
+        let got: std::string::String = hash.iter().map(|b| std::format!("{b:02x}")).collect();
+        assert_eq!(got, expected);
+    }
 }

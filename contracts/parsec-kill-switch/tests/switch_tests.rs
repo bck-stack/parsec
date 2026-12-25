@@ -838,7 +838,7 @@ fn the_alarm_reaches_every_vault_through_its_card() {
     assert_eq!(owners[0].stop_epoch(), 1);
 }
 
-/// Same inputs as packages/sdk/test/vault-actions.test.ts.
+/// Same inputs as packages/sdk/test/vault-actions.test.ts and new-orders.test.ts.
 #[test]
 fn switch_orders_match_sdk_vectors() {
     let env = Env::default();
@@ -864,7 +864,7 @@ fn switch_orders_match_sdk_vectors() {
         ]),
         CardOrder {
             contract: xlm.clone(),
-            hash,
+            hash: hash.clone(),
         }
         .to_xdr(&env),
         joined(&[
@@ -882,6 +882,35 @@ fn switch_orders_match_sdk_vectors() {
             Bytes::from_array(&env, &50_000_000i128.to_be_bytes()),
         ]),
         build_leak_report_message(&env, &vault, &payee),
+        AgentPolicy {
+            agent: payee.clone(),
+            daily_usd_cap_e7: 0,
+            per_tx_usd_cap_e7: 0,
+            min_interval_secs: 0,
+            allowlist: vec![&env],
+            expires_at: 1_800_000_000,
+            revoked: false,
+            key_signs: true,
+            hidden: HiddenLimits::Yes(vault.clone(), hash.clone()),
+        }
+        .to_xdr(&env),
+        CardTerms {
+            card_hash: hash.clone(),
+            min_signers: Some(2),
+        }
+        .to_xdr(&env),
+        AlarmTerms {
+            drill_ledgers: Some(120),
+            ..alarm(&env)
+        }
+        .to_xdr(&env),
+        build_alarm_message(&env, &vault, &payee),
+        vec![
+            &env,
+            vault.clone(),
+            at("CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"),
+        ]
+        .to_xdr(&env),
     ];
     let expected = [
         "bacc4c38a4e0d6ba62f926e4a1ce093a88766cf42219e54ccd81953a869ceae0",
@@ -891,6 +920,11 @@ fn switch_orders_match_sdk_vectors() {
         "cd2662154e6d76b2b2b92e70c0cac3ccf534f9b74eb5b89819ec509083d00a50",
         "aa6a3edabfab8db789b528dd2f3f163659d4f9ccea11388f53bc8c99ccf9c895",
         "8733e84a287d60f7460fe5ecdcc102aa3486fb24f386db04c1a0f66f9b6d0557",
+        "af1d4f3c69c76564e2a07e2ed5d4f762b6c6ed57d74641028da46c58de09e141",
+        "552b2886623a41b16702f99416857c9b07b4526fc4f53796a138b70ae144f66d",
+        "790ef84603e77ba4f0be5b49053fc082356b7c8358aab086596ef49ca0bbc143",
+        "47c831f487c8b02e8495a1b5ac25d25dc3c68545bb89d5ebdd1341c4471acf57",
+        "e5112a03105933d45e8ae18a737859aae36913adaced38ba558ed8851942872e",
     ];
     for (payload, expected) in payloads.iter().zip(expected) {
         let got: std::string::String = hash_bytes(&env, payload)

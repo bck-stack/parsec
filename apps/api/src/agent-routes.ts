@@ -13,6 +13,7 @@ import {
 } from "./agent.js";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
+import { UsageLimit } from "./limits.js";
 import { deployLocalVault } from "./local-vault.js";
 import { createRefusalRecorder } from "./refusal.js";
 import type { ParsecRelay } from "./relay.js";
@@ -73,6 +74,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       agentSecret: agentSecret!,
       vaultId,
       xlmSacId,
+      usdcSacId: deployment.contracts.usdcSacId,
       rpcUrl: config.rpcUrl,
       networkPassphrase: config.networkPassphrase,
       facilitator: deps.getFacilitator()!,
@@ -137,8 +139,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     }
   }
 
-  const hits = new Map<string, number[]>();
-  const today: number[] = [];
+  const messages = new UsageLimit({ perVisitor: RUNS_PER_WINDOW, windowMs: WINDOW_MS, perDay: RUNS_PER_DAY });
   let atOnce = 0;
   const walletQueues = new Map<string, Promise<unknown>>();
   /** One call per vault at a time: two payments signed in the same ledger would race for the same AgentHot balance. */
@@ -183,24 +184,18 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     if (!enabled() || !merchant) {
       return res.status(503).json({ error: "The live agent is not configured on this API (it needs a language model and PARSEC_FEE_PAYER_SECRET)" });
     }
-    const now = Date.now();
-    const ip = req.ip || "local";
-    const recent = (hits.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-    while (today.length > 0 && now - today[0]! > 86_400_000) today.shift();
+    const visitor = req.ip || "local";
     const refuse = (reason: "visitor" | "day" | "queue", retryAfterSecs: number, error: string) =>
       res.status(429).setHeader("retry-after", String(retryAfterSecs)).json({ error, reason, retryAfterSecs });
-    if (recent.length >= RUNS_PER_WINDOW) {
-      const wait = Math.ceil((recent[0]! + WINDOW_MS - now) / 1000);
-      return refuse("visitor", wait, `You sent ${RUNS_PER_WINDOW} messages in 10 minutes, the limit for one visitor. The next one is free in ${Math.ceil(wait / 60)} min.`);
+    const usedUp = messages.check(visitor);
+    if (usedUp?.by === "visitor") {
+      return refuse("visitor", usedUp.retryAfterSecs, `You sent ${RUNS_PER_WINDOW} messages in 10 minutes, the limit for one visitor. The next one is free in ${Math.ceil(usedUp.retryAfterSecs / 60)} min.`);
     }
-    if (today.length >= RUNS_PER_DAY) {
-      return refuse("day", Math.ceil((today[0]! + 86_400_000 - now) / 1000), "The shared demo agent has used its messages for today. The other demos on this page still run live.");
-    }
+    if (usedUp) return refuse("day", usedUp.retryAfterSecs, "The shared demo agent has used its messages for today. The other demos on this page still run live.");
     if (atOnce >= MAX_AT_ONCE) {
       return refuse("queue", RETRY_SECS, `Several visitors are using the agent right now. Please try again in ${RETRY_SECS} seconds.`);
     }
-    hits.set(ip, [...recent, now]);
-    today.push(now);
+    messages.count(visitor);
     atOnce += 1;
     try {
       const vault = await openVault(parsed.data.vaultId);

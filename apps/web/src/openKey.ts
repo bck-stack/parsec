@@ -38,7 +38,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 }
 
 /** My own runs of this page add `?own-test` to the address, so that they are not counted as attempts of visitors. */
-const isOwnTest = () => new URLSearchParams(window.location.search).has("own-test");
+const ownTest = () => new URLSearchParams(window.location.search).get("own-test");
 
 /** Signs a payment with the public key in this browser and has it put on the ledger, whatever the vault answers. */
 export async function payWithOpenKey(key: OpenKey, asset: string, payTo: string, stroops: bigint): Promise<AttemptResult> {
@@ -50,7 +50,7 @@ export async function payWithOpenKey(key: OpenKey, asset: string, payTo: string,
     rpcUrl: STELLAR_TESTNET.rpcUrl,
     networkPassphrase: TESTNET_PASSPHRASE,
   });
-  return post("/api/open-key/attempts", { transaction, ...(isOwnTest() ? { ownTest: true } : {}) });
+  return post("/api/open-key/attempts", { transaction, ...(ownTest() ? { ownTest: ownTest() } : {}) });
 }
 
 export interface FoundKey {

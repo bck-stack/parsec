@@ -268,6 +268,56 @@ describe("client-signed MPP stream (POST /api/mpp/stream)", () => {
     expect(events.find((e) => e.event === "done")!.data).toMatchObject({ finalSeq: 12, cumulativeStroops: "120000" });
   });
 
+  it("does not let made-up vouchers move the cursor of the next visitor", async () => {
+    const app = createApp({ config: CONFIG, relay: relay(), streamIntervalMs: 1 });
+    const send = (vouchers: ReturnType<typeof batch>) => request(app).post("/api/mpp/stream").send({ channelId: "1", startSeq: 10, startStroops: "100000", vouchers });
+    const madeUp = batch(100).map((v) => ({ ...v, signatureHex: "00".repeat(64) }));
+    expect(sse((await send(madeUp)).text).find((e) => e.event === "rejected")!.data).toMatchObject({ index: 0, reason: "signature" });
+    expect((await request(app).get("/api/mpp/session")).body.startSeq).toBe(10);
+    // Two real ones and a bad one: only the two are taken.
+    const three = batch(3);
+    three[2] = { ...three[2]!, signatureHex: "00".repeat(64) };
+    await send(three);
+    expect((await request(app).get("/api/mpp/session")).body).toMatchObject({ startSeq: 12, startStroops: "120000" });
+  });
+
+  it("gives a range to one of two visitors who ask at the same time", async () => {
+    const app = createApp({ config: CONFIG, relay: relay(), streamIntervalMs: 1 });
+    const body = { channelId: "1", startSeq: 10, startStroops: "100000", vouchers: batch(3) };
+    const answers = await Promise.all([1, 2, 3].map(() => request(app).post("/api/mpp/stream").send(body)));
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409, 409]);
+  });
+
+  it("collects the vouchers of a visitor who left before they use up the deposit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const settleVoucher = vi.fn(async () => ({ txHash: "ab".repeat(32) }));
+      const config = { ...CONFIG, mppEd25519SeedHex: TEST_CHANNEL_SEED_HEX };
+      const app = createApp({ config, relay: relay({ settleVoucher } as unknown as Partial<ParsecRelay>), streamIntervalMs: 0 });
+      const seed = generateEphemeralEd25519Seed();
+      const key = bytesToHex(ed25519PublicKeyFromSeed(seed));
+      const stream = async (startSeq: number, startStroops: string, count: number) => {
+        const { body } = await request(app).post("/api/mpp/session").send({ sessionPkHex: key });
+        const vouchers = signVoucherBatch({ networkPassphrase: PASSPHRASE, contractId: CHANNEL, channelId: "1", rateStroopsPerToken: 10_000n, startSeq, startStroops, count, ed25519Seed32: seed });
+        return request(app).post("/api/mpp/stream").send({ channelId: "1", startSeq, startStroops, sessionId: body.sessionId, vouchers });
+      };
+      await stream(10, "100000", 2);
+      expect(settleVoucher).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 61_000);
+      // A client may start higher than the cursor; the open amount is then above 1 XLM.
+      await stream(12, "11000000", 1);
+      await vi.waitFor(() => expect(settleVoucher).toHaveBeenCalledOnce());
+      expect(vi.mocked(settleVoucher).mock.calls[0]).toMatchObject([{ seq: 12, cumulativeStroops: "120000" }]);
+      // The deposit is 5 XLM and one refill adds 5 more. Nothing above that is ever streamed.
+      expect((await stream(13, "100000000", 1)).status).toBe(409);
+      // Half an hour without a voucher: what nobody settled is given up.
+      vi.setSystemTime(Date.now() + 31 * 60_000);
+      expect((await request(app).get("/api/mpp/session")).body.startSeq).toBe(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects vouchers that are not signed by the channel's on-chain key", async () => {
     const otherKey = bytesToHex(ed25519PublicKeyFromSeed(new Uint8Array(32).fill(0x44)));
     const app = createApp({ config: CONFIG, relay: relay({}, otherKey), streamIntervalMs: 1 });
@@ -446,7 +496,7 @@ describe("server-held demo guardian (useDemoGuardian)", () => {
       paramSet: 65,
       pkHashHex: SERVER_GUARDIAN.pkHashHex,
       scope: ["activate_fleet_lockdown", "restore_fleet_normal"],
-      neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade"],
+      neverSigns: ["pq_rotate_guardian", "pq_withdraw", "propose_fleet_upgrade", "propose_lockdown_code", "pq_set_alarm"],
     });
     expect(JSON.stringify(res.body)).not.toContain(SERVER_GUARDIAN_SEED_HEX);
   });
@@ -535,6 +585,35 @@ describe("Q-Day demo auto-restore safeguard", () => {
     expect((await request(app).get("/api/demo/qday-auto-restore")).body.scheduled).toBe(false);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(r.qdayLockdown).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts the fleet again when an earlier process stopped before it could", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const r = relay();
+    // The first process locks the fleet and is gone before its timer runs out.
+    await request(createApp({ config: CONFIG, relay: r })).post("/api/demo/qday-lockdown").send(lockBody(DEMO_GUARDIAN_PK_HEX)).expect(200);
+    const next = createApp({ config: CONFIG, relay: r, autoRestoreLockdownMs: 25, resumeAutoRestore: true });
+    await vi.waitFor(async () => expect((await request(next).get("/api/demo/qday-auto-restore")).body.scheduled).toBe(true));
+    await vi.advanceTimersByTimeAsync(25);
+    await vi.waitFor(() => expect(r.qdayLockdown).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(r.qdayLockdown).mock.calls[1]![0]).toMatchObject({ restore: true, nonce: "5" });
+  });
+
+  it("tries again when a restore fails", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const r = relay();
+    const app = createApp({ config: CONFIG, relay: r, autoRestoreLockdownMs: 25 });
+    await request(app).post("/api/demo/qday-lockdown").send(lockBody(DEMO_GUARDIAN_PK_HEX)).expect(200);
+    vi.mocked(r.qdayLockdown).mockRejectedValueOnce(new Error("the node did not answer"));
+    // `waitFor` moves the virtual clock on, past the second try.
+    await vi.waitFor(async () => {
+      const { body } = await request(app).get("/api/demo/qday-auto-restore");
+      expect(body).toMatchObject({ scheduled: false, lastRun: { error: null } });
+    });
+    expect(r.qdayLockdown).toHaveBeenCalledTimes(3);
+    expect(quiet).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("the node did not answer"));
+    quiet.mockRestore();
   });
 
   it("never schedules for a non-demo guardian key or when disabled", async () => {

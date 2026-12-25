@@ -217,6 +217,9 @@ export const TREASURY_ERRORS: Record<number, string> = {
   31: "NotFrozen",
   32: "BeyondOwnBudget",
   33: "NotYourHelper",
+  34: "NoKeyToReport",
+  35: "HiddenAndPublic",
+  36: "LimitsNotShown",
 };
 
 export const SWITCH_ERRORS: Record<number, string> = {
@@ -233,6 +236,7 @@ export const SWITCH_ERRORS: Record<number, string> = {
   11: "NotAWallet",
   12: "InvalidAmount",
   13: "NotUnderSwitch",
+  14: "TooManySigners",
 };
 
 export const CARD_ERRORS: Record<number, string> = {
@@ -245,18 +249,12 @@ export const CARD_ERRORS: Record<number, string> = {
   7: "NotUnderCard",
   8: "AlreadyAttached",
   9: "NotAttached",
+  10: "AlarmAlreadyRaised",
+  11: "TooManySigners",
 };
 
-export const LOCKDOWN_ERRORS: Record<number, string> = {
-  2: "InvalidAmount",
-  4: "InvalidNonce",
-  5: "PqAuthFailed",
-  15: "InsufficientBucketBalance",
-  16: "TaxReserveLocked",
-  19: "ArithmeticOverflow",
-  23: "TooManyAllowances",
-  100: "FleetEmergencyLockdown",
-};
+/** The code of a stopped vault shares its errors with the vault and adds one answer to agents. */
+export const LOCKDOWN_ERRORS: Record<number, string> = { ...TREASURY_ERRORS, 100: "FleetEmergencyLockdown" };
 
 export const GUARD_ERRORS: Record<number, string> = {
   1: "InvalidConfig",
@@ -289,6 +287,7 @@ export const CHANNEL_ERRORS: Record<number, string> = {
   16: "ArithmeticOverflow",
   17: "TokenNotRegistered",
   18: "InvalidAssetSymbol",
+  19: "TokenDecimalsUnsupported",
 };
 
 export const FLEET_ERRORS: Record<number, string> = {
@@ -299,6 +298,23 @@ export const FLEET_ERRORS: Record<number, string> = {
   5: "InvalidSplitRule",
   6: "ArithmeticOverflow",
   7: "LockdownActive",
+  8: "NoAlarm",
+};
+
+export const HIDDEN_LIMITS_ERRORS: Record<number, string> = { 1: "InvalidProof" };
+
+export const USD_POLICY_ERRORS: Record<number, string> = {
+  1: "AlreadyAttached",
+  2: "NotAttached",
+  3: "InvalidTerms",
+  4: "TooManySigners",
+  5: "SignerMissing",
+  6: "NotAPayment",
+  7: "RecipientNotAllowed",
+  8: "PerPaymentCapExceeded",
+  9: "DailyCapExceeded",
+  10: "NoPrice",
+  11: "BadSwapPrice",
 };
 
 export type ParsecErrorDomain =
@@ -308,7 +324,9 @@ export type ParsecErrorDomain =
   | "ChannelError"
   | "FleetError"
   | "SwitchError"
-  | "CardError";
+  | "CardError"
+  | "HiddenLimitsError"
+  | "UsdPolicyError";
 
 const ERROR_TABLES: Record<ParsecErrorDomain, Record<number, string>> = {
   TreasuryError: TREASURY_ERRORS,
@@ -318,6 +336,8 @@ const ERROR_TABLES: Record<ParsecErrorDomain, Record<number, string>> = {
   FleetError: FLEET_ERRORS,
   SwitchError: SWITCH_ERRORS,
   CardError: CARD_ERRORS,
+  HiddenLimitsError: HIDDEN_LIMITS_ERRORS,
+  UsdPolicyError: USD_POLICY_ERRORS,
 };
 
 export interface DecodedContractError {
@@ -400,6 +420,8 @@ export interface AgentPolicyInput {
   revoked: boolean;
   /** Lets the agent's own Ed25519 key sign for the vault like an ordinary Stellar account signs. */
   keySigns?: boolean;
+  /** Limits that stay off the ledger. The allowlist is then empty and both caps are 0. */
+  hidden?: { contractId: string; rootHex: string } | null;
 }
 
 /**
@@ -416,6 +438,14 @@ export function buildAgentPolicyScVal(policy: AgentPolicyInput): xdr.ScVal {
     ],
     ["daily_usd_cap_e7", nativeToScVal(policy.dailyUsdCapE7, { type: "i128" })],
     ["expires_at", nativeToScVal(policy.expiresAt, { type: "u64" })],
+    [
+      "hidden",
+      xdr.ScVal.scvVec(
+        policy.hidden
+          ? [xdr.ScVal.scvSymbol("Yes"), Address.fromString(policy.hidden.contractId).toScVal(), xdr.ScVal.scvBytes(Buffer.from(policy.hidden.rootHex, "hex"))]
+          : [xdr.ScVal.scvSymbol("No")]
+      ),
+    ],
     ["key_signs", xdr.ScVal.scvBool(policy.keySigns ?? false)],
     ["min_interval_secs", nativeToScVal(policy.minIntervalSecs, { type: "u64" })],
     ["per_tx_usd_cap_e7", nativeToScVal(policy.perTxUsdCapE7, { type: "i128" })],

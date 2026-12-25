@@ -16,6 +16,7 @@ import {
 } from "@parsec/sdk";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
+import { UsageLimit } from "./limits.js";
 import { CUSTOM_VAULT_DEPOSIT_STROOPS, type ParsecRelay } from "./relay.js";
 import { isStellarAddress } from "./x402.js";
 
@@ -37,7 +38,6 @@ const STOPS_PER_DAY = 2_000;
 /** Wallets that one order may name: under a shared cap, or to cancel their pending payments. */
 export const SWITCH_MAX_WALLETS = 10;
 const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
 
 export const CONTRACT_ID = /^C[A-Z2-7]{55}$/;
 const ACCOUNT_ID = /^G[A-Z2-7]{55}$/;
@@ -58,19 +58,10 @@ export interface VaultRouteDeps {
   recordSession: (entry: Omit<AuditRecord, "source" | "timestamp" | "explorerUrl">) => void;
 }
 
-/** Counts what one visitor used in the last hour and everyone together in the last day. */
-function usage(perIpPerHour: number, perDay: number) {
-  const byIp = new Map<string, number[]>();
-  let all: number[] = [];
-  return (ip: string): boolean => {
-    const now = Date.now();
-    const mine = (byIp.get(ip) ?? []).filter((t) => now - t < HOUR_MS);
-    all = all.filter((t) => now - t < DAY_MS);
-    if (mine.length >= perIpPerHour || all.length >= perDay) return false;
-    byIp.set(ip, [...mine, now]);
-    all.push(now);
-    return true;
-  };
+/** Turns per visitor and hour, and per day for everybody together. */
+function usage(perVisitor: number, perDay: number) {
+  const limit = new UsageLimit({ perVisitor, windowMs: HOUR_MS, perDay });
+  return (req: Request): boolean => limit.take(req.ip || "local") === null;
 }
 
 const usd = z.number().positive().finite();
@@ -284,7 +275,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
         if (existing.sharedCap && !sharedCap) return res.status(409).json({ error: "These wallets share one cap, so the new one has to join it", nonce: existing.nonce });
         if (sharedCap && sharedCap.nonce !== existing.nonce) return res.status(409).json({ error: "The switch has moved on to another nonce", nonce: existing.nonce });
       }
-      if (!mayDeploy(req.ip || "local")) {
+      if (!mayDeploy(req)) {
         return res.status(429).json({ error: "Wallet limit reached; try again later", perIpPerHour, globalPerDay });
       }
       const result = await relay.openWallet!({
@@ -322,7 +313,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       if (!owner) return res.status(404).json({ error: "That contract is not a Parsec contract" });
       if (owner.pkHashHex !== pkHashHex(pk)) return res.status(403).json({ error: "That key does not own this contract" });
       if (owner.nonce !== order.nonce) return res.status(409).json({ error: "This contract has moved on to another nonce", nonce: owner.nonce });
-      if (!mayAct(req.ip || "local")) return res.status(429).json({ error: "Order limit reached; try again later" });
+      if (!mayAct(req)) return res.status(429).json({ error: "Order limit reached; try again later" });
       const nonce = BigInt(order.nonce);
       const done = await relay.submitVaultAction!({ contractId, call, nonce, publicKey: pk, signature, ...(cancelPendingOn.length ? { cancelPendingOn } : {}) });
       record(contractId, call.method, done, `nonce=${nonce}; signed by the visitor's ML-DSA-65 key`);
@@ -435,7 +426,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       if (!card) return res.status(404).json({ error: "This address has no stop card" });
       if (card.hashHex !== pkHashHex(hexToBytes(secretHex.data))) return res.status(403).json({ error: "This card was replaced by a newer one" });
       if (card.stoppedAt !== null) return res.status(200).json({ owner, stoppedAt: card.stoppedAt, already: true });
-      if (!mayStop(req.ip || "local")) return res.status(429).json({ error: "Too many stops from here; use the command on the card" });
+      if (!mayStop(req)) return res.status(429).json({ error: "Too many stops from here; use the command on the card" });
       const done = await relay.stopByCard(owner, secretHex.data);
       record(stopCardId, "stop", done, `owner=${owner}; by stop card`);
       return res.status(200).json({ owner, ...done, already: false });
@@ -467,7 +458,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
         for (const d of deposits) record(contractId, "reconcile_direct_muxed_deposit", d, `asset=${d.asset}; amount=${d.amountStroops}`);
         return res.status(200).json({ deposits });
       }
-      if (!mayTopUp(req.ip || "local")) return res.status(429).json({ error: "You topped up a few times already; try again in an hour" });
+      if (!mayTopUp(req)) return res.status(429).json({ error: "You topped up a few times already; try again in an hour" });
       const done = await relay.topUpWallet(contractId);
       record(contractId, "deposit_muxed", done, `amount=${CUSTOM_VAULT_DEPOSIT_STROOPS}`);
       return res.status(200).json(done);

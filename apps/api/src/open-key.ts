@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { type Express, type RequestHandler } from "express";
 import { Address, Keypair, StrKey, type Transaction, TransactionBuilder, hash, rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
@@ -20,6 +21,7 @@ import {
 import { z } from "zod";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
+import { UsageLimit } from "./limits.js";
 import { createRefusalRecorder } from "./refusal.js";
 import type { AgentKeyState, ParsecRelay } from "./relay.js";
 import { deriveServerKeypair, deriveServerSeed } from "./server-keys.js";
@@ -51,6 +53,9 @@ const WINDOW_MS = 10 * 60_000;
 const ATTEMPTS_PER_WINDOW = 20;
 const ATTEMPTS_PER_DAY = 1_500;
 const REPORTS_PER_HOUR = 4;
+const REPORTS_PER_DAY = 200;
+/** Every round costs a reward and a deposit, so a script that hands in key after key waits until tomorrow. */
+export const ROUNDS_PER_DAY = 60;
 
 export interface OpenKeyStatus {
   enabled: true;
@@ -67,6 +72,8 @@ export interface OpenKeyStatus {
   mostSpendableUsd: number;
   rewardXlm: number;
   refused: { count: number; account: string };
+  /** Today's keys are all handed in; the next one comes then. Null while the key above works. */
+  nextKeyAt: string | null;
 }
 
 interface Transfer {
@@ -102,6 +109,10 @@ type Attempt =
   | { status: "paid"; txHash: string; explorerUrl: string }
   | { status: "failed"; reason: string };
 
+/** What marks an attempt as my own test: only the server's secret makes it, so a visitor cannot leave the count. */
+export const ownTestToken = (serverSecret: string, vaultId: string): string =>
+  createHmac("sha256", deriveServerSeed(serverSecret, "open-key-own-tests")).update(vaultId).digest("hex");
+
 export function registerOpenKeyRoutes(
   app: Express,
   deps: {
@@ -122,7 +133,7 @@ export function registerOpenKeyRoutes(
   const enabled = Boolean(secret && shop && treasury && batchId && relay.openWallet && relay.submitVaultOrders && relay.readAgentKey && relay.reportLeakedKey && relay.fundWithFriendbot);
   const txUrl = (txHash: string) => `https://stellar.expert/explorer/testnet/tx/${txHash}`;
 
-  app.get("/api/open-key", async (_req, res) => {
+  app.get("/api/open-key", deps.rateLimit, async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (!enabled) return res.status(200).json({ enabled: false });
     try {
@@ -241,10 +252,11 @@ export function registerOpenKeyRoutes(
 
   /** The current key was handed in, here or by somebody who called the contract directly. */
   let moving: Promise<void> | null = null;
+  const rounds = new UsageLimit({ perVisitor: ROUNDS_PER_DAY, windowMs: 86_400_000, perDay: ROUNDS_PER_DAY });
   function nextRound(): Promise<void> {
     moving ??= (async () => {
       await nextReady;
-      if (!(await keyState(round))?.revoked) return;
+      if (!(await keyState(round))?.revoked || rounds.take("round")) return;
       if (!(await keyState(round + 1))) await register(round + 1);
       round += 1;
       cached = null;
@@ -315,6 +327,7 @@ export function registerOpenKeyRoutes(
       ]),
       rewardXlm: units(key?.reward?.amountStroops),
       refused: { count, account: refusalAccounts[0]!.key.publicKey() },
+      nextKeyAt: key?.revoked ? new Date(Date.now() + (rounds.check("round")?.retryAfterSecs ?? 0) * 1000).toISOString() : null,
     };
   }
 
@@ -348,9 +361,10 @@ export function registerOpenKeyRoutes(
     return final.status === "SUCCESS" ? { status: "paid", txHash, explorerUrl: txUrl(txHash) } : { status: "failed", reason: `transaction ${txHash} ended as ${final.status}` };
   }
 
-  const attempts = new Map<string, number[]>();
-  const today: number[] = [];
-  const AttemptSchema = z.object({ transaction: z.string().min(1).max(20_000), ownTest: z.boolean().optional() });
+  const attempts = new UsageLimit({ perVisitor: ATTEMPTS_PER_WINDOW, windowMs: WINDOW_MS, perDay: ATTEMPTS_PER_DAY });
+  const AttemptSchema = z.object({ transaction: z.string().min(1).max(20_000), ownTest: z.string().max(100).optional() });
+  const ownToken = Buffer.from(ownTestToken(secret!, vaultId));
+  const isOwnTest = (token: string | undefined) => token !== undefined && token.length === ownToken.length && timingSafeEqual(Buffer.from(token), ownToken);
 
   app.post("/api/open-key/attempts", deps.rateLimit, async (req, res) => {
     const parsed = AttemptSchema.safeParse(req.body ?? {});
@@ -358,18 +372,12 @@ export function registerOpenKeyRoutes(
     if (!parsed.success || !transfer || transfer.from !== vaultId || ![xlmSacId, usdcSacId].includes(transfer.asset) || transfer.amount <= 0n) {
       return res.status(400).json({ error: "transaction must be one signed transfer of XLM or USDC out of the vault with the public key" });
     }
-    const now = Date.now();
-    const ip = req.ip || "local";
-    const recent = (attempts.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-    while (today.length > 0 && now - today[0]! > 86_400_000) today.shift();
-    if (recent.length >= ATTEMPTS_PER_WINDOW || today.length >= ATTEMPTS_PER_DAY) {
+    if (attempts.take(req.ip || "local")) {
       return res.status(429).json({ error: "This page has sent enough of your attempts for now. The key works in your own tools too." });
     }
-    attempts.set(ip, [...recent, now]);
-    today.push(now);
     try {
       await ready();
-      const result = await attempt(transfer, parsed.data.transaction, Boolean(parsed.data.ownTest));
+      const result = await attempt(transfer, parsed.data.transaction, isOwnTest(parsed.data.ownTest));
       cached = null;
       if (result.status !== "failed") {
         if (result.status === "refused") deps.onBlocked();
@@ -390,7 +398,7 @@ export function registerOpenKeyRoutes(
     }
   });
 
-  const reports = new Map<string, number[]>();
+  const reports = new UsageLimit({ perVisitor: REPORTS_PER_HOUR, windowMs: 3_600_000, perDay: REPORTS_PER_DAY });
   const ReportSchema = z.object({
     vaultId: z.string().regex(CONTRACT_ID),
     agent: z.string().refine((a) => StrKey.isValidEd25519PublicKey(a), "agent must be the G... address of the leaked key"),
@@ -421,15 +429,13 @@ export function registerOpenKeyRoutes(
     const { agent, finder, signatureHex } = parsed.data;
     const message = buildLeakReportMessage({ networkPassphrase, contractId: parsed.data.vaultId, finder });
     if (!Keypair.fromPublicKey(agent).verify(Buffer.from(message), Buffer.from(hexToBytes(signatureHex)))) return res.status(401).json({ error: "The signature is not from that key over this vault and this finder" });
-    const now = Date.now();
-    const ip = req.ip || "local";
-    const recent = (reports.get(ip) ?? []).filter((t) => now - t < 3_600_000);
-    if (recent.length >= REPORTS_PER_HOUR) return res.status(429).json({ error: "You handed in several keys already. Try again in an hour." });
+    const visitor = req.ip || "local";
+    if (reports.check(visitor)) return res.status(429).json({ error: "You handed in several keys already. Try again in an hour." });
     try {
       const key = await relay.readAgentKey!(parsed.data.vaultId, agent);
       if (!key) return res.status(404).json({ error: "That contract is not a Parsec vault that knows this key" });
       if (key.revoked) return res.status(409).json({ error: "Somebody handed this key in already. It cannot pay any more." });
-      reports.set(ip, [...recent, now]);
+      reports.count(visitor);
       if (StrKey.isValidEd25519PublicKey(finder) && !(await server.getAccount(finder).catch(() => null))) await relay.fundWithFriendbot!(finder);
       const sent = await relay.reportLeakedKey!({ contractId: parsed.data.vaultId, agent, finder, signatureHex });
       const rewardXlm = rewardXlmOf(key);

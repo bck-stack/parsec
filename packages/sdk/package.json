@@ -25,6 +25,7 @@
     "poseidon-lite": "0.3.0"
   },
   "devDependencies": {
+    "@noble/curves": "2.5.2",
     "@types/node": "^22.13.10",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"

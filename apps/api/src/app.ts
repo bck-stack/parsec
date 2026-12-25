@@ -255,8 +255,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
           feePayerSecret,
           rpcUrl: opts.config.rpcUrl,
           networkPassphrase: opts.config.networkPassphrase,
-          // Settlements and relay writes pay from one account, so they share its queue.
-          submit: (job) => (opts.relay.withFeePayer ? opts.relay.withFeePayer(job) : job()),
+          submit: (job) => (opts.relay.withSender ? opts.relay.withSender(job) : job()),
           keepAlive: (keys) => opts.relay.keepAlive?.(keys),
         })
       : null;

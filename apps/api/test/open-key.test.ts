@@ -164,6 +164,17 @@ describe("the vault with a public agent key", () => {
     expect((await request(app).post("/api/leaked-keys").send(good)).status).toBe(409);
   });
 
+  it("tells the second of two finders that the first one was faster", async () => {
+    const { app, reportLeakedKey } = setup();
+    const { vaultId } = await status(app);
+    reportLeakedKey.mockImplementationOnce(async (p) => {
+      await reportLeakedKey(p);
+      throw new Error("Simulation failed for report_leaked_key: ContractError #9");
+    });
+    const late = await request(app).post("/api/leaked-keys").send(report(vaultId, agent(1)));
+    expect([late.status, late.body.error]).toEqual([409, "Somebody handed this key in already. It cannot pay any more."]);
+  });
+
   it("starts a bounded number of rounds per day", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { app, reportLeakedKey } = setup();

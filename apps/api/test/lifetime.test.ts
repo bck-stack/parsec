@@ -24,8 +24,8 @@ function setup(left: (key: xdr.LedgerKey) => number | null, over: { sendStatus?:
     sendTransaction: vi.fn(async (tx: Transaction) => (sent.push(tx), { status: over.sendStatus ?? "PENDING", hash: tx.hash().toString("hex") })),
     getTransaction: vi.fn(async () => ({ status: "SUCCESS" })),
   };
-  const fund = vi.fn(async () => undefined);
-  return { server, sent, fund, lifetimes: new Lifetimes({ server: server as unknown as rpc.Server, payer, networkPassphrase: Networks.TESTNET, fund, waitMs: 1 }) };
+  const open = vi.fn(async () => undefined);
+  return { server, sent, open, lifetimes: new Lifetimes({ server: server as unknown as rpc.Server, payer, networkPassphrase: Networks.TESTNET, open, waitMs: 1 }) };
 }
 const extended = (tx: Transaction) => new SorobanDataBuilder(sorobanDataOf(tx)).getReadOnly().map(text);
 
@@ -36,13 +36,13 @@ afterEach(() => {
 describe("lifetimes", () => {
   it("extends what ends within a month and leaves the rest alone", async () => {
     const [short, long, absent] = keys;
-    const { lifetimes, sent, fund } = setup((k) => (text(k) === text(absent!) ? null : text(k) === text(short!) ? KEEP_BELOW_LEDGERS - 1 : KEEP_BELOW_LEDGERS));
+    const { lifetimes, sent, open } = setup((k) => (text(k) === text(absent!) ? null : text(k) === text(short!) ? KEEP_BELOW_LEDGERS - 1 : KEEP_BELOW_LEDGERS));
     lifetimes.keep([short!, long!, absent!]);
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(extended(sent[0]!)).toEqual([text(short!)]);
     expect(sent[0]!.source).toBe(payer.publicKey());
     expect(sent[0]!.operations[0]).toMatchObject({ type: "extendFootprintTtl", extendTo: KEEP_FOR_LEDGERS });
-    expect(fund).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("asks once for keys that several orders share, and sends nothing when all live long", async () => {

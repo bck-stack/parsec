@@ -6,6 +6,7 @@ import { type AccountCall, type AccountSigner, accountCallToSign, addPolicyCall,
 import type { ApiConfig } from "../src/config.js";
 import { type ParsecRelay, LiveStellarRelay } from "../src/relay.js";
 import { registerSmartAccountRoutes } from "../src/smart-account-routes.js";
+import { signerOf } from "../src/sponsor-guard.js";
 import * as submit from "../src/submit.js";
 
 const ACCOUNT = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -118,6 +119,7 @@ describe("the relay for such an account", () => {
     const { server } = (relay as unknown as { rpcClient: { server: rpc.Server } }).rpcClient;
     const sims: string[] = [];
     vi.spyOn(server, "getAccount").mockImplementation(async (id) => new Account(id, "1"));
+    vi.spyOn(server, "getHealth").mockResolvedValue({ status: "healthy", latestLedger: 100, oldestLedger: 1, ledgerRetentionWindow: 99 });
     vi.spyOn(server, "simulateTransaction").mockImplementation(async (tx) => {
       sims.push((tx.operations[0] as unknown as { func: { value: { functionName: unknown } } }).func.value.functionName!.toString());
       return answers.shift() as rpc.Api.SimulateTransactionResponse;
@@ -175,6 +177,10 @@ describe("the relay for such an account", () => {
     const { auth } = signed(addRuleCall(contractId, { name: "agent", signers: [signer(agent)], policies: [] }), owner, 0);
     await expect(relay.openSmartAccount({ saltHex, ownerKeyHex: keyHex(owner), agentKeyHex: keyHex(agent), auth })).resolves.toMatchObject({ contractId });
     expect(sent).toHaveLength(1);
+    // The address belongs to the fee payer, so that one signs, but another account carries the transaction.
+    const first = (sent[0]!.operation.body as unknown as { invokeHostFunctionOp: { auth: xdr.SorobanAuthorizationEntry[] } }).invokeHostFunctionOp.auth[0]!;
+    expect(signerOf(first)).toBe(sponsor.publicKey());
+    expect(sent[0]!.payer.publicKey()).not.toBe(sponsor.publicKey());
     expect(direct).toHaveBeenCalledWith(XLM, "transfer", expect.anything(), expect.any(String));
     vi.unstubAllGlobals();
   });

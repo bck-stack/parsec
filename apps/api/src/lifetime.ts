@@ -25,9 +25,9 @@ export class Lifetimes {
   private readonly pending = new Map<string, xdr.LedgerKey>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> = Promise.resolve();
-  private funded: Promise<void> | null = null;
+  private opened: Promise<void> | null = null;
 
-  constructor(private readonly opts: { server: rpc.Server; payer: Keypair; networkPassphrase: string; fund: (publicKey: string) => Promise<void>; waitMs?: number }) {}
+  constructor(private readonly opts: { server: rpc.Server; payer: Keypair; networkPassphrase: string; open: (publicKey: string) => Promise<void>; waitMs?: number }) {}
 
   keep(keys: xdr.LedgerKey[]): void {
     for (const key of keys) this.pending.set(key.toXDR("base64"), key);
@@ -56,7 +56,11 @@ export class Lifetimes {
       low.push(...entries.filter((e) => (e.liveUntilLedgerSeq ?? Infinity) - latestLedger < KEEP_BELOW_LEDGERS).map((e) => e.key));
     }
     if (low.length === 0) return;
-    await this.fund();
+    this.opened ??= this.opts.open(payer.publicKey()).catch((e: unknown) => {
+      this.opened = null;
+      throw e;
+    });
+    await this.opened;
     for (let i = 0; i < low.length; i += KEYS_PER_TX) {
       const part = low.slice(i, i + KEYS_PER_TX);
       const { hash, tx } = await withFreshSequence(async () => {
@@ -74,17 +78,5 @@ export class Lifetimes {
       const final = await confirmSigned(server, tx);
       if (final.status !== "SUCCESS") throw new Error(`transaction ${hash} ended as ${final.status}`);
     }
-  }
-
-  private fund(): Promise<void> {
-    const { server, payer, fund } = this.opts;
-    this.funded ??= server
-      .getAccount(payer.publicKey())
-      .then(() => undefined, () => fund(payer.publicKey()))
-      .catch((e: unknown) => {
-        this.funded = null;
-        throw e;
-      });
-    return this.funded;
   }
 }

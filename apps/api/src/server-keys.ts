@@ -19,6 +19,7 @@ export type ServerKeyRole =
   | "open-key-refusals"
   | "open-key-own-tests"
   | "lifetimes"
+  | `sender-${number}`
   | `open-key-${number}`;
 
 export function deriveServerSeed(feePayerSecret: string, role: ServerKeyRole): Uint8Array {

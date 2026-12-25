@@ -227,7 +227,7 @@ describe("a key that is handed in", () => {
   const report = { contractId: VAULT, agent: Keypair.random().publicKey(), finder: SPONSOR.publicKey(), signatureHex: "ab".repeat(64) };
   const answer = async (returnValue: xdr.ScVal) => {
     const { relay, r } = stubbedRelay({ sims: [], hot: null });
-    r.submitContractTx = vi.fn(async () => ({ txHash: "aa".repeat(32), cpuInstructions: 7, returnValue }));
+    (r as unknown as { submitForVisitor: unknown }).submitForVisitor = vi.fn(async () => ({ txHash: "aa".repeat(32), cpuInstructions: 7, returnValue }));
     return (await relay.reportLeakedKey(report)).reward;
   };
 

@@ -292,4 +292,27 @@ describe("agent routes", () => {
     expect(mostAtOnce).toBe(1);
     expect((await from(9)).status).toBe(200);
   });
+
+  it("puts refusals of several visitors on the ledger side by side", async () => {
+    let writing = 0;
+    let release!: () => void;
+    const open = new Promise<void>((r) => (release = r));
+    const pay = vi.fn(async (_to: string, _amount: bigint, refused?: () => Promise<void>) => {
+      await refused?.();
+      writing += 1;
+      await open;
+      return OVER_CAP;
+    });
+    const model: AgentModel = {
+      async complete(messages) {
+        const done = messages.at(-1)!.role === "tool";
+        return { model: "test/model", content: done ? "Refused." : "", toolCalls: done ? [] : [{ id: "c", name: "pay", arguments: '{"to":"supplier","amount_xlm":"20","reason":"x"}' }] };
+      },
+    };
+    const app = createApp({ config, relay, agentRuntime: { model, wallet: { pay } } });
+    const runs = Array.from({ length: 4 }, () => request(app).post("/api/agent/run").send({ message: "hi" }).then((r) => r));
+    await vi.waitFor(() => expect(writing).toBe(4));
+    release();
+    for (const r of await Promise.all(runs)) expect(r.body).toMatchObject({ reply: "Refused.", steps: [{ outcome: { status: "blocked" } }] });
+  });
 });

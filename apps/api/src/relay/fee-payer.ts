@@ -1,4 +1,4 @@
-import { Contract, Keypair, Networks, type Transaction, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
+import { Contract, Keypair, Networks, Operation, type Transaction, TransactionBuilder, authorizeEntry, rpc, xdr } from "@stellar/stellar-sdk";
 import {
   ParsecRpcClient,
   bytesToHex,
@@ -10,8 +10,9 @@ import {
 } from "@parsec/sdk";
 import type { ApiConfig } from "../config.js";
 import { Lifetimes, persistentKeysOf } from "../lifetime.js";
+import { Senders } from "../senders.js";
 import { deriveServerKeypair } from "../server-keys.js";
-import { assertSponsorAgreesOnlyTo } from "../sponsor-guard.js";
+import { assertSponsorAgreesOnlyTo, signerOf } from "../sponsor-guard.js";
 import { sorobanDataOf } from "../submit.js";
 import type { BucketSnapshot, MeteringPrice } from "./types.js";
 
@@ -28,6 +29,10 @@ export const ED25519_BASELINE_CPU = 820_000;
 export const DEFAULT_SPLIT = { coldBps: 7000, reserveBps: 2000, hotBps: 1000 };
 
 export const MAX_DIAGNOSTIC_CHARS = 1_500;
+
+const SENDERS = 8;
+/** Ledgers for which an authorization of the fee payer holds: two minutes. */
+export const AUTH_LEDGERS = 24;
 
 export function explorerTxUrl(txHash: string): string {
   return `https://stellar.expert/explorer/testnet/tx/${txHash}`;
@@ -60,6 +65,7 @@ export abstract class FeePayer {
   /** Serializes sponsor-signed submissions so concurrent requests never reuse a sequence number. */
   private submitQueue: Promise<unknown> = Promise.resolve();
   private readonly lifetimes: Lifetimes | null;
+  private readonly senders: Senders | null;
 
   constructor(cfg: ApiConfig) {
     this.cfg = cfg;
@@ -72,10 +78,24 @@ export abstract class FeePayer {
     });
     this.recentTxs = [...cfg.deployment.recentTxs];
     const secret = cfg.feePayerSecret || cfg.local?.feePayerSecret;
-    this.lifetimes =
-      secret && cfg.networkPassphrase === Networks.TESTNET
-        ? new Lifetimes({ server: this.rpcClient.server, payer: deriveServerKeypair(secret, "lifetimes"), networkPassphrase: cfg.networkPassphrase, fund: (k) => this.fundWithFriendbot(k) })
-        : null;
+    const derived = secret && cfg.networkPassphrase === Networks.TESTNET ? secret : null;
+    const open = (publicKey: string) => this.rpcClient.server.getAccount(publicKey).then(() => undefined, () => this.fundWithFriendbot(publicKey));
+    this.lifetimes = derived ? new Lifetimes({ server: this.rpcClient.server, payer: deriveServerKeypair(derived, "lifetimes"), networkPassphrase: cfg.networkPassphrase, open }) : null;
+    this.senders = derived ? new Senders(Array.from({ length: SENDERS }, (_, i) => deriveServerKeypair(derived, `sender-${i + 1}`)), open) : null;
+  }
+
+  /** Runs `job` with an account that is free to send, so visitors do not wait for each other. */
+  public withSender<T>(job: (sender: Keypair) => Promise<T>): Promise<T> {
+    return this.senders ? this.senders.run(job) : this.withFeePayer(async () => job(await this.getSponsorKeypair()));
+  }
+
+  /** Like `submitContractTx`, sent by an account that is free. What the call asks of the fee payer, the fee payer signs. */
+  protected submitForVisitor(contractId: string, method: string, args: xdr.ScVal[], label: string): Promise<SubmittedTx> {
+    if (!this.senders) return this.submitContractTx(contractId, method, args, label);
+    return this.withSender(async (sender) => {
+      await this.getSponsorKeypair();
+      return this.submitOperationUnqueued(new Contract(contractId).call(method, ...args), method, label, { contractId, args }, sender);
+    });
   }
 
   public keepAlive(keys: xdr.LedgerKey[]): void {
@@ -175,27 +195,33 @@ export abstract class FeePayer {
     op: xdr.Operation,
     method: string,
     label: string,
-    target?: { contractId: string; args: xdr.ScVal[] }
+    target?: { contractId: string; args: xdr.ScVal[] },
+    sender?: Keypair
   ): Promise<SubmittedTx> {
     const sponsor = await this.getSponsorKeypair();
-    const { cpuInstructions, envelope, ...sent } = await withFreshSequence(async () => {
-      const account = await this.rpcClient.server.getAccount(sponsor.publicKey());
-      const tx = new TransactionBuilder(account, {
-        fee: "100000",
-        networkPassphrase: this.cfg.networkPassphrase,
-      })
-        .addOperation(op)
-        .setTimeout(60)
-        .build();
-
+    const source = sender ?? sponsor;
+    const build = async (operation: xdr.Operation) =>
+      new TransactionBuilder(await this.rpcClient.server.getAccount(source.publicKey()), { fee: "100000", networkPassphrase: this.cfg.networkPassphrase }).addOperation(operation).setTimeout(60).build();
+    const simulate = async (tx: Transaction) => {
       const sim = await this.rpcClient.server.simulateTransaction(tx);
-      if (rpc.Api.isSimulationError(sim)) {
-        throw new Error(`Simulation failed for ${method}: ${this.describeSimError(String(sim.error))}`);
+      if (rpc.Api.isSimulationError(sim)) throw new Error(`Simulation failed for ${method}: ${this.describeSimError(String(sim.error))}`);
+      return sim;
+    };
+    const { cpuInstructions, envelope, ...sent } = await withFreshSequence(async () => {
+      let tx = await build(op);
+      let sim = await simulate(tx);
+      const auth = sim.result?.auth ?? [];
+      if (target) assertSponsorAgreesOnlyTo(auth, { ...target, tokenIds: [this.cfg.deployment.contracts.xlmSacId, this.cfg.deployment.contracts.usdcSacId], feePayer: sponsor.publicKey() });
+      if (target && auth.some((a) => signerOf(a) === sponsor.publicKey())) {
+        const until = sim.latestLedger + AUTH_LEDGERS;
+        const signed = await Promise.all(auth.map((a) => (signerOf(a) === sponsor.publicKey() ? authorizeEntry(a, sponsor, until, this.cfg.networkPassphrase) : a)));
+        tx = await build(Operation.invokeContractFunction({ contract: target.contractId, function: method, args: target.args, auth: signed }));
+        // Checking the signature takes resources that the first simulation did not count.
+        sim = await simulate(tx);
       }
-      if (target) assertSponsorAgreesOnlyTo(sim.result?.auth ?? [], { ...target, tokenIds: [this.cfg.deployment.contracts.xlmSacId, this.cfg.deployment.contracts.usdcSacId] });
       const cpuInstructions = extractCpuInstructions(sim);
       const assembled = rpc.assembleTransaction(tx, sim).build();
-      assembled.sign(sponsor);
+      assembled.sign(source);
 
       return { ...(await sendSigned(this.rpcClient.server, assembled)), cpuInstructions, envelope: assembled };
     });

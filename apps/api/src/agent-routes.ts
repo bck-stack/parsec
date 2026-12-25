@@ -44,7 +44,7 @@ const WINDOW_MS = 10 * 60_000;
 /** Three agents of one visitor, three rounds each, and room for messages by hand. */
 const RUNS_PER_WINDOW = 30;
 const RUNS_PER_DAY = 600;
-/** Payments settle one after another, about 8 seconds each: the last of 8 answers within a proxy's request timeout. */
+/** Payments of one wallet settle one after another, about 8 seconds each: the last of 8 answers within a proxy's request timeout. */
 const MAX_AT_ONCE = 8;
 const RETRY_SECS = 15;
 
@@ -65,10 +65,9 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   const agentPublicKey = agentSecret ? Keypair.fromSecret(agentSecret).publicKey() : null;
   const usesLocalVault = !config.agentSecret && agentSecret !== undefined;
   const feePayerSecret = config.feePayerSecret || config.local?.feePayerSecret || "";
-  const withFeePayer = <T>(job: () => Promise<T>): Promise<T> => (relay.withFeePayer ? relay.withFeePayer(job) : job());
   const seller = deployment.foreignSellers?.find((s) => s.url === PRICE_SELLER.url);
   const refusals = feePayerSecret
-    ? createRefusalRecorder({ feePayerSecret, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase, submit: withFeePayer, lockdownWasmHash: deployment.wasmHashes?.lockdown })
+    ? createRefusalRecorder({ feePayerSecret, rpcUrl: config.rpcUrl, networkPassphrase: config.networkPassphrase, submit: (job) => (relay.withSender ? relay.withSender(job) : job()), lockdownWasmHash: deployment.wasmHashes?.lockdown })
     : undefined;
 
   const walletFor = (vaultId: string, maxSubmitStroops?: bigint): AgentWallet =>
@@ -209,17 +208,27 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       // The balances around this run's own wallet calls, read while no other run can pay.
       let before: Awaited<ReturnType<typeof buckets>> | undefined;
       let after: typeof before;
-      const pays = <T>(job: () => Promise<T>) =>
-        withWallet(vaultId ?? "", async () => {
+      /** A refusal moves nothing, so the next visitor does not wait until it is on the ledger. */
+      const pays = <T>(job: (refused: () => Promise<void>) => Promise<T>): Promise<T> => {
+        let outcome!: Promise<T>;
+        const turn = withWallet(vaultId ?? "", async () => {
           before ??= await buckets();
-          const outcome = await job();
-          after = await buckets();
-          return outcome;
+          await new Promise<void>((over) => {
+            const done = async () => {
+              after = await buckets();
+              over();
+            };
+            let refused: Promise<void> | null = null;
+            outcome = job(() => (refused ??= done()));
+            void outcome.then(() => refused ?? done(), () => refused ?? done());
+          });
         });
+        return turn.then(() => outcome);
+      };
       const queuedWallet: AgentWallet = {
-        pay: (to, amountStroops) => pays(() => wallet.pay(to, amountStroops)),
-        ...(wallet.buyReport ? { buyReport: (address: string, url: string) => pays(() => wallet.buyReport!(address, url)) } : {}),
-        ...(wallet.buyPrice ? { buyPrice: () => pays(() => wallet.buyPrice!()) } : {}),
+        pay: (to, amountStroops) => pays((refused) => wallet.pay(to, amountStroops, refused)),
+        ...(wallet.buyReport ? { buyReport: (address: string, url: string) => pays((refused) => wallet.buyReport!(address, url, refused)) } : {}),
+        ...(wallet.buyPrice ? { buyPrice: () => pays((refused) => wallet.buyPrice!(refused)) } : {}),
       };
       const baseUrl = `http://127.0.0.1:${req.socket.localPort}`;
       const run = await runAgent({ message: parsed.data.message, supplier: merchant, model: vault.model, wallet: queuedWallet, baseUrl, brief: parsed.data.brief });

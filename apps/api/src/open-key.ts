@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { type Express, type RequestHandler } from "express";
+import { type Express, type RequestHandler, type Response } from "express";
 import { Address, Contract, Keypair, StrKey, type Transaction, TransactionBuilder, hash, rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
   type VaultAction,
@@ -361,7 +361,7 @@ export function registerOpenKeyRoutes(
       return { status: "refused", code: vaultErrorCode, name, txHash: sent?.txHash ?? null, explorerUrl: sent?.explorerUrl ?? null };
     }
     const data = sorobanDataOf(rpc.assembleTransaction(transfer.tx, sim).build());
-    const { hash: txHash, final } = await relay.withFeePayer!(() => submitOperation({ server, payer: sponsor, networkPassphrase, operation: firstOperation(transfer.tx), data }));
+    const { hash: txHash, final } = await relay.withSender!((sender) => submitOperation({ server, payer: sender, networkPassphrase, operation: firstOperation(transfer.tx), data }));
     if (final.status === "SUCCESS") relay.keepAlive?.(persistentKeysOf(data));
     return final.status === "SUCCESS" ? { status: "paid", txHash, explorerUrl: txUrl(txHash) } : { status: "failed", reason: `transaction ${txHash} ended as ${final.status}` };
   }
@@ -427,6 +427,8 @@ export function registerOpenKeyRoutes(
     }
   });
 
+  const tooLate = (res: Response) => res.status(409).json({ error: "Somebody handed this key in already. It cannot pay any more." });
+
   /** Hands in a leaked key of any Parsec vault. The network fee is on this server. */
   app.post("/api/leaked-keys", deps.rateLimit, async (req, res) => {
     const parsed = ReportSchema.safeParse(req.body ?? {});
@@ -439,7 +441,7 @@ export function registerOpenKeyRoutes(
     try {
       const key = await relay.readAgentKey!(parsed.data.vaultId, agent);
       if (!key) return res.status(404).json({ error: "That contract is not a Parsec vault that knows this key" });
-      if (key.revoked) return res.status(409).json({ error: "Somebody handed this key in already. It cannot pay any more." });
+      if (key.revoked) return tooLate(res);
       reports.count(visitor);
       if (StrKey.isValidEd25519PublicKey(finder) && !(await server.getAccount(finder).catch(() => null))) await relay.fundWithFriendbot!(finder);
       const { reward, ...sent } = await relay.reportLeakedKey!({ contractId: parsed.data.vaultId, agent, finder, signatureHex });
@@ -457,6 +459,8 @@ export function registerOpenKeyRoutes(
       if (parsed.data.vaultId === vaultId) await nextRound().catch((e: unknown) => console.warn(`[parsec-api] the next round did not start: ${e instanceof Error ? e.message : String(e)}`));
       return res.status(200).json({ ...sent, rewardXlm });
     } catch (e) {
+      // Two people can find the same key at the same moment. The ledger takes the first report.
+      if ((await relay.readAgentKey!(parsed.data.vaultId, agent).catch(() => null))?.revoked) return tooLate(res);
       return res.status(502).json({ error: `The report could not be sent: ${e instanceof Error ? e.message : "unknown error"}` });
     }
   });

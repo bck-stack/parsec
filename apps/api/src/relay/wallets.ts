@@ -148,7 +148,7 @@ export abstract class Wallets extends Observer {
     }
     if (p.switchOrder) calls.push(batchedCall(p.killSwitch.contractId, p.switchOrder.call.method, signedArgs(p.switchOrder, p.switchOrder.nonce)));
 
-    const { txHash } = await this.submitContractTx(
+    const { txHash } = await this.submitForVisitor(
       batchId,
       "run",
       [Address.fromString(sponsor).toScVal(), xdr.ScVal.scvVec(deploys), xdr.ScVal.scvVec(calls)],
@@ -159,7 +159,7 @@ export abstract class Wallets extends Observer {
 
   public async topUpWallet(contractId: string): Promise<{ txHash: string; explorerUrl: string }> {
     const sponsor = (await this.getSponsorKeypair()).publicKey();
-    const { txHash } = await this.submitContractTx(
+    const { txHash } = await this.submitForVisitor(
       contractId,
       "deposit_muxed",
       this.walletDepositArgs(contractId, sponsor, this.cfg.deployment.contracts.xlmSacId, CUSTOM_VAULT_DEPOSIT_STROOPS),
@@ -179,7 +179,7 @@ export abstract class Wallets extends Observer {
       // `total_tracked` and not the sum of the buckets: a leak reward is set aside, not a deposit.
       const amount = held - counted.total_tracked;
       if (amount <= 0n) continue;
-      const { txHash } = await this.submitContractTx(
+      const { txHash } = await this.submitForVisitor(
         contractId,
         "reconcile_direct_muxed_deposit",
         [
@@ -204,7 +204,7 @@ export abstract class Wallets extends Observer {
   public async showLimits(p: LimitsProof): Promise<{ txHash: string; explorerUrl: string; cpuInstructions: number }> {
     const { hiddenLimitsId } = this.cfg.deployment.contracts;
     if (!hiddenLimitsId) throw new Error("This deployment has no contract for hidden limits");
-    const { txHash, cpuInstructions } = await this.submitContractTx(hiddenLimitsId, "show", showLimitsArgs(p.rootHex, p.to, p.shown, p.proof), "Hidden limits shown for one recipient");
+    const { txHash, cpuInstructions } = await this.submitForVisitor(hiddenLimitsId, "show", showLimitsArgs(p.rootHex, p.to, p.shown, p.proof), "Hidden limits shown for one recipient");
     return { txHash, explorerUrl: explorerTxUrl(txHash), cpuInstructions };
   }
 
@@ -246,7 +246,7 @@ export abstract class Wallets extends Observer {
   public async stopByCard(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }> {
     const { stopCardId } = this.cfg.deployment.contracts;
     if (!stopCardId) throw new Error("This deployment has no stop card contract");
-    const { txHash } = await this.submitContractTx(
+    const { txHash } = await this.submitForVisitor(
       stopCardId,
       "stop",
       [Address.fromString(owner).toScVal(), xdr.ScVal.scvBytes(Buffer.from(secretHex, "hex"))],
@@ -257,7 +257,7 @@ export abstract class Wallets extends Observer {
 
   /** A stop or a resume in one transaction with `cancel_pending` on the wallets behind the switch. */
   private async withPendingCancelled(p: VaultActionParams, args: xdr.ScVal[], label: string): Promise<SubmittedTx> {
-    const plain = () => this.submitContractTx(p.contractId, p.call.method, args, label);
+    const plain = () => this.submitForVisitor(p.contractId, p.call.method, args, label);
     const { batchId } = this.cfg.deployment.contracts;
     const { treasury } = this.cfg.deployment.wasmHashes;
     // Only this deployment's code: a batch runs with the fee payer's authorization.
@@ -269,7 +269,7 @@ export abstract class Wallets extends Observer {
     const calls = p.call.method === "pq_resume_all" ? [...cancels, order] : [order, ...cancels];
     const payer = (await this.getSponsorKeypair()).publicKey();
     try {
-      return await this.submitContractTx(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], label);
+      return await this.submitForVisitor(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], label);
     } catch (e) {
       // A wallet that left the switch is not frozen and refuses. The stop itself must not wait for that.
       if (!(e instanceof Error && e.message.startsWith("Simulation failed"))) throw e;
@@ -292,7 +292,7 @@ export abstract class Wallets extends Observer {
     const calls = p.orders.map((o) =>
       batchedCall(p.contractId, o.call.method, [...o.call.args, nativeToScVal(o.nonce, { type: "u64" }), buildPqSignatureScVal(p.publicKey, o.signature)])
     );
-    const { txHash } = await this.submitContractTx(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], p.label);
+    const { txHash } = await this.submitForVisitor(batchId, "run", [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)], p.label);
     return { txHash, explorerUrl: explorerTxUrl(txHash) };
   }
 
@@ -312,7 +312,7 @@ export abstract class Wallets extends Observer {
   }
 
   public async reportLeakedKey(p: LeakReport): Promise<{ txHash: string; explorerUrl: string; reward: { tokenId: string; amountStroops: string } | null }> {
-    const { txHash, returnValue } = await this.submitContractTx(
+    const { txHash, returnValue } = await this.submitForVisitor(
       p.contractId,
       "report_leaked_key",
       [
@@ -373,7 +373,7 @@ export abstract class Wallets extends Observer {
 
   public async raiseAlarm(p: { stopCardId: string; finder: string; signatureHex: string }): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }> {
     const args = raiseAlarmArgs({ method: "Ed25519", signature: hexToBytes(p.signatureHex), finder: p.finder, rewards: [] });
-    const { txHash, ledger, cpuInstructions } = await this.submitContractTx(p.stopCardId, "raise_alarm", args, "Signature alarm of the drill");
+    const { txHash, ledger, cpuInstructions } = await this.submitForVisitor(p.stopCardId, "raise_alarm", args, "Signature alarm of the drill");
     return { txHash, explorerUrl: explorerTxUrl(txHash), ledger, cpuInstructions };
   }
 

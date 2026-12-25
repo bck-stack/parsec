@@ -1,5 +1,13 @@
 import { Address, xdr } from "@stellar/stellar-sdk";
 
+/** Who has to sign this authorization. Null for the account that sends the transaction. */
+export function signerOf({ credentials: c }: xdr.SorobanAuthorizationEntry): string | null {
+  if (c.type === "sorobanCredentialsSourceAccount") return null;
+  // Protocol 30 nodes answer with the second kind, older code writes the first.
+  const named = c.type === "sorobanCredentialsAddress" ? c.address : c.type === "sorobanCredentialsAddressV2" ? c.addressV2 : c.addressWithDelegates.addressCredentials;
+  return Address.fromScAddress(named.address).toString();
+}
+
 /** Every contract address inside `v`. */
 function addressesIn(v: xdr.ScVal, found: Set<string>): Set<string> {
   if (v.type === "scvAddress") found.add(Address.fromScVal(v).toString());
@@ -13,11 +21,12 @@ function addressesIn(v: xdr.ScVal, found: Set<string>): Set<string> {
  * asks of the fee payer. Visitors choose some of those contracts, so before signing this looks at
  * what the simulation says the signature would allow. The fee payer agrees to the call itself, to
  * new contracts, and to paying test money into a contract that the call names. Anything else, a
- * transfer to a stranger above all, stops the transaction.
+ * transfer to a stranger above all, stops the transaction. When another account sends the call, the
+ * fee payer signs an authorization of its own, and the same holds for that one.
  */
 export function assertSponsorAgreesOnlyTo(
   auth: xdr.SorobanAuthorizationEntry[],
-  call: { contractId: string; args: xdr.ScVal[]; tokenIds: string[] }
+  call: { contractId: string; args: xdr.ScVal[]; tokenIds: string[]; feePayer?: string }
 ): void {
   const named = new Set([call.contractId]);
   for (const a of call.args) addressesIn(a, named);
@@ -40,6 +49,6 @@ export function assertSponsorAgreesOnlyTo(
     for (const sub of node.subInvocations) check(sub, false);
   };
   for (const entry of auth) {
-    if (entry.credentials.type === "sorobanCredentialsSourceAccount") check(entry.rootInvocation, true);
+    if (entry.credentials.type === "sorobanCredentialsSourceAccount" || (call.feePayer && signerOf(entry) === call.feePayer)) check(entry.rootInvocation, true);
   }
 }

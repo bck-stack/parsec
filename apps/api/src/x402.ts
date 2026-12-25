@@ -94,7 +94,7 @@ export interface ParsecX402Facilitator {
 }
 
 /**
- * `@x402/stellar` facilitator that shares the fee payer's queue and can decode a vault's refusal.
+ * `@x402/stellar` facilitator that can settle from any account that is free to send, and can decode a vault's refusal.
  * `feePayerSecret` is the facilitator's settlement key (it pays the fee and never authorizes the
  * payment itself; the facilitator rejects payloads that involve it).
  */
@@ -102,18 +102,23 @@ export function createParsecX402Facilitator(opts: {
   feePayerSecret: string;
   rpcUrl: string;
   networkPassphrase: string;
-  /** Serialises settlements with every other transaction of the fee payer. */
-  submit?: <T>(job: () => Promise<T>) => Promise<T>;
+  /** Runs a settlement with an account that is free to send it; without one the fee payer sends. */
+  submit?: <T>(job: (sender?: Keypair) => Promise<T>) => Promise<T>;
   /** Gets the entries that a settled payment touched. */
   keepAlive?: (keys: xdr.LedgerKey[]) => void;
 }): ParsecX402Facilitator {
   // The scheme builds its own RPC client for every payment, so the retry has to sit on the class.
   withRpcRetry(rpc.Server.prototype);
-  const signer = createEd25519Signer(opts.feePayerSecret, X402_NETWORK);
-  const scheme = new ExactStellarFacilitator([signer], {
-    rpcConfig: { url: opts.rpcUrl },
-    maxTransactionFeeStroops: X402_MAX_FEE_STROOPS,
-  });
+  const schemeOf = (secret: string) =>
+    new ExactStellarFacilitator([createEd25519Signer(secret, X402_NETWORK)], { rpcConfig: { url: opts.rpcUrl }, maxTransactionFeeStroops: X402_MAX_FEE_STROOPS });
+  const scheme = schemeOf(opts.feePayerSecret);
+  const bySender = new Map<string, typeof scheme>();
+  const schemeFrom = (sender?: Keypair) => {
+    if (!sender) return scheme;
+    const own = bySender.get(sender.publicKey()) ?? schemeOf(sender.secret());
+    bySender.set(sender.publicKey(), own);
+    return own;
+  };
   const server = new rpc.Server(opts.rpcUrl);
   const payer = Keypair.fromSecret(opts.feePayerSecret);
   const queued = opts.submit ?? ((job) => job());
@@ -130,14 +135,14 @@ export function createParsecX402Facilitator(opts: {
   return {
     verify: (payload, requirements) => scheme.verify(payload, requirements),
     settle: async (payload, requirements) => {
-      const settled = await queued(() => scheme.settle(payload, requirements));
+      const settled = await queued((sender) => schemeFrom(sender).settle(payload, requirements));
       if (settled.success) opts.keepAlive?.(touched(payload));
       return settled;
     },
     sendTransfer: (payload) =>
-      queued(async () => {
+      queued(async (sender = payer) => {
         const tx = TransactionBuilder.fromXDR((payload.payload as { transaction: string }).transaction, opts.networkPassphrase) as Transaction;
-        const { hash, final } = await submitOperation({ server, payer, networkPassphrase: opts.networkPassphrase, operation: firstOperation(tx), data: sorobanDataOf(tx) });
+        const { hash, final } = await submitOperation({ server, payer: sender, networkPassphrase: opts.networkPassphrase, operation: firstOperation(tx), data: sorobanDataOf(tx) });
         if (final.status === "SUCCESS") opts.keepAlive?.(touched(payload));
         return { status: final.status, hash };
       }),

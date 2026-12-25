@@ -1,4 +1,4 @@
-import type { xdr } from "@stellar/stellar-sdk";
+import type { Keypair, xdr } from "@stellar/stellar-sdk";
 import type { AccountCall, AccountRefusal, GuardQuote, LiveGuardObservation, PriceSource, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
 import type { TtlStatus } from "../ttl.js";
 
@@ -234,8 +234,10 @@ export interface ParsecRelay {
   getPriceSources?(): Promise<NamedPriceSource[]>;
   /** Live-until ledgers of every contract instance, WASM code and live persistent data entry. */
   getTtlStatus?(): Promise<TtlStatus>;
-  /** Runs `job` in the fee payer's submission queue: the network takes one pending transaction per account. */
+  /** Runs `job` in the queue of the fee payer's own transactions: the network takes one pending transaction per account. */
   withFeePayer?<T>(job: () => Promise<T>): Promise<T>;
+  /** Runs `job` with an account that is free to carry a transaction. Visitors do not wait for each other. */
+  withSender?<T>(job: (sender: Keypair) => Promise<T>): Promise<T>;
   /** Sees to it that these entries of the ledger live on, some seconds later and from another account. */
   keepAlive?(keys: xdr.LedgerKey[]): void;
   /** Live XLM bucket balances of any Parsec vault (x402 vault, self-service vaults). */

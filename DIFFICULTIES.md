@@ -199,3 +199,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** Testnet archives an entry that nobody extends. A transaction brings it back by itself, but `getLedgerEntries` no longer returns it. The API looks there first to see which code a wallet runs, so it would have said that the wallet does not exist. The contracts extend themselves only when they are used on their last day.
 
 **Fix.** The lifetime script now covers every contract that the check page reads, and a test compares the two lists. For wallets that visitors open, the API takes the footprint of each transaction it sent and extends what ends within 30 days to 60. A separate account pays for that, a few seconds later, so no visitor waits.
+
+## 23. Four visitors, one after another
+
+**Symptom.** Four browsers opened the page about existing accounts at the same moment. Each step took about 20 seconds, where one visitor alone waits five. Nothing failed, so no log showed it.
+
+**Cause.** Stellar takes one transaction per account and ledger, and one account paid for everybody. The agent on the first screen had a second queue: the next visitor waited until the refused payment of the one before was on the ledger.
+
+**Fix.** Eight accounts carry the transactions, and a visitor gets the next free one. A refusal moves no money, so it leaves the queue as soon as the contract has said no. Where a call needs the fee payer to agree, it signs an authorization for that call alone. My check of that authorization knew only the older of two formats, and the Testnet node answers in the newer one. The first test that sent such a call from another account failed on exactly that. Four visitors now finish the whole page in 50 seconds instead of 167.

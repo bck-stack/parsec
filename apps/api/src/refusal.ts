@@ -89,7 +89,8 @@ export function createRefusalRecorder(opts: {
   feePayerSecret: string;
   rpcUrl: string;
   networkPassphrase: string;
-  submit: <T>(job: () => Promise<T>) => Promise<T>;
+  /** Runs `job` with the account that sends it; without one it is the account of `feePayerSecret`. */
+  submit: <T>(job: (sender?: Keypair) => Promise<T>) => Promise<T>;
   /** For fleet vaults: the code they run during a freeze, so that a frozen one can answer too. */
   lockdownWasmHash?: string;
 }): RefusalRecorder {
@@ -129,8 +130,8 @@ export function createRefusalRecorder(opts: {
         .setReadWrite([...good.getReadWrite(), ...(listed.has(nonce.toXDR("base64")) ? [] : [nonce])])
         .build();
 
-      return opts.submit(async () => {
-        const { hash, final } = await submitOperation({ server, payer, networkPassphrase: opts.networkPassphrase, operation: firstOperation(refused), data });
+      return opts.submit(async (sender = payer) => {
+        const { hash, final } = await submitOperation({ server, payer: sender, networkPassphrase: opts.networkPassphrase, operation: firstOperation(refused), data });
         if (final.status !== "FAILED") return null;
         const events = (final as { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }).diagnosticEventsXdr ?? [];
         const errorCode = readRefusal(events, vaultId).vaultErrorCode;

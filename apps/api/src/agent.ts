@@ -47,12 +47,15 @@ export type AgentPayment =
   | { status: "failed"; reason: string };
 
 export interface AgentWallet {
-  /** `amountStroops` is positive and `to` is a valid Stellar address. */
-  pay(to: string, amountStroops: bigint): Promise<AgentPayment>;
+  /**
+   * `amountStroops` is positive and `to` is a valid Stellar address. Each method calls `refused` as soon
+   * as the wallet has said no; putting that on the ledger takes some seconds more.
+   */
+  pay(to: string, amountStroops: bigint, refused?: () => Promise<void>): Promise<AgentPayment>;
   /** Buys the x402 payee report about `address`: 402 challenge, vault-signed payment, retry. */
-  buyReport?(address: string, baseUrl: string): Promise<{ outcome: AgentPayment; report: PayeeReport | null }>;
+  buyReport?(address: string, baseUrl: string, refused?: () => Promise<void>): Promise<{ outcome: AgentPayment; report: PayeeReport | null }>;
   /** Buys the XLM price from SorobanScan, an x402 seller that has nothing to do with this app. */
-  buyPrice?(): Promise<{ outcome: AgentPayment; price: BoughtPrice | null }>;
+  buyPrice?(refused?: () => Promise<void>): Promise<{ outcome: AgentPayment; price: BoughtPrice | null }>;
 }
 
 /** What the agent got from an outside seller, in USDC. */
@@ -434,10 +437,11 @@ export function createVaultWallet(opts: {
     return { requirements, ...(await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase })) };
   };
   /** The verdict on a payment that failed its simulation, with the failed transaction when it could be sent. */
-  const refused = async (payment: Pick<Awaited<ReturnType<typeof createParsecX402Payment>>, "payload" | "preflight">): Promise<AgentPayment> => {
+  const refused = async (payment: Pick<Awaited<ReturnType<typeof createParsecX402Payment>>, "payload" | "preflight">, said?: () => Promise<void>): Promise<AgentPayment> => {
     if (payment.preflight.ok) throw new Error("the payment was not refused");
     const { contractError, error } = payment.preflight;
     if (!contractError) return { status: "failed", reason: error.slice(0, 200) };
+    await said?.();
     const probe = async () => {
       const small = await transfer(opts.supplier, PROBE_STROOPS);
       return small.preflight.ok ? transactionOf(small.payload) : null;
@@ -474,7 +478,7 @@ export function createVaultWallet(opts: {
     return refused({ payload, preflight: { ok: false, error: now.firstLine, contractError: now } });
   };
   /** The full x402 loop with any seller: 402 challenge, vault-signed payment, retry. */
-  const purchase = async (url: string, agreed: { asset: string; atMost: bigint }, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ outcome: AgentPayment; body: unknown }> => {
+  const purchase = async (url: string, agreed: { asset: string; atMost: bigint }, init: { method?: string; headers?: Record<string, string>; body?: string } = {}, said?: () => Promise<void>): Promise<{ outcome: AgentPayment; body: unknown }> => {
     try {
       const request = (header?: string) =>
         (opts.fetchImpl ?? fetch)(url, {
@@ -491,7 +495,7 @@ export function createVaultWallet(opts: {
       // The price is known beforehand. A seller that asks for more gets nothing, even within the owner's limits.
       if (requirements.asset !== agreed.asset || BigInt(requirements.amount) > agreed.atMost) return { outcome: failed("the seller asks for more than its published price"), body: null };
       const payment = await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase });
-      if (!payment.preflight.ok) return { outcome: await refused(payment), body: null };
+      if (!payment.preflight.ok) return { outcome: await refused(payment, said), body: null };
       refusals?.remember(vaultId, transactionOf(payment.payload));
       const paid = await request(payment.header);
       const body = (await paid.json().catch(() => null)) as { error?: string } | null;
@@ -504,16 +508,16 @@ export function createVaultWallet(opts: {
     }
   };
   return {
-    async buyReport(address, baseUrl) {
+    async buyReport(address, baseUrl, said) {
       const { outcome, body } = await purchase(`${baseUrl}/api/x402/payee-report`, { asset: xlmSacId, atMost: X402_UNIT_PRICE_STROOPS }, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ address }),
-      });
+      }, said);
       return { outcome, report: (body as { report?: PayeeReport } | null)?.report ?? null };
     },
-    async buyPrice() {
-      const { outcome, body } = await purchase(PRICE_SELLER.url, { asset: usdcSacId, atMost: PRICE_SELLER.maxStroops });
+    async buyPrice(said) {
+      const { outcome, body } = await purchase(PRICE_SELLER.url, { asset: usdcSacId, atMost: PRICE_SELLER.maxStroops }, {}, said);
       const quote = body as { price_usd?: unknown; updated_at?: unknown } | null;
       // The seller's text reaches the page and the model, so only a plain number is taken from it.
       const priceUsd = /^\d{1,9}(?:\.\d{1,18})?$/.test(String(quote?.price_usd)) ? String(quote!.price_usd) : null;
@@ -521,10 +525,10 @@ export function createVaultWallet(opts: {
       const price = priceUsd && { seller: PRICE_SELLER.name, url: PRICE_SELLER.url, priceUsd, updatedAt: Number.isNaN(at) ? null : new Date(at).toISOString() };
       return { outcome, price: price || null };
     },
-    async pay(to, amountStroops) {
+    async pay(to, amountStroops, said) {
       try {
         const payment = await transfer(to, amountStroops);
-        if (!payment.preflight.ok) return await refused(payment);
+        if (!payment.preflight.ok) return await refused(payment, said);
         refusals?.remember(vaultId, transactionOf(payment.payload));
         if (opts.maxSubmitStroops !== undefined && amountStroops > opts.maxSubmitStroops) {
           return {

@@ -1,4 +1,4 @@
-import { type ChangeEvent, type ReactNode, useEffect, useState } from "react";
+import { type ChangeEvent, type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import type { UiMode } from "../copy.js";
 import { contractUrl, copyText, formatXlm, shortHash } from "../format.js";
 import {
@@ -20,7 +20,7 @@ import {
   withdrawSavings,
 } from "../ownVault.js";
 import { ConnectAgent } from "./ConnectAgent.js";
-import { PaperCard, useCardWatch } from "./StopCard.js";
+import { useCardWatch } from "../useCardWatch.js";
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
@@ -46,9 +46,16 @@ function Section({ title, testId, children }: { title: string; testId?: string; 
   );
 }
 
+/** With its QR code, loaded when somebody opens a card. */
+const PaperCard = lazy(async () => ({ default: (await import("./StopCard.js")).PaperCard }));
+
 function CardOnScreen({ owner, stopCardId }: { owner: Owner; stopCardId: string }) {
   useCardWatch(owner.killSwitch.contractId, () => void refreshVault());
-  return <PaperCard owner={owner.killSwitch.contractId} secretHex={owner.cardSecretHex!} stopCardId={stopCardId} />;
+  return (
+    <Suspense fallback={<p className="text-xs text-slate-400">Drawing the card...</p>}>
+      <PaperCard owner={owner.killSwitch.contractId} secretHex={owner.cardSecretHex!} stopCardId={stopCardId} />
+    </Suspense>
+  );
 }
 
 /** The stop on paper, for whoever stands next to the owner's desk. */

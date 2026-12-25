@@ -125,7 +125,7 @@ parsec pay http://127.0.0.1:8787/api/mpp/inference --max-usd 0.50 --max-tokens 1
 2. The CLI refuses to pay when `estimatedUsd` is missing or above `--max-usd`.
 3. The CLI reads `GET /api/mpp/session`, signs one Ed25519 voucher per token itself (with an ephemeral session key it registers through `POST /api/mpp/session`, unless `--signer-seed` or `PARSEC_MPP_SIGNER_SEED_HEX` is set), and sends them to `POST /api/mpp/stream`. Each voucher covers the cumulative amount and a strictly increasing sequence number, at 10,000 stroops per token and 0 gas per token. The server verifies every signature against that session key (or the channel's on-chain commitment key) before it streams that token. When neither key matches, the CLI falls back to the legacy server-signed `GET /api/mpp/stream` and says so in `signerNote`.
 4. With `--settle`, the final voucher goes to `POST /api/mpp/settle`, which runs `settle_voucher` on `parsec-channel` and then `reconcile_direct_muxed_deposit`, so the delta lands in the 70/20/10 buckets of `W... #4021` on Vault Alpha.
-5. Shared-demo channel refill: when the active demo channel (`#2`) has less than 1 XLM left (`deposit - settled`) or cannot cover the voucher, the API first submits a sponsor `parsec-channel.top_up` of up to 5 XLM, sized to stay under the channel's USD cap, and returns it as `channelTopUp`. A voucher that exceeds the deposit by more than one refill, a channel that is not `Open`, or a channel at its USD cap answers HTTP 409 with a `code` (`VoucherExceedsRefill`, `ChannelNotOpen`, `UsdCapReached`, `SponsorNotFunder`, `TopUpFailed`) and an actionable `error`.
+5. Shared-demo channel refill: when the active demo channel (`#1`) has less than 1 XLM left (`deposit - settled`) or cannot cover the voucher, the API first submits a sponsor `parsec-channel.top_up` of up to 5 XLM, sized to stay under the channel's USD cap, and returns it as `channelTopUp`. A voucher that exceeds the deposit by more than one refill, a channel that is not `Open`, or a channel at its USD cap answers HTTP 409 with a `code` (`VoucherExceedsRefill`, `ChannelNotOpen`, `UsdCapReached`, `SponsorNotFunder`, `TopUpFailed`) and an actionable `error`.
 
 Without `--settle` the stream runs and nothing is submitted on-chain.
 
@@ -183,7 +183,7 @@ curl -s http://127.0.0.1:8787/api/audit-log
 curl -s -o parsec-audit-log.csv http://127.0.0.1:8787/api/audit-log.csv
 ```
 
-The log combines the 17 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
+The log combines the 21 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
 
 ## 8. Subscribe to signed policy and kill-switch alerts
 
@@ -224,4 +224,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 219 Rust tests and `pnpm test` runs 598 TypeScript tests (174 `@parsec/sdk`, 31 `@parsec/cli`, 24 `@parsec/mcp`, 308 `@parsec/api`, 61 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run read-only against the Testnet deployment.
+`cargo test --workspace` runs 219 Rust tests and `pnpm test` runs 601 TypeScript tests (176 `@parsec/sdk`, 31 `@parsec/cli`, 24 `@parsec/mcp`, 309 `@parsec/api`, 61 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.

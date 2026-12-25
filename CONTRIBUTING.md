@@ -21,7 +21,7 @@ pnpm install
 pnpm build
 pnpm typecheck
 pnpm test
-pnpm test:e2e                        # node scripts/e2e-test.mjs: API on an ephemeral port, live Testnet, read-only (needs pnpm build)
+pnpm test:e2e                        # node scripts/e2e-test.mjs: API on an ephemeral port, live Testnet; one check sends a payment the vault refuses (needs pnpm build)
 ```
 
 ## Live Stellar Testnet Deployment & Demo
@@ -72,7 +72,7 @@ curl -s http://127.0.0.1:8787/api/webhooks/events
 ## Contract TTL Maintenance
 ```bash
 pnpm extend:ttl -- --dry-run         # inspect live-until ledgers, estimated rent and sponsor balance only
-pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 70 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
+pnpm extend:ttl                      # extend 108 instances + 9 WASM codes + 232 live data entries to >= 1,050,000 ledgers (~60 days), top sponsor up to >= 5,000 XLM
 ```
 
 ## Live Agent (running API, optional)
@@ -90,11 +90,11 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | --- | --- |
 | `cargo fmt --all -- --check` | no diff |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| `cargo test --workspace` | 169 passed |
-| `stellar contract build` | 6 contracts in `target/wasm32v1-none/release/` |
+| `cargo test --workspace` | 219 passed |
+| `stellar contract build` | 9 contracts and the drip example in `target/wasm32v1-none/release/` |
 | `pnpm typecheck` | 0 errors |
-| `pnpm test` | 474 passed (sdk 129, cli 31, mcp 20, api 266, web 28) |
-| `pnpm test:e2e` | 24/24, built API on an ephemeral port against live Testnet, read-only |
+| `pnpm test` | 601 passed (sdk 176, cli 31, mcp 24, api 309, web 61) |
+| `pnpm test:e2e` | 24/24, built API on an ephemeral port against live Testnet; the one payment it sends is refused by the vault |
 | `pnpm verify:live` | 25/25, read-only, 0 XLM; exit 0 only when every check passes |
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |
 | `node scripts/check-hygiene.mjs` | 0 secrets, 0 local paths, zero-CDN recovery page |
@@ -105,15 +105,21 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 
 | Path | What it holds |
 | --- | --- |
-| `contracts/parsec-treasury` | the vault: `__check_auth` (ML-DSA guardian or CAP-71 agent), 70/20/10 buckets, agent policy |
+| `contracts/parsec-treasury` | the vault: `__check_auth` (ML-DSA guardian, the agent's own key or a CAP-71 delegate), 70/20/10 buckets, agent policy |
 | `contracts/parsec-fleet-manager` | CAP-85 owner of the shared executable: deploy, lockdown, restore, timelocked upgrade |
 | `contracts/parsec-lockdown-wasm` | the frozen image every vault runs during a lockdown |
 | `contracts/parsec-price-guard`, `parsec-redstone-adapter` | Reflector + RedStone quorum behind every USD cap |
 | `contracts/parsec-channel` | MPP payment channel settled with one voucher |
+| `contracts/parsec-kill-switch` | one signature stops every wallet of an owner; holds their shared 24-hour cap |
+| `contracts/parsec-stop-card` | the stop on paper, one contract for everybody, without an administrator |
+| `contracts/parsec-batch` | opens a switch and a wallet with its rules and money in one transaction |
 | `contracts/parsec-types` | errors, payloads and helpers shared by the contracts |
+| `examples/drip` | a small contract of another kind that asks the stop card before it pays |
 | `packages/sdk`, `packages/cli`, `packages/mcp` | `@parsec/sdk`, the `parsec` command and the MCP server |
 | `apps/api` | Express API, x402 facilitator (`src/x402.ts`), live agent (`src/agent.ts`), remote MCP, static host |
 | `apps/web` | React app; Plain and Technical copy in `src/copy.ts` |
+| `services/model` | Cloudflare Worker that gives the API its language model |
+| `recovery` | the offline signing page, one HTML file |
 | `deployments/testnet.json` | source of truth for contract ids and proof transactions |
 
 ## Rules

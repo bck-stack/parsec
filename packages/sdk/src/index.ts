@@ -15,4 +15,5 @@ export * from "./qr.js";
 export * from "./discovery.js";
 export * from "./stats.js";
 export * from "./fleet.js";
+export * from "./proofs.js";
 export * from "./ledger-check.js";

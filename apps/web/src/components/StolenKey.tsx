@@ -85,7 +85,7 @@ export function StolenKey({ mode, openKey, reload }: { mode: UiMode; openKey: Op
         {row("take", `Send all ${all} XLM to yourself`, "Signed with the key above, in this browser", true)}
         <div className="grid gap-2 sm:grid-cols-2">
           {row("shop", `Spend ${SHOP_XLM} XLM at the shop`, `The one address it may pay, up to $${openKey.limits.dailyUsd.toFixed(2)} in 24 hours`)}
-          {row("report", `Hand the key in for ${openKey.rewardXlm} XLM`, "The most profitable thing a stolen key can do is stop itself")}
+          {row("report", `Hand the key in for ${openKey.rewardXlm} XLM`, "Ends this key for good and pays you for it")}
         </div>
       </div>
       <ul className="space-y-2" aria-live="polite" data-testid="key-log">

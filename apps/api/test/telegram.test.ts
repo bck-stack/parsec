@@ -210,7 +210,7 @@ describe("Telegram HTML escaping", () => {
         { name: "Vault Alpha", buckets: { total_tracked: "268300000", cold_pq: "187280000", tax_reserve: "54080000", agent_hot: "26940000" } },
         { name: "Vault Gamma", buckets: null },
       ])
-    ).toBe(["VAULT  TOTAL XLM  COLD / TAX / AGENT", "Alpha      26.83  18.728 / 5.408 / 2.694", "Gamma          -  balances unavailable"].join("\n"));
+    ).toBe(["VAULT  TOTAL XLM  COLD / RESERVE / AGENT", "Alpha      26.83  18.728 / 5.408 / 2.694", "Gamma          -  balances unavailable"].join("\n"));
   });
 });
 
@@ -509,8 +509,16 @@ describe("TelegramBotClient HTML and callbacks", () => {
     await expect(offline.syncProfile()).rejects.toThrow("Telegram getWebhookInfo: fetch failed: ETIMEDOUT");
   });
 
+  it("keeps the links of the proof card, because Telegram does not count tags", async () => {
+    const recorded = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../../deployments/testnet.json"), "utf8"));
+    const { text } = await buildTelegramReply("/proofs", deps({ deployment: { ...DEPLOYMENT, proofs: recorded.proofs } }));
+    expect(text.length).toBeGreaterThan(TELEGRAM_MAX_MESSAGE_CHARS);
+    expect(prepareTelegramText(text, "HTML")).toEqual({ text, parseMode: "HTML" });
+    expect(text).toContain("<b>21.</b> a leaked key hands itself in");
+  });
+
   it("falls back to plain text for an HTML card over the limit instead of cutting a tag", () => {
-    const long = `<b>PROOFS</b>\n${"<code>ab&amp;cd</code>\n".repeat(400)}`;
+    const long = `<b>PROOFS</b>\n${"<code>ab&amp;cd</code>\n".repeat(900)}`;
     const prepared = prepareTelegramText(long, "HTML");
     expect(prepared.parseMode).toBeUndefined();
     expect(prepared.text.length).toBeLessThanOrEqual(TELEGRAM_MAX_MESSAGE_CHARS);

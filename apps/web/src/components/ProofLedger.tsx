@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { numberedProofs } from "@parsec/sdk/browser";
 import type { UiMode } from "../copy.js";
 import type { P30AuthVerification, ParsecState, ProofTx } from "../types.js";
 import { copyText, formatInt, shortHash } from "../format.js";
@@ -236,26 +237,6 @@ export function P30AuthProofCard({ proof, mode = "technical" }: { proof: ProofTx
   );
 }
 
-const PROOF_ORDER: Array<[string, string]> = [
-  ["depositMuxed", "deposit_muxed"],
-  ["setAgentPolicy", "pq_set_agent_policy"],
-  ["agentSpend", "agent_spend"],
-  ["delegatedAgentSpend", "agent_spend (CAP-71 delegate_auth)"],
-  ["delegatedSacTransfer", "SAC.transfer (CAP-71 delegated)"],
-  ["x402AgentPayment", "x402 exact SAC.transfer (Proof #14)"],
-  ["outsideSellers", "x402 exact SAC.transfer (outside sellers)"],
-  ["fleetAgentsFreeze", "activate_fleet_lockdown (8 paying wallets)"],
-  ["killSwitch", "pq_freeze_all (Parsec + OpenZeppelin)"],
-  ["openChannel", "open_channel"],
-  ["settleVoucher", "settle_voucher"],
-  ["reconcile", "reconcile"],
-  ["pqWithdraw", "pq_withdraw"],
-  ["pqWithdrawRecoveryCli", "pq_withdraw (recovery CLI)"],
-  ["customAccountCheckAuth", "__check_auth (CAP-87)"],
-  ["activateFleetLockdown", "activate_fleet_lockdown"],
-  ["restoreFleetNormal", "restore_fleet_normal"],
-];
-
 interface ProofLedgerProps {
   state: ParsecState | null;
   mode?: UiMode;
@@ -266,11 +247,7 @@ export function ProofLedger({ state, mode = "technical", defaultOpen = false }: 
   const [copied, setCopied] = useState<string | null>(null);
   const [open, setOpen] = useState(defaultOpen);
   const proofs = state?.proofs ?? {};
-  const rows = PROOF_ORDER.filter(([key]) => proofs[key]).map(([key, fn]) => ({
-    key,
-    fn,
-    proof: proofs[key]!,
-  }));
+  const rows = numberedProofs(proofs);
   const proofHashes = new Set(rows.map((r) => r.proof.txHash));
   const session = (state?.recentTxs ?? []).filter((t) => !proofHashes.has(t.txHash)).slice(0, 8);
 
@@ -307,11 +284,13 @@ export function ProofLedger({ state, mode = "technical", defaultOpen = false }: 
             </p>
           ) : (
             <ul className="divide-y divide-slate-800/70">
-              {rows.map(({ key, fn, proof }) => (
+              {rows.map(({ number, key, fn, label, proof }) => (
                 <li key={key} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-xs">
-                  <code className="mono-tabular w-full shrink-0 text-[#F59E0B] sm:w-56">{fn}</code>
+                  <code className="mono-tabular w-full shrink-0 text-[#F59E0B] sm:w-64">
+                    {number}. {fn}
+                  </code>
                   <span className="min-w-0 flex-1 text-slate-300">
-                    {proof.label}
+                    {label}
                     {proof.cpuInstructions ? (
                       <span className="mono-tabular ml-2 inline-flex whitespace-nowrap rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300">
                         {formatInt(proof.cpuInstructions)} CPU insns

@@ -1,5 +1,5 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { STELLAR_TESTNET, buildLeakReportMessage, bytesToHex, signVaultTransfer } from "@parsec/sdk/browser";
+import { STELLAR_TESTNET, buildLeakReportMessage, bytesToHex } from "@parsec/sdk/browser";
 
 export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 
@@ -42,6 +42,7 @@ const isOwnTest = () => new URLSearchParams(window.location.search).has("own-tes
 
 /** Signs a payment with the public key in this browser and has it put on the ledger, whatever the vault answers. */
 export async function payWithOpenKey(key: OpenKey, asset: string, payTo: string, stroops: bigint): Promise<AttemptResult> {
+  const { signVaultTransfer } = await import("./signPayment.js");
   const { transaction } = await signVaultTransfer({
     transfer: { asset, payTo, amount: stroops.toString(), maxTimeoutSeconds: 120 },
     vaultId: key.vaultId,

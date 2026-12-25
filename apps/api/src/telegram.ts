@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { numberedProofs } from "@parsec/sdk";
 import type { DeploymentInfo } from "./config.js";
 import type { SimulateSpendResult } from "./relay.js";
 import type { StatsPayload } from "./stats.js";
@@ -207,12 +208,12 @@ export interface TelegramSender {
 }
 
 /**
- * Fits a message into Telegram's limit. An HTML card that is too long is sent as plain text
+ * Fits a message into Telegram's limit, which does not count tags. An HTML card that is too long is sent as plain text
  * instead of being cut mid-tag, which Telegram would reject with "can't parse entities".
  */
 export function prepareTelegramText(text: string, parseMode?: "HTML"): { text: string; parseMode?: "HTML" } {
   if (parseMode !== "HTML") return { text: truncateTelegramText(text) };
-  if (text.length <= TELEGRAM_MAX_MESSAGE_CHARS) return { text, parseMode };
+  if (text.replace(/<[^>]+>/g, "").length <= TELEGRAM_MAX_MESSAGE_CHARS) return { text, parseMode };
   return { text: truncateTelegramText(htmlToPlainText(text)) };
 }
 
@@ -449,7 +450,7 @@ export function vaultTable(vaults: VaultRow[]): string {
       ? [name, stroopsToXlm(b.total_tracked), `${stroopsToXlm(b.cold_pq)} / ${stroopsToXlm(b.tax_reserve)} / ${stroopsToXlm(b.agent_hot)}`]
       : [name, "-", "balances unavailable"];
   });
-  const header = ["VAULT", "TOTAL XLM", "COLD / TAX / AGENT"];
+  const header = ["VAULT", "TOTAL XLM", "COLD / RESERVE / AGENT"];
   const w0 = Math.max(header[0]!.length, ...rows.map((r) => r[0]!.length));
   const w1 = Math.max(header[1]!.length, ...rows.map((r) => r[1]!.length));
   return [header, ...rows].map((r) => `${r[0]!.padEnd(w0)}  ${r[1]!.padStart(w1)}  ${r[2]}`).join("\n");
@@ -538,13 +539,13 @@ async function statsCard(deps: TelegramBotDeps): Promise<Card> {
 }
 
 async function proofsCard(deps: TelegramBotDeps): Promise<Card> {
-  const proofs = Object.values(deps.deployment.proofs ?? {});
+  const proofs = numberedProofs(deps.deployment.proofs ?? {});
   const replyMarkup = keyboard([[miniAppButton(deps, "Open Proof Ledger", { tab: "proofs" })]]);
   if (proofs.length === 0) return { text: "<b>PARSEC PROOF LEDGER</b>\nNo proof transactions are recorded in deployments/testnet.json.", replyMarkup };
   const lines = [`<b>PARSEC PROOF LEDGER</b> · ${proofs.length} recorded Stellar Testnet proof transactions`];
-  proofs.forEach((p, i) => {
+  proofs.forEach(({ number, label, proof: p }) => {
     const link = /^https:\/\//.test(p.explorerUrl ?? "") ? ` · <a href="${escapeHtml(p.explorerUrl)}">Explorer</a>` : "";
-    lines.push(`<b>${i + 1}.</b> ${escapeHtml(p.label)}\n    ${code(short(p.txHash, 8, 8))}${link}`);
+    lines.push(`<b>${number}.</b> ${escapeHtml(label)}\n    ${code(short(p.txHash, 8, 8))}${link}`);
   });
   if (deps.verifyP30Auth) {
     try {

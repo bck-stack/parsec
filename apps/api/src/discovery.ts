@@ -1,4 +1,5 @@
 import {
+  PROOFS,
   MCP_HTTP_PROTOCOL_VERSIONS,
   MPP_RATE_STROOPS_PER_TOKEN,
   PARSEC_API_ENDPOINTS,
@@ -14,38 +15,7 @@ import { TELEGRAM_CALLBACKS, TELEGRAM_COMMANDS, TELEGRAM_MINI_APP_TABS, telegram
 export const VAULT_NAMES = ["Vault Alpha", "Vault Beta", "Vault Gamma"] as const;
 
 /** Soroban function name for each recorded proof key in `deployments/testnet.json`. */
-export const PROOF_FUNCTIONS: Record<string, string> = {
-  depositMuxed: "deposit_muxed",
-  setAgentPolicy: "pq_set_agent_policy",
-  agentSpend: "agent_spend",
-  delegatedAgentSpend: "agent_spend",
-  // Proof #13: the SAC call itself; the vault authorizes it through CAP-71 __check_auth.
-  delegatedSacTransfer: "transfer",
-  // Proof #14: real x402 exact payment, XLM SAC.transfer(x402 vault -> merchant) signed by the agent key.
-  x402AgentPayment: "transfer",
-  // Proof #15: the order that stopped eight paying agents.
-  fleetAgentsFreeze: "activate_fleet_lockdown",
-  // Proof #16: the order that stopped two Parsec wallets and an OpenZeppelin smart account.
-  killSwitch: "pq_freeze_all",
-  // Proof #18: a stranger used a stop card.
-  stopCard: "stop",
-  // Proof #19: one dollar cap for two wallets.
-  sharedCap: "pq_set_shared_cap",
-  // Proof #20: an agent gave a helper part of its budget.
-  helper: "set_helper",
-  // Proof #21: a leaked key handed itself in.
-  leakedKey: "report_leaked_key",
-  // Proof #17: USDC SAC.transfer(x402 vault -> a seller run by another company).
-  outsideSellers: "transfer",
-  openChannel: "open_channel",
-  settleVoucher: "settle_voucher",
-  reconcile: "reconcile_direct_muxed_deposit",
-  pqWithdraw: "pq_withdraw",
-  pqWithdrawRecoveryCli: "pq_withdraw",
-  activateFleetLockdown: "activate_fleet_lockdown",
-  restoreFleetNormal: "restore_fleet_normal",
-  customAccountCheckAuth: "__check_auth",
-};
+export const PROOF_FUNCTIONS: Record<string, string> = Object.fromEntries(PROOFS);
 
 export type AuditSource = "deployment-proof" | "session" | "rpc-event";
 

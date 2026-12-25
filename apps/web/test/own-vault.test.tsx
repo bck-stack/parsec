@@ -195,7 +195,7 @@ describe("the visitor's own wallets", () => {
     expect(sent.deploy[0]!.killSwitch.cardHashHex).toBe(cardHash(cardSecretHex));
     expect(JSON.stringify(sent.deploy)).not.toContain(cardSecretHex);
     fireEvent.click(screen.getByTestId("show-card"));
-    expect(screen.getByTestId("paper-card").textContent).toContain(`--secret ${cardSecretHex}`);
+    expect((await screen.findByTestId("paper-card")).textContent).toContain(`--secret ${cardSecretHex}`);
 
     // What the QR code holds, opened on another phone.
     const link = new URL(stopUrl(sent.deploy[0]!.killSwitch.contractId, cardSecretHex));

@@ -13,22 +13,22 @@ host.0.storage.try_borrow_mut failed
 
 The failure happens in recording mode, which is the default `simulateTransaction` path that discovers auth entries. The contract code is not involved: the same call never reaches `__check_auth`. The host message sits in the diagnostic events (`fn_return approve error ... host.0.storage.try_borrow_mut failed`), not in the RPC `error` string, which reads only `HostError: Error(Context, InternalError)`.
 
-**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,412,354).** To isolate the cause I compared four recording-mode simulations on Testnet:
+**Control experiments (live, `scripts/prove-p30-bug-controls.mjs`, `deployments/p30-bug-controls.json`, ledger 6,428,287).** To isolate the cause I compared four recording-mode simulations on Testnet:
 
 | Run | Contract executable | Who authorizes | Result |
 |---|---|---|---|
 | Baseline: `XLM_SAC.approve(Vault Alpha, sponsor, ...)` | Vault Alpha, `contractExecutableExternalRef` (owner `parsec-fleet-manager`, tag `parsec-fleet-v1`) | Vault Alpha as a CustomAccount | FAILED, `try_borrow_mut` |
-| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CCK54XTL...7DWDZO`, `contractExecutableWasm`, same treasury WASM `249803e5...` | The control vault as a CustomAccount | SUCCESS, 1,683,985 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
-| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 1,899,766 CPU |
-| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,036,362 CPU |
+| Control A: `XLM_SAC.approve(control vault, sponsor, ...)` | Standalone `parsec-treasury` `CBWKMBL5...QCZM5S`, `contractExecutableWasm`, same treasury WASM `249803e5...` | The control vault as a CustomAccount | SUCCESS, 2,411,879 CPU, one recorded `sorobanCredentialsAddressV2` entry for the control vault |
+| Control B: `VaultAlpha.deposit_muxed(sponsor, W... #4021, 1 XLM)` | Vault Alpha, `ExternalRef` | The sponsor `G...` account (source-account auth) | SUCCESS, 2,063,187 CPU |
+| Control B2: `VaultAlpha.get_state()` | Vault Alpha, `ExternalRef` | Nobody | SUCCESS, 1,130,925 CPU |
 
 The same WASM works as a custom account when it is a normal `Wasm` executable, and the `ExternalRef` vault runs fine in recording mode as long as it is not the address being authorized. The failure therefore needs both: an `ExternalRef` executable and that contract authorizing itself through `__check_auth`. `pnpm verify:live` re-runs Control A live on every run.
 
-**Cause and upstream fix.** [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), merged on 15 December 2026, fixes exactly this line: in recording mode, `emulate_authentication` kept the storage borrow of the reference entry alive while it loaded the Wasm behind it. The public Testnet RPC reports `30.0.1`, built on 11 November, so it still fails there as of 23 December. The checks in this repository accept both results, so an RPC upgrade does not turn them red.
+**Cause and upstream fix.** [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), merged on 15 December 2026, fixes exactly this line: in recording mode, `emulate_authentication` kept the storage borrow of the reference entry alive while it loaded the Wasm behind it. The public Testnet RPC reports `30.0.1`, built on 11 November, so it still fails there as of 25 December. The checks in this repository accept both results, so an RPC upgrade does not turn them red.
 
 **Workaround.** `scripts/prove-custom-account-auth.mjs` skips recording mode. It builds the `SorobanAuthorizationEntry` for Vault Alpha by hand, signs the sha256 of its preimage with ML-DSA-65 through `authorizeEntry` from `@parsec/sdk` (which places the result in the entry as the `signatureScVal` that `__check_auth` expects), and then simulates in enforcing mode with that entry attached. Enforcing mode executes `ParsecTreasury::__check_auth` correctly. The CAP-71 delegated proofs (#12, #13) on the fleet vaults use the same approach with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry, because recording mode does not support delegation at all.
 
-**Result.** Transaction `6c4dba23d7d7ccbce351dc4644183dc3d247a285e7f74a3aa028121dd784b513` is `SUCCESS` on Testnet, metered at `4,831,504` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
+**Result.** Transaction `6c4dba23d7d7ccbce351dc4644183dc3d247a285e7f74a3aa028121dd784b513` is `SUCCESS` on Testnet, metered at `4,971,313` CPU instructions. `POST /api/demo/verify-p30-auth` re-checks it live on every call: the recorded tx, the guardian commitment, and that recording mode either fails with the known `try_borrow_mut` error or works. The fresh enforcing simulation runs only where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is configured locally; elsewhere it is reported as `SKIPPED` (the custody guardian is offline by design), not as a failure. It spends 0 XLM and submits nothing.
 
 **Contract errors behind `Error(Auth, InvalidAction)`.** When `__check_auth` rejects a delegated request, the caller only sees `HostError: Error(Auth, InvalidAction)`. The vault's own `TreasuryError` survives in the diagnostic events as an `ScErrorContract` value; `contractErrorCodeFromEvents` in `@parsec/sdk` reads it, which is how the deployment records the live `#7`, `#10` and `#15` rejections of the delegated `SAC.transfer` path. The Rust tests assert the same codes through `authorize_delegated_contexts`.
 
@@ -40,7 +40,7 @@ The same WASM works as a custom account when it is a normal `Wasm` executable, a
 
 **Cause.** Recording-mode simulation does not run `__check_auth`, because there is no signature yet. The CPU cost of `ml_dsa_65_verify` (about 2.7M instructions on its own) is therefore missing from the resource estimate, and the ledger rejects a transaction that then does far more work than it declared.
 
-**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,963,646` CPU for `activate_fleet_lockdown` and `4,831,504` for `__check_auth`, about 4.8 to 4.9 times a roughly 820k Ed25519 baseline and about 4% of the 100M per-transaction budget.
+**Fix.** `ParsecRpcClient.simulateTwoPass` in `packages/sdk/src/stellar.ts` runs pass 1 to collect the auth entries, signs and attaches them, then runs pass 2 so the simulation meters the real verification cost. The transaction is assembled from pass 2. The live ML-DSA-65 numbers are `3,964,027` CPU for `activate_fleet_lockdown` and `4,971,313` for `__check_auth`, about 4.8 and 6.1 times a roughly 820k Ed25519 baseline and 4% and 5% of the 100M per-transaction budget.
 
 ## 3. Post-quantum keys are large, so I store commitments
 
@@ -62,9 +62,9 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Fix.** `scripts/extend-ttl.mjs` (`pnpm extend:ttl`) probes the full extension, and when the fee would exceed the cap it extends in fee-capped slices of about 388 XLM. It funds itself through Friendbot account merges into the `parsec-dev` sponsor. The first run took 157 `ExtendFootprintTTL` transactions and about 49,500 Testnet XLM for the 6 instances and 5 WASM codes.
 
-**Persistent data has its own TTL.** Extending instances and code does not extend persistent entries. The Vault Alpha buckets, its sub-account total, its agent policy, channel #1 and the fleet vault registry still had about 117,000 ledgers left. The script now also probes these keys, reports keys that were never written (the Beta and Gamma vaults held no balances at first; they now hold live 5 XLM deposits), and extends the 10 live data entries. That run took 10 transactions and about 312 XLM of rent. All 21 tracked entries now have about 539,500 ledgers (31.2 days) left. The script ends by topping the sponsor up to at least 5,000 XLM, so the hosted demo keeps a budget for settlements. Per-transaction replay markers (`ReconciledTx`) are not tracked: they are unbounded and only matter while a duplicate reconcile could still be submitted.
+**Persistent data has its own TTL.** Extending instances and code does not extend persistent entries. The Vault Alpha buckets, its sub-account total, its agent policy, channel #1 and the fleet vault registry still had about 117,000 ledgers left. The script now also probes these keys, reports keys that were never written (the Beta and Gamma vaults held no balances at first; they now hold live 5 XLM deposits), and extends the 10 live data entries. That run took 10 transactions and about 312 XLM of rent. All 21 tracked entries then had about 539,500 ledgers (31.2 days) left. The script ends by topping the sponsor up to at least 5,000 XLM, so the hosted demo keeps a budget for settlements. Per-transaction replay markers (`ReconciledTx`) are not tracked: they are unbounded and only matter while a duplicate reconcile could still be submitted.
 
-**Second run.** After the next redeploy, `pnpm extend:ttl` extended all 46 tracked entries (6 instances, 5 WASM codes, 35 live data entries, now including the Beta and Gamma buckets and the separate CAP-71 agent entries) to at least 1,050,953 ledgers ahead (about 60 days) in 43 transactions for 42.19 XLM of rent. Only the two new WASM codes (treasury and channel) needed a large extension; the unchanged price guard, lockdown and fleet manager codes had been extended earlier.
+**Second run.** After the next redeploy, `pnpm extend:ttl` extended all 46 tracked entries (6 instances, 5 WASM codes, 35 live data entries, now including the Beta and Gamma buckets and the separate CAP-71 agent entries) to at least 1,050,953 ledgers ahead (about 60 days) in 43 transactions for 42.19 XLM of rent. Only the two new WASM codes (treasury and channel) needed a large extension; the unchanged price guard, lockdown and fleet manager codes had been extended earlier. With 101 vaults one entry per transaction became slow, so up to 40 entries now share one: 349 entries took 18 transactions and 77.7 XLM.
 
 ## 6. A public demo drains its own agent bucket
 
@@ -114,7 +114,7 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 ## 12. An accepted transaction that never arrived
 
-**Symptom.** Extending the storage of the contracts takes 77 transactions. One of them was accepted by the RPC node and never appeared in a ledger, which ended the whole job.
+**Symptom.** Extending the storage of the contracts took 77 transactions at that time. One of them was accepted by the RPC node and never appeared in a ledger, which ended the whole job.
 
 **Cause.** "Pending" means that a node took the transaction into its queue. The network may still drop it.
 
@@ -134,7 +134,7 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Cause.** Every step was a transaction of its own and had to wait for the ledger of the one before it.
 
-**Fix.** An order is a signature over a contract address and its nonce. The address follows from the deployer and a salt, and every nonce starts at zero, so the browser can sign all four orders before anything exists. A small batch contract then runs both deployments, the orders and two deposits in one transaction. It takes about 7 seconds, and it is all or nothing.
+**Fix.** An order is a signature over a contract address and its nonce. The address follows from the deployer and a salt, and every nonce starts at zero, so the browser can sign every opening order before anything exists. A small batch contract then runs both deployments, the orders and two deposits in one transaction. It takes about 7 seconds, and it is all or nothing.
 
 ## 15. A policy that would have made an account weaker
 
@@ -142,7 +142,7 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Cause.** In `stellar-accounts` a rule without policies needs all of its signers. As soon as a rule has a policy, only the policies decide.
 
-**Fix.** When the switch is the only policy of a rule, it asks for every signer itself. Next to other policies it leaves the signers to them. The tests run it inside the library's own account code.
+**Fix.** The switch asks for every signer itself. At first it did so only when it was the single policy of a rule and left the question to the others next to it. Then the stop card became a policy too, written the same way, and with both on one rule each waited for the other: a payment without any signature passed. A test found it before anybody used the two together. Now each of them always asks for every signer. The tests run both inside the library's own account code.
 
 ## 16. An address the model could not copy
 
@@ -151,3 +151,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** An `M...` address contains a long run of the letter A. The model gave it back two letters short, three times out of three. Once that was fixed, the x402 package refused the payment as well: it looks for the `M...` address in the transfer event, and the ledger writes the plain address there and the customer number next to it.
 
 **Fix.** The last characters of an address are a checksum. When it does not fit, the API takes the address from the visitor's own message that has the same beginning and the same checksum. Direct transfers to a customer number no longer go through the x402 check, which exists for purchases.
+
+## 17. The right number from the wrong contract
+
+**Symptom.** Two wallets share a $0.03 cap. The second one was refused, as it should be, but the page gave the reason "address not on the list" (`#10`) instead of "shared cap used up" (`#30`).
+
+**Cause.** Contracts number their errors independently. The wallet asks the switch first, the switch answers with its own `#10`, and the wallet then refuses with `#30`. The host writes the switch's answer into an event in the wallet's name ("contract try_call failed"), and my reader took the first number it saw there.
+
+**Fix.** The reader skips events that only report an answer and takes the last error the wallet raised itself. The test uses the events of the real transaction. The same reader now explains a payment that is stopped between its check and its settlement, which used to show an internal code of the payment service.

@@ -140,7 +140,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       recovery: "Zero-server offline recovery (parsec-recovery.html)",
       statsTitle: "Live /api/stats Telemetry & Guard Heartbeat Log",
       statsSubtitle:
-        "Protocol 30 ledger, SEP-40 Reflector quotes, MPP channel cursor, blocked calls and 21-entry TTL status. Heartbeat runs fingerprint sha256(canonicalJson) of prices, policy, simulations and fleet mode; the payload SHA-256 is recomputed in this browser with crypto.subtle.",
+        "Protocol 30 ledger, SEP-40 Reflector quotes, MPP channel cursor, blocked calls and storage lifetimes. Heartbeat runs fingerprint sha256(canonicalJson) of prices, policy, simulations and fleet mode; the payload SHA-256 is recomputed in this browser with crypto.subtle.",
     },
   },
 };

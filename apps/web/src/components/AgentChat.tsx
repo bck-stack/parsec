@@ -16,6 +16,8 @@ const DEMO_LIMITS: Limits = { perTxUsd: 1, dailyUsd: 5 };
 /** Refusals the owner can overrule for one payment: not on the list, over a limit, another customer number. */
 const CAN_APPROVE = new Set([10, 13, 14, 26]);
 
+const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`;
+
 /** Why a vault refused, in words. Null for a code that needs its name. */
 export function plainReason(code: number, { perTxUsd, dailyUsd }: Limits, own: boolean): string | null {
   switch (code) {
@@ -24,13 +26,15 @@ export function plainReason(code: number, { perTxUsd, dailyUsd }: Limits, own: b
     case 10:
       return "that address is not on the approved list";
     case 13:
-      return `it is over the $${perTxUsd} limit for one payment`;
+      return `it is over the ${dollars(perTxUsd)} limit for one payment`;
     case 14:
-      return `it would pass the $${dailyUsd} limit for 24 hours`;
+      return `it would pass the ${dollars(dailyUsd)} limit for 24 hours`;
     case 15:
       return "the agent's own balance is too small";
     case 26:
       return "that account is approved only under another customer number";
+    case 30:
+      return "your wallets have used up the limit they share for 24 hours";
     case 24:
       if (own) return "you stopped all your agents";
     // falls through

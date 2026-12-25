@@ -5,9 +5,6 @@ import { type CardState, cardHash, newCardSecret, readCard, stopCommand, stopUrl
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
-/** How often an open card looks whether somebody has used it. */
-const WATCH_MS = 5_000;
-
 /** Inline SVG QR code. No canvas, no request. */
 function Qr({ value, label }: { value: string; label: string }) {
   const { path, count } = useMemo(() => {
@@ -51,19 +48,6 @@ export function PaperCard({ owner, secretHex, stopCardId }: { owner: string; sec
       </div>
     </div>
   );
-}
-
-/** Calls `onStopped` when the card on screen is used, on another phone for example. */
-export function useCardWatch(owner: string, onStopped: () => void) {
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (document.hidden) return;
-      readCard(owner)
-        .then(({ card }) => card?.stoppedAt && onStopped())
-        .catch(() => undefined); // The next look comes in a few seconds.
-    }, WATCH_MS);
-    return () => clearInterval(timer);
-  }, [owner]);
 }
 
 /** Where a scanned card leads: one button. */

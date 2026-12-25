@@ -869,7 +869,7 @@ export class LiveStellarRelay implements ParsecRelay {
         ? this.rpcClient.getFleetStatus().catch(() => null)
         : Promise.resolve(null),
       // Per-vault detail only for the funded showcase vaults (Alpha, Beta, Gamma); the rest of the
-      // fleet is summarized by `fleet_size` so a 25-vault fleet costs the same RPC reads as 3.
+      // fleet is summarized by `fleet_size` so 101 vaults cost the same RPC reads as 3.
       Promise.resolve(contracts.treasuryVaults),
       contracts.channelId
         ? this.rpcClient.getChannel(this.cfg.deployment.activeChannelId || "1").catch(() => null)

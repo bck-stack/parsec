@@ -444,6 +444,22 @@ export function connectOwnAgent() {
   });
 }
 
+/** Sets XLM of the savings aside for whoever hands in the leaked key of the connected agent. 0 takes it back. */
+export function setLeakReward(xlm: string) {
+  return run("leak_reward", async () => {
+    const { vault, params } = current();
+    if (!vault.ownAgentSecret) throw new Error("Connect an agent first");
+    const agent = Keypair.fromSecret(vault.ownAgentSecret).publicKey();
+    const amountStroops = xlm === "0" ? 0n : toStroops(xlm);
+    await orderWallet(
+      { type: "leak_reward", agent, tokenId: params.xlmSacId, amountStroops },
+      { type: "leak_reward", agent, asset: "XLM", amountStroops: amountStroops.toString() },
+      amountStroops ? `${xlm} XLM set aside for a finder` : "Reward taken back"
+    );
+    await refreshVault();
+  });
+}
+
 /** Lets exactly this payment through once, whatever the limits say. True when the contract took it. */
 export async function approvePayment(p: { to: string; asset: Asset; amount: string }): Promise<boolean> {
   let done = false;

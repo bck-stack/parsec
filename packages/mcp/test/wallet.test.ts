@@ -19,6 +19,12 @@ describe("agent wallet of the local MCP server", () => {
       .find((t) => t.name === "parsec_buy")!
       .run(args);
 
+  it("asks which helper before it takes a budget back, and keeps to positive amounts", async () => {
+    const hire = (args: Record<string, unknown>) => createWalletTools({ vaultId: VAULT, agentSecret: SECRET }, CONFIG).find((t) => t.name === "parsec_hire_helper")!.run(args);
+    await expect(hire({ perPaymentUsd: 0.01, perDayUsd: 0.02, end: true })).rejects.toThrow(/Name the helper/);
+    await expect(hire({ perPaymentUsd: 0, perDayUsd: 0.02 })).rejects.toThrow();
+  });
+
   it("returns a free answer without paying", async () => {
     await expect(buy(() => new Response("hello"), { url: "https://example.org/a" })).resolves.toEqual({ httpStatus: 200, paid: null, answer: "hello" });
   });

@@ -46,10 +46,10 @@ export interface ParsecState {
   proofs?: Record<string, ProofTx>;
   /** Independent Testnet merchant: payee of the live agent spends and of the x402 agent-service. */
   merchantPublicKey?: string | null;
-  /** CAP-85 vaults under the fleet manager (25 on the live deployment). */
+  /** CAP-85 vaults under the fleet manager (101 on the live deployment). */
   fleetSize?: number | null;
-  /** Live lockdown CPU measured at 3 and at 25 vaults (O(1) proof). */
-  fleetLockdownCpu?: { vaults3: number; vaults25: number } | null;
+  /** Live lockdown CPU measured at 3 and at all vaults (O(1) proof). */
+  fleetLockdownCpu?: { vaults3: number; full: number } | null;
   /** Live dual-oracle quorum (Reflector + RedStone) recorded at deploy. */
   oracleQuorum?: { minQuorum: number; sources: string[] } | null;
   contracts: {

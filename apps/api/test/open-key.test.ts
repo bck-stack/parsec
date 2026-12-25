@@ -131,10 +131,15 @@ describe("the vault with a public agent key", () => {
     const good = report(vaultId, agent(1));
     expect((await request(app).post("/api/leaked-keys").send({ ...good, finder: SHOP })).status).toBe(401);
     expect((await request(app).post("/api/leaked-keys").send(report(vaultId, Keypair.random()))).status).toBe(404);
+    const look = async (key: Keypair) => (await request(app).get(`/api/leaked-keys/${vaultId}/${key.publicKey()}`)).body;
+    expect(await look(agent(1))).toEqual({ known: true, revoked: false, rewardXlm: 1 });
+    expect((await look(Keypair.random())).known).toBe(false);
+    expect((await request(app).get("/api/leaked-keys/x/y")).status).toBe(400);
     const paid = await request(app).post("/api/leaked-keys").send(good);
     expect(paid.body).toMatchObject({ txHash: TX.txHash, rewardXlm: 1 });
     expect(reportLeakedKey).toHaveBeenCalledOnce();
     expect(await status(app)).toMatchObject({ round: 2, agentPublicKey: agent(2).publicKey(), rewardXlm: 1 });
+    expect((await look(agent(1))).revoked).toBe(true);
     expect((await request(app).post("/api/leaked-keys").send(good)).status).toBe(409);
   });
 

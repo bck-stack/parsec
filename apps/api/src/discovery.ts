@@ -27,6 +27,14 @@ export const PROOF_FUNCTIONS: Record<string, string> = {
   fleetAgentsFreeze: "activate_fleet_lockdown",
   // Proof #16: the order that stopped two Parsec wallets and an OpenZeppelin smart account.
   killSwitch: "pq_freeze_all",
+  // Proof #18: a stranger used a stop card.
+  stopCard: "stop",
+  // Proof #19: one dollar cap for two wallets.
+  sharedCap: "pq_set_shared_cap",
+  // Proof #20: an agent gave a helper part of its budget.
+  helper: "set_helper",
+  // Proof #21: a leaked key handed itself in.
+  leakedKey: "report_leaked_key",
   // Proof #17: USDC SAC.transfer(x402 vault -> a seller run by another company).
   outsideSellers: "transfer",
   openChannel: "open_channel",
@@ -81,6 +89,9 @@ function proofContract(key: string, deployment: DeploymentInfo): string {
   if (key === "outsideSellers") return contracts.usdcSacId ?? "";
   // Each owner has a switch of their own, so the proof itself names the one it signed for.
   if (key === "killSwitch") return (deployment.proofs?.killSwitch as { killSwitchId?: string } | undefined)?.killSwitchId ?? "";
+  if (key === "stopCard") return contracts.stopCardId ?? "";
+  if (key === "sharedCap") return (deployment.proofs?.sharedCap as { killSwitchId?: string } | undefined)?.killSwitchId ?? "";
+  if (key === "helper" || key === "leakedKey") return (deployment.proofs?.[key] as { wallet?: string } | undefined)?.wallet ?? "";
   return contracts.treasuryVaults[0] ?? "";
 }
 

@@ -21,7 +21,7 @@ import { z } from "zod";
 import type { ApiConfig } from "./config.js";
 import type { AuditRecord } from "./discovery.js";
 import { createRefusalRecorder } from "./refusal.js";
-import type { ParsecRelay } from "./relay.js";
+import type { AgentKeyState, ParsecRelay } from "./relay.js";
 import { deriveServerKeypair, deriveServerSeed } from "./server-keys.js";
 import { firstOperation, sorobanDataOf, submitOperation } from "./submit.js";
 import { CONTRACT_ID } from "./vault-routes.js";
@@ -398,6 +398,22 @@ export function registerOpenKeyRoutes(
     signatureHex: z.string().regex(/^[0-9a-f]{128}$/i),
   });
 
+  const rewardXlmOf = (key: AgentKeyState) => (key.reward?.tokenId === xlmSacId ? Number(key.reward.amountStroops) / 1e7 : 0);
+
+  /** Whether a wallet knows this key, whether it still pays, and what its finder gets. */
+  app.get("/api/leaked-keys/:vaultId/:agent", deps.rateLimit, async (req, res) => {
+    const vault = String(req.params.vaultId ?? "");
+    const agent = String(req.params.agent ?? "");
+    if (!StrKey.isValidContract(vault) || !StrKey.isValidEd25519PublicKey(agent)) return res.status(400).json({ error: "Expected /api/leaked-keys/<C...>/<G...>" });
+    try {
+      const key = await relay.readAgentKey!(vault, agent);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json(key ? { known: true, revoked: key.revoked, rewardXlm: rewardXlmOf(key) } : { known: false, revoked: false, rewardXlm: 0 });
+    } catch (e) {
+      return res.status(502).json({ error: `The wallet could not be read: ${e instanceof Error ? e.message : "unknown error"}` });
+    }
+  });
+
   /** Hands in a leaked key of any Parsec vault. The network fee is on this server. */
   app.post("/api/leaked-keys", deps.rateLimit, async (req, res) => {
     const parsed = ReportSchema.safeParse(req.body ?? {});
@@ -416,7 +432,7 @@ export function registerOpenKeyRoutes(
       reports.set(ip, [...recent, now]);
       if (StrKey.isValidEd25519PublicKey(finder) && !(await server.getAccount(finder).catch(() => null))) await relay.fundWithFriendbot!(finder);
       const sent = await relay.reportLeakedKey!({ contractId: parsed.data.vaultId, agent, finder, signatureHex });
-      const rewardXlm = key.reward?.tokenId === xlmSacId ? Number(key.reward.amountStroops) / 1e7 : 0;
+      const rewardXlm = rewardXlmOf(key);
       deps.recordSession({
         kind: "leaked_key_reported",
         label: "Leaked agent key handed in",

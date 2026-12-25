@@ -168,11 +168,11 @@ async function main() {
     const status = await client.getFleetStatus();
     assert(Number(status.fleet_size) === c.fleetVaults.length, `fleet manager reports ${status.fleet_size} vaults, recorded ${c.fleetVaults.length}`);
     assert(status.lockdown_active === false, "the fleet is in lockdown");
-    const { vaults3, vaults25 } = deploy.fleetLockdownCpu;
-    const growth = (vaults25 - vaults3) / vaults3;
-    assert(Math.abs(growth) < 0.05, `lockdown CPU moved ${(growth * 100).toFixed(1)}% between 3 and 25 vaults`);
+    const { vaults3, full } = deploy.fleetLockdownCpu;
+    const growth = (full - vaults3) / vaults3;
+    assert(Math.abs(growth) < 0.05, `lockdown CPU moved ${(growth * 100).toFixed(1)}% between 3 and ${c.fleetVaults.length} vaults`);
     await proofsSucceeded("activateFleetLockdown", "restoreFleetNormal");
-    return `${status.fleet_size} vaults, 1 lockdown tx: ${vaults3.toLocaleString("en-US")} CPU at 3 vaults, ${vaults25.toLocaleString("en-US")} at 25 (${(growth * 100).toFixed(2)}%)`;
+    return `${status.fleet_size} vaults, 1 lockdown tx: ${vaults3.toLocaleString("en-US")} CPU at 3 vaults, ${full.toLocaleString("en-US")} at ${c.fleetVaults.length} (${(growth * 100).toFixed(2)}%)`;
   });
 
   await check("4. Proof txs __check_auth + recovery pq_withdraw", async () => {
@@ -257,7 +257,7 @@ async function main() {
     return `${row}, ${p.wallets.length} Parsec wallets and OpenZeppelin account ${short(p.openZeppelinAccount.contractId)} (stellar-contracts ${p.openZeppelinAccount.source.rev.slice(0, 7)}): 3 paid, 3 refused by failed transactions, 1 paid after the restart`;
   });
 
-  await check("4g. Proof #17: purchases from two outside x402 sellers", async () => {
+  await check("4g. Proof #17: purchase from an outside x402 seller", async () => {
     const { payer, purchases } = deploy.proofs.outsideSellers;
     assert(payer === c.x402VaultId, "the payer is not the x402 vault");
     const rows = await Promise.all(

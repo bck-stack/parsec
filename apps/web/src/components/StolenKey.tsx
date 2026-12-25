@@ -44,7 +44,7 @@ export function StolenKey({ mode, openKey, reload }: { mode: UiMode; openKey: Op
         const done = await payWithOpenKey(openKey, params!.xlmSacId, action === "take" ? to : openKey.shop, BigInt(Math.round(amount * STROOPS)));
         const what = `${amount} XLM to ${action === "take" ? shortHash(to, 5, 4) : "the approved shop"}`;
         if (done.status === "refused") {
-          const reason = done.code === 9 ? "somebody handed this key in" : plainReason(done.code, openKey.limits, false);
+          const reason = done.code === 7 || done.code === 9 ? "somebody handed this key in" : plainReason(done.code, openKey.limits, false);
           entry = { action, verdict: "blocked", text: `${what}. ${plain && reason ? `The wallet said no: ${reason} (#${done.code}).` : `#${done.code} TreasuryError::${done.name}`}`, url: done.explorerUrl };
         } else if (done.status === "paid") entry = { action, verdict: "paid", text: `${what}. That is what this key is for.`, url: done.explorerUrl };
         else entry = { action, verdict: "failed", text: done.reason, url: null };

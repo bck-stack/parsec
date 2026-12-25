@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ParsecRpcClient, StellarSdk, buyWithVault } from "@parsec/sdk";
+import { ParsecRpcClient, StellarSdk, buyWithVault, setHelper } from "@parsec/sdk";
 import type { McpRuntimeConfig } from "./tools.js";
 
 /**
@@ -33,6 +33,18 @@ export function walletFromEnv(env: Record<string, string | undefined>): AgentWal
 }
 
 const xlm = (stroops: unknown) => Number(BigInt(String(stroops ?? 0))) / STROOPS;
+/** The account has to exist before it can send a transaction. Friendbot answers only on Testnet. */
+async function makeSureItExists(client: ParsecRpcClient, account: string, fetchImpl: typeof fetch): Promise<void> {
+  const exists = () => client.server.getAccount(account).then(() => true, () => false);
+  if (await exists()) return;
+  await fetchImpl(`https://friendbot.stellar.org/?addr=${account}`);
+  for (let i = 0; i < 10; i++) {
+    if (await exists()) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`Account ${account} does not exist on this network yet`);
+}
+
 const usd = (e7: unknown) => Number(BigInt(String(e7 ?? 0))) / 1e7;
 
 export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeConfig, fetchImpl: typeof fetch = fetch): WalletTool[] {
@@ -47,17 +59,17 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
       description: "Your own spending wallet on Stellar Testnet: what you may spend per payment and per day, who you may pay, what is left, and whether the owner froze it.",
       inputs: {},
       async run() {
-        const [policy, spent, state, buckets] = await Promise.all([
+        const [policy, spent, frozen, buckets] = await Promise.all([
           client.readContractView<Record<string, unknown> | null>(wallet.vaultId, "get_agent_policy", [agentArg]),
           client.readContractView<bigint>(wallet.vaultId, "get_agent_daily_spend", [agentArg]),
-          client.readContractView<{ locked_down: boolean }>(wallet.vaultId, "get_state"),
+          client.readContractView<boolean>(wallet.vaultId, "is_frozen"),
           client.getBucketBalances(wallet.vaultId, xlmSacId),
         ]);
         if (!policy) throw new Error(`${agent} is not registered on vault ${wallet.vaultId}`);
         return {
           vaultId: wallet.vaultId,
           agent,
-          frozen: state.locked_down,
+          frozen,
           revoked: policy.revoked,
           spendableXlm: xlm(buckets.agent_hot),
           perPaymentUsd: usd(policy.per_tx_usd_cap_e7),
@@ -101,6 +113,45 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
             explorerUrl: payment.txHash && `https://stellar.expert/explorer/testnet/tx/${payment.txHash}`,
           },
           answer: bought.body.slice(0, 20_000),
+        };
+      },
+    },
+    {
+      name: "parsec_hire_helper",
+      description:
+        "Gives another agent a share of your own budget, so it can pay for its part of the work. Makes a new key for it. The helper can never spend more than you could, counts against your daily limit, pays only addresses you may pay, and stops when you are stopped. Call it again with the same helper to change the share, or with end to take it back.",
+      inputs: {
+        perPaymentUsd: z.number().positive().describe("Most the helper may spend on one payment, in USD"),
+        perDayUsd: z.number().positive().describe("Most the helper may spend in 24 hours, in USD"),
+        hours: z.number().positive().max(720).default(24).describe("How long it may pay; default 24 hours"),
+        helper: z.string().optional().describe("G... account of a helper you hired before; leave it out for a new one"),
+        end: z.boolean().default(false).describe("true takes the budget back from this helper"),
+      },
+      async run(args) {
+        const p = z
+          .object({ perPaymentUsd: z.number().positive(), perDayUsd: z.number().positive(), hours: z.number().positive().max(720).default(24), helper: z.string().optional(), end: z.boolean().default(false) })
+          .parse(args);
+        if (p.end && !p.helper) throw new Error("Name the helper whose budget ends");
+        const own = await client.readContractView<{ expires_at: bigint } | null>(wallet.vaultId, "get_agent_policy", [agentArg]);
+        if (!own) throw new Error(`${agent} is not registered on vault ${wallet.vaultId}`);
+        await makeSureItExists(client, agent, fetchImpl);
+        const made = p.helper ? null : Keypair.random();
+        const wanted = BigInt(Math.floor(Date.now() / 1000 + p.hours * 3600));
+        const expiresAt = wanted < BigInt(own.expires_at) ? wanted : BigInt(own.expires_at);
+        const { txHash } = await setHelper({
+          vaultId: wallet.vaultId,
+          agentSecret: wallet.agentSecret,
+          budget: { helper: p.helper ?? made!.publicKey(), perTxUsd: p.perPaymentUsd, dailyUsd: p.perDayUsd, expiresAt, end: p.end },
+          rpcUrl,
+          networkPassphrase,
+        });
+        return {
+          helper: p.helper ?? made!.publicKey(),
+          ended: p.end,
+          validUntil: new Date(Number(expiresAt) * 1000).toISOString(),
+          ...(made ? { environmentForTheHelper: { PARSEC_VAULT_ID: wallet.vaultId, PARSEC_AGENT_SECRET: made.secret() } } : {}),
+          txHash,
+          explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
         };
       },
     },

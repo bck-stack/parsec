@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { StellarSdk } from "../packages/sdk/dist/index.js";
 import { requiredTargets, dataTargets, readLiveUntil } from "./lib/ttl-targets.mjs";
+import { patientServer } from "./lib/patient-server.mjs";
 
 const { Horizon, Keypair, Operation, SorobanDataBuilder, TransactionBuilder, rpc } = StellarSdk;
 
@@ -166,7 +167,7 @@ async function topUpSponsor(publicKey, networkPassphrase) {
 
 async function main() {
   const deploy = JSON.parse(fs.readFileSync(DEPLOY_PATH, "utf8"));
-  const server = new rpc.Server(deploy.rpcUrl);
+  const server = patientServer(deploy.rpcUrl);
   const required = requiredTargets(deploy);
   const candidates = dataTargets(deploy);
 

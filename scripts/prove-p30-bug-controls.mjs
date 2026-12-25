@@ -31,6 +31,7 @@ import {
   encodeSubAccountAddress,
   extractCpuInstructions,
 } from "../packages/sdk/dist/index.js";
+import { patientServer } from "./lib/patient-server.mjs";
 
 const { Account, Address, Contract, Keypair, Operation, StrKey, TransactionBuilder, nativeToScVal, rpc, scValToNative, xdr } =
   StellarSdk;
@@ -184,7 +185,7 @@ async function main() {
   const localEnv = readEnvFile(path.join(ROOT, ".env"));
   const kp = Keypair.fromSecret(process.env.PARSEC_FEE_PAYER_SECRET || localEnv.PARSEC_FEE_PAYER_SECRET || cliSecret());
   const sponsor = kp.publicKey();
-  const server = new rpc.Server(deploy.rpcUrl);
+  const server = patientServer(deploy.rpcUrl);
   const network = await server.getNetwork();
   const vaultAlpha = deploy.contracts.treasuryVaults[0];
   const xlm = deploy.contracts.xlmSacId;

@@ -144,8 +144,8 @@ interface Proof {
 }
 /** The recorded proofs, as `deployments/testnet.json` and `/api/state` carry them. */
 export interface RecordedRun {
-  contracts: { xlmSacId: string; usdcSacId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[]; fleetVaults: string[]; priceGuardId: string; redstoneAdapterId: string; batchId: string };
-  wasmHashes: Record<"priceGuard" | "treasury" | "lockdown" | "channel" | "fleetManager" | "redstoneAdapter" | "killSwitch" | "batch", string>;
+  contracts: { xlmSacId: string; usdcSacId: string; fleetManagerId: string; channelId: string; treasuryVaults: string[]; fleetVaults: string[]; priceGuardId: string; redstoneAdapterId: string; batchId: string; stopCardId: string };
+  wasmHashes: Record<"priceGuard" | "treasury" | "lockdown" | "channel" | "fleetManager" | "redstoneAdapter" | "killSwitch" | "batch" | "stopCard", string>;
   proofs: Record<
     | "depositMuxed" | "setAgentPolicy" | "agentSpend" | "delegatedAgentSpend" | "openChannel" | "settleVoucher" | "reconcile"
     | "pqWithdraw" | "pqWithdrawRecoveryCli" | "customAccountCheckAuth" | "activateFleetLockdown" | "restoreFleetNormal",
@@ -171,6 +171,23 @@ export interface RecordedRun {
       resumeTxHash: string;
       paidAfterResume: string;
     };
+    stopCard: Proof & {
+      ledger: number;
+      usedBy: string;
+      killSwitchId: string;
+      paidBefore: string[];
+      approvalTxHash: string;
+      wallets: { contractId: string }[];
+      refused: (Proof & { account: string })[];
+      resumeTxHash: string;
+      oldApprovalRefused: Proof;
+      paidAfterResume: string;
+      openZeppelinAccount: { contractId: string; source: { sha256: Record<string, string> }; paid: string; stopTxHash: string; refused: Proof; reopenTxHash: string; paidAgain: string };
+      drip: { contractId: string; paid: string; stopTxHash: string; refused: Proof };
+    };
+    sharedCap: Proof & { killSwitchId: string; wallets: { contractId: string }[]; paid: string[]; refused: Proof };
+    helper: Proof & { wallet: string; agent: string; helperPaid: string; overLimit: Proof; revokeTxHash: string; agentPaidAgain: string; afterRevocation: Proof };
+    leakedKey: Proof & { wallet: string; finder: string; rewardStroops: string; rewardTxHash: string; refused: Proof };
   };
 }
 
@@ -201,6 +218,44 @@ export function ledgerClaims(d: RecordedRun): LedgerClaim[] {
   claim(two, "The order to go on", k.resumeTxHash, "pq_resume_all", { contract: k.killSwitchId, notBefore: k.ledger });
   claim(two, "The OpenZeppelin account paid again", k.paidAfterResume, "transfer", { contract: c.xlmSacId, payer: k.openZeppelinAccount.contractId, notBefore: k.ledger });
 
+  const s = p.stopCard;
+  const paper = "A stranger showed a stop card, and everything it was made for stopped";
+  const ofWallet = (id: string, text: string, txHash: string, rest: Omit<Expected, "fn" | "succeeded"> & { succeeded?: boolean } = {}, group = paper) => claim(group, text, txHash, "transfer", { contract: c.xlmSacId, payer: id, ...rest });
+  s.wallets.forEach((w, i) => ofWallet(w.contractId, `Wallet ${i + 1} paid before`, s.paidBefore[i]!, { notAfter: s.ledger }));
+  claim(paper, "Its owner approved one large payment, which was still open", s.approvalTxHash, "pq_approve_payment", { contract: s.wallets[0]!.contractId, notAfter: s.ledger });
+  claim(paper, "The card, used from an account that has nothing to do with the owner", s.txHash, "stop", { contract: c.stopCardId, sender: s.usedBy, notBefore: s.ledger, notAfter: s.ledger });
+  s.refused.forEach((r, i) => ofWallet(r.account, `Wallet ${i + 1} was refused afterwards`, r.txHash, { succeeded: false, notBefore: s.ledger }));
+  claim(paper, "The owner's order to go on, with a new card", s.resumeTxHash, "run", { contract: c.batchId, notBefore: s.ledger });
+  ofWallet(s.wallets[0]!.contractId, "The payment approved before the stop is void", s.oldApprovalRefused.txHash, { succeeded: false, notBefore: s.ledger });
+  ofWallet(s.wallets[0]!.contractId, "A payment within the limits went through again", s.paidAfterResume, { notBefore: s.ledger });
+  const oz = s.openZeppelinAccount;
+  ofWallet(oz.contractId, "An OpenZeppelin account with a card of its own paid", oz.paid);
+  claim(paper, "Its card was used", oz.stopTxHash, "stop", { contract: c.stopCardId, sender: s.usedBy });
+  ofWallet(oz.contractId, "It was refused afterwards", oz.refused.txHash, { succeeded: false });
+  claim(paper, "Its owner opened it again with a new card", oz.reopenTxHash, "reopen", { contract: c.stopCardId });
+  ofWallet(oz.contractId, "And it paid again", oz.paidAgain);
+  claim(paper, "A small contract without any of Parsec's code paid", s.drip.paid, "pay", { contract: s.drip.contractId });
+  claim(paper, "Its card was used as well", s.drip.stopTxHash, "stop", { contract: c.stopCardId, sender: s.usedBy });
+  claim(paper, "It refused to pay afterwards", s.drip.refused.txHash, "pay", { succeeded: false, contract: s.drip.contractId });
+
+  const cap = "Separate budgets stay inside a common one";
+  claim(cap, "Two wallets got one dollar cap", p.sharedCap.txHash, "pq_set_shared_cap", { contract: p.sharedCap.killSwitchId });
+  p.sharedCap.paid.forEach((tx, i) => ofWallet(p.sharedCap.wallets[i]!.contractId, `Wallet ${i + 1} paid within it`, tx, {}, cap));
+  ofWallet(p.sharedCap.wallets[1]!.contractId, "Wallet 2 was refused for what wallet 1 had spent", p.sharedCap.refused.txHash, { succeeded: false }, cap);
+  const h = p.helper;
+  claim(cap, "An agent gave a helper part of its own budget", h.txHash, "set_helper", { contract: h.wallet, sender: h.agent });
+  ofWallet(h.wallet, "The helper paid", h.helperPaid, {}, cap);
+  ofWallet(h.wallet, "It was refused above its own limit", h.overLimit.txHash, { succeeded: false }, cap);
+  claim(cap, "The owner revoked the agent, and later let it in again", h.revokeTxHash, "pq_set_agent_policy", { contract: h.wallet });
+  ofWallet(h.wallet, "The agent paid again", h.agentPaidAgain, {}, cap);
+  ofWallet(h.wallet, "The helper it had hired stayed out", h.afterRevocation.txHash, { succeeded: false }, cap);
+
+  const l = p.leakedKey;
+  const leak = "A stolen key handed itself in";
+  claim(leak, "The savings set a reward aside", l.rewardTxHash, "pq_set_leak_reward", { contract: l.wallet });
+  claim(leak, "Whoever had the key reported it and got the reward", l.txHash, "report_leaked_key", { contract: l.wallet, sender: l.finder, moves: { from: l.wallet, to: l.finder, stroops: l.rewardStroops, asset: "XLM" } });
+  ofWallet(l.wallet, "The key was refused from then on", l.refused.txHash, { succeeded: false }, leak);
+
   const x = p.x402AgentPayment;
   const shop = "An agent bought with x402, and only within its limits";
   const pays = (from: string, to: string, stroops: string, asset: "XLM" | "USDC") => ({ contract: asset === "XLM" ? c.xlmSacId : c.usdcSacId, payer: from, moves: { from, to, stroops, asset } });
@@ -223,7 +278,7 @@ export function ledgerClaims(d: RecordedRun): LedgerClaim[] {
   alphaCall("Its post-quantum key took money out of the reserve", p.pqWithdraw, "pq_withdraw");
   alphaCall("So did the offline recovery page", p.pqWithdrawRecoveryCli, "pq_withdraw");
   claim(one, "Its post-quantum key approved a token allowance", p.customAccountCheckAuth.txHash, "approve", { contract: c.xlmSacId, payer: alpha });
-  claim(one, "The whole fleet of 25 was stopped", p.activateFleetLockdown.txHash, "activate_fleet_lockdown", { contract: c.fleetManagerId });
+  claim(one, `The whole fleet of ${c.fleetVaults.length} was stopped`, p.activateFleetLockdown.txHash, "activate_fleet_lockdown", { contract: c.fleetManagerId });
   claim(one, "And switched on again", p.restoreFleetNormal.txHash, "restore_fleet_normal", { contract: c.fleetManagerId });
   return claims;
 }
@@ -249,9 +304,10 @@ export async function checkCode(server: LedgerEntries, d: RecordedRun): Promise<
     ["RedStone adapter", w.redstoneAdapter, c.redstoneAdapterId],
     ["Payment channel", w.channel, c.channelId],
     ["Batch payments", w.batch, c.batchId],
+    ["Stop card", w.stopCard, c.stopCardId],
   ];
-  const openZeppelin = p.killSwitch.openZeppelinAccount;
-  const instances = [...code.flatMap(([, , id]) => (id ? [id] : [])), openZeppelin.contractId, ...c.fleetVaults];
+  const openZeppelin = [p.killSwitch.openZeppelinAccount, p.stopCard.openZeppelinAccount];
+  const instances = [...code.flatMap(([, , id]) => (id ? [id] : [])), ...openZeppelin.map((a) => a.contractId), ...c.fleetVaults];
   const { entries } = await server.getLedgerEntries(
     ...code.map(([, hash]) => xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") }))),
     ...instances.map((id) => new Contract(id).getFootprint()),
@@ -280,7 +336,9 @@ export async function checkCode(server: LedgerEntries, d: RecordedRun): Promise<
     return e?.type === "contractExecutableExternalRef" && e.externalRef.executableOwner.type === "scAddressTypeContract" && StrKey.encodeContract(e.externalRef.executableOwner.contractId.value) === c.fleetManagerId;
   }).length;
   results.push({ name: "Fleet", ok: linked === c.fleetVaults.length, detail: `${linked} of ${c.fleetVaults.length} wallets take their code from the fleet manager` });
-  const recorded = openZeppelin.source.sha256["multisig_account_example.wasm"];
-  results.push({ name: "OpenZeppelin account", ok: wasmOf(openZeppelin.contractId) === recorded, detail: `runs ${wasmOf(openZeppelin.contractId)?.slice(0, 16) ?? "other code"}..., the recorded build of OpenZeppelin's example` });
+  openZeppelin.forEach(({ contractId, source }, i) => {
+    const runsOn = wasmOf(contractId);
+    results.push({ name: `OpenZeppelin account ${i + 1}`, ok: runsOn === source.sha256["multisig_account_example.wasm"], detail: `runs ${runsOn?.slice(0, 16) ?? "other code"}..., the recorded build of OpenZeppelin's example` });
+  });
   return results;
 }

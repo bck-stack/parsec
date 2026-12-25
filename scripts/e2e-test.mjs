@@ -293,7 +293,7 @@ async function main() {
       const stats = JSON.parse(await getText(`${base}/api/stats`, "application/json"));
       assert(stats.schema === "parsec-stats/v1", `schema ${stats.schema}`);
       assert(stats.protocolVersion === 30 && stats.latestLedger > 0, `ledger ${stats.latestLedger}, protocol ${stats.protocolVersion}`);
-      assert(stats.contracts.deployed === deploy.contracts.fleetVaults.length + 6, `${stats.contracts.deployed} contracts`);
+      assert(stats.contracts.deployed === deploy.contracts.fleetVaults.length + 7, `${stats.contracts.deployed} contracts`);
       const expectedProofs = Object.keys(deploy.proofs ?? {}).length;
       assert(expectedProofs >= 14 && stats.proofs.count === expectedProofs, `${stats.proofs.count}/${expectedProofs} proofs`);
       assert(stats.heartbeat.recordedRuns >= MIN_RECORDED_RUNS, `${stats.heartbeat.recordedRuns} recorded runs`);

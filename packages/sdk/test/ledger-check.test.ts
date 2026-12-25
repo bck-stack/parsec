@@ -99,7 +99,7 @@ describe("the recorded claims", () => {
 
   it("expect the refusals to be failed transactions after the order", () => {
     const refused = claims.filter((c) => !c.expected.succeeded);
-    expect(refused).toHaveLength(6);
+    expect(refused).toHaveLength(18);
     expect(refused.filter((c) => c.expected.notBefore === recorded.proofs.killSwitch.ledger)).toHaveLength(3);
   });
 
@@ -116,6 +116,7 @@ describe("the recorded claims", () => {
 describe("code check", () => {
   const { contracts: c, proofs: p } = recorded;
   const oz = p.killSwitch.openZeppelinAccount;
+  const byCard = p.stopCard.openZeppelinAccount;
   const names = Object.keys(recorded.wasmHashes) as (keyof RecordedRun["wasmHashes"])[];
   const wasm = Object.fromEntries(names.map((n, i) => [n, Buffer.from([0, 97, 115, 109, i])])) as Record<keyof RecordedRun["wasmHashes"], Buffer>;
   const run: RecordedRun = { ...recorded, wasmHashes: Object.fromEntries(names.map((n) => [n, createHash("sha256").update(wasm[n]).digest("hex")])) as RecordedRun["wasmHashes"] };
@@ -131,6 +132,8 @@ describe("code check", () => {
       [c.redstoneAdapterId, wasmExecutable(w.redstoneAdapter)],
       [c.channelId, wasmExecutable(w.channel)],
       [c.batchId, wasmExecutable(w.batch)],
+      [c.stopCardId, wasmExecutable(w.stopCard)],
+      [byCard.contractId, wasmExecutable(byCard.source.sha256["multisig_account_example.wasm"]!)],
       [oz.contractId, wasmExecutable(oz.source.sha256["multisig_account_example.wasm"]!)],
       ...c.fleetVaults.map((id) => [id, fleetExecutable(c.fleetManagerId)] as const),
     ]);
@@ -156,7 +159,7 @@ describe("code check", () => {
   it("confirms the recorded code, the fleet and the OpenZeppelin account", async () => {
     const results = await checkCode(ledger(code(), executables()), run);
     expect(results.filter((r) => !r.ok)).toEqual([]);
-    expect(results.find((r) => r.name === "Fleet")!.detail).toBe("25 of 25 wallets take their code from the fleet manager");
+    expect(results.find((r) => r.name === "Fleet")!.detail).toBe("101 of 101 wallets take their code from the fleet manager");
   });
 
   it("notices changed code and code that is gone", async () => {
@@ -166,6 +169,6 @@ describe("code check", () => {
   });
 
   it("notices a contract that runs other code and a wallet outside the fleet", async () => {
-    expect(await failed(ledger(code(), executables().set(c.batchId, wasmExecutable(w.channel)).set(c.fleetVaults[3]!, fleetExecutable(c.channelId)).set(oz.contractId, wasmExecutable(w.channel))))).toEqual(["Batch payments", "Fleet", "OpenZeppelin account"]);
+    expect(await failed(ledger(code(), executables().set(c.batchId, wasmExecutable(w.channel)).set(c.fleetVaults[3]!, fleetExecutable(c.channelId)).set(oz.contractId, wasmExecutable(w.channel))))).toEqual(["Batch payments", "Fleet", "OpenZeppelin account 1"]);
   });
 });

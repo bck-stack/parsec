@@ -70,7 +70,9 @@ describe("POST /api/vaults/custom/:contractId/actions", () => {
     expect((await order({ ...ids, ids: ["77"] }, { ...ids, ids: [77n] })).body.method).toBe("pq_set_payee_ids");
     const out = { to: PAYEE, bucket: "ColdPq", amountStroops: "5" } as const;
     expect((await order({ type: "withdraw", asset: "USDC", ...out }, { type: "withdraw", ...out, tokenId: VAULT, amountStroops: 5n })).status).toBe(200);
-    expect(submitVaultAction).toHaveBeenCalledTimes(3);
+    const reward = { type: "leak_reward", agent: PAYEE } as const;
+    expect((await order({ ...reward, amountStroops: "0" }, { ...reward, tokenId: XLM_SAC, amountStroops: 0n })).body.method).toBe("pq_set_leak_reward");
+    expect(submitVaultAction).toHaveBeenCalledTimes(4);
   });
 
   it("spends nothing on a signature that covers other arguments, another key or an old nonce", async () => {

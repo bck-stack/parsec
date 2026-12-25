@@ -136,7 +136,7 @@ function checkLinks(state: ParsecState | null) {
   const proofs = state?.proofs ?? {};
   return [
     { key: "killSwitch", text: "One signature stopped two Parsec wallets and an account built on OpenZeppelin's contracts." },
-    { key: "outsideSellers", text: "The agent bought from two shops run by other companies. Each one settled through its own payment service, with the standard x402 client." },
+    { key: "outsideSellers", text: "The agent bought from a shop run by another company, which settled through its own payment service, with the standard x402 client." },
     { key: "x402AgentPayment", text: "The same wallet paid an API, and refused both a payment over the limit and a payment to a stranger." },
   ].flatMap(({ key, text }) => (proofs[key] ? [{ key, text, url: proofs[key].explorerUrl }] : []));
 }

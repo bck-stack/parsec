@@ -29,6 +29,7 @@ import { FOREIGN_SELLERS, readPrice } from "./lib/foreign-sellers.mjs";
 import { loadRecoveryPayloadModule } from "./lib/load-recovery-payload.mjs";
 import { fleetAgentKeys } from "../apps/api/dist/fleet-run.js";
 import { deriveServerKeypair, deriveServerSeed } from "../apps/api/dist/server-keys.js";
+import { patientServer } from "./lib/patient-server.mjs";
 
 const {
   Address,
@@ -65,7 +66,8 @@ const MAX_ORACLE_DEVIATION_BPS = 500;
 const TESTNET_USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
 /** Showcase vaults (Alpha, Beta, Gamma) plus empty fleet members that prove the O(1) lockdown. */
 const SHOWCASE_VAULTS = 3;
-const FLEET_SIZE = 25;
+/** One more than the 100 operations a classic Stellar transaction can hold. */
+const FLEET_SIZE = 101;
 /** The 20% reserve of every vault stays locked for 90 days. */
 const RESERVE_LOCK_SECS = 90 * 86_400;
 const CLI_ALIAS = process.env.PARSEC_STELLAR_CLI_ALIAS || "parsec-dev";
@@ -379,7 +381,7 @@ async function main() {
   const secret = process.env.PARSEC_FEE_PAYER_SECRET || getStellarCliSecret(CLI_ALIAS);
   const kp = Keypair.fromSecret(secret);
   const sponsor = kp.publicKey();
-  const server = new rpc.Server(RPC_URL);
+  const server = patientServer(RPC_URL);
   console.log(`Using Testnet account: ${sponsor}`);
 
   // Separate CAP-71 agent key (role separation): the delegated signer registered on Vault Alpha
@@ -475,6 +477,7 @@ async function main() {
     redstoneAdapter: stellarUpload(path.join(wasmDir, "parsec_redstone_adapter.wasm")),
     killSwitch: stellarUpload(path.join(wasmDir, "parsec_kill_switch.wasm")),
     batch: stellarUpload(path.join(wasmDir, "parsec_batch.wasm")),
+    stopCard: stellarUpload(path.join(wasmDir, "parsec_stop_card.wasm")),
   };
   console.log("WASM Hashes:", wasmHashes);
 
@@ -520,6 +523,9 @@ async function main() {
   // parsec-batch opens self-service wallets: it runs a list of deploys and calls in one transaction.
   const batchId = stellarDeploy(wasmHashes.batch, []);
   console.log("parsec-batch:", batchId);
+  // One shared stop card contract for everybody. It has no administrator and takes no settings.
+  const stopCardId = stellarDeploy(wasmHashes.stopCard, []);
+  console.log("parsec-stop-card:", stopCardId);
 
   const client = new ParsecRpcClient({
     rpcUrl: RPC_URL,
@@ -719,7 +725,7 @@ async function main() {
       agent: hostedAgent,
       payee: [merchant, ...foreignSellers.map((s) => s.payTo)],
     });
-    record(null, "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant and two outside sellers)", hosted.txHash);
+    record(null, "pq_set_agent_policy (hosted live agent on the x402 vault, $1/tx, $5/day, allowlist = merchant and an outside seller)", hosted.txHash);
   }
 
   // 7. ML-DSA-65 signed pq_set_agent_policy + one bounded agent_spend proof
@@ -1279,7 +1285,7 @@ async function main() {
     foreignSellers,
     mldsaLockdownCpuInstructions: mldsaLockdownCpu,
     fleetSize: fleetVaults.length,
-    fleetLockdownCpu: { vaults3: lockdownCpuAt3, vaults25: mldsaLockdownCpu },
+    fleetLockdownCpu: { vaults3: lockdownCpuAt3, full: mldsaLockdownCpu },
     oracleQuorum: { minQuorum: MIN_ORACLE_QUORUM, sources: ["Reflector", "RedStone"] },
     // Public commitments only (SHA-256 of each ML-DSA-65 public key); the live guard check flags
     // any on-chain guardian that differs from them. `guardianPkHashHex` is the vault custody
@@ -1296,6 +1302,7 @@ async function main() {
       fleetVaults,
       x402VaultId,
       batchId,
+      stopCardId,
       redstoneAdapterId,
       redstoneMultiFeedId: REDSTONE_MULTI_FEED_ID,
       xlmSacId: XLM_SAC_ID,

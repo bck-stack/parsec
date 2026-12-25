@@ -32,7 +32,7 @@ describe("Mission Control landing order", () => {
   it("leads with the agent spend firewall, then the fleet freeze, self-service and proofs", () => {
     expect(MISSION_TABS).toEqual(["redteam", "qday", "deploy", "stream"]);
     for (const mode of ["plain", "technical"] as const) expect(COPY[mode].heroTitle.length).toBeLessThanOrEqual(60);
-    expect(COPY.technical.tabs.qday[0]).toContain("25-Vault");
+    expect(COPY.technical.tabs.qday[0]).toContain("101-Vault");
   });
 });
 
@@ -112,7 +112,7 @@ describe("FleetTopology 25-vault proof", () => {
         mode="technical"
         state={state({
           fleet: { fleetSize: 25, lockdownActive: false } as never,
-          fleetLockdownCpu: { vaults3: 3_960_000, vaults25: 3_961_000 },
+          fleetLockdownCpu: { vaults3: 3_960_000, full: 3_961_000 },
         })}
       />
     );

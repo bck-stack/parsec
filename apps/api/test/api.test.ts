@@ -444,7 +444,7 @@ describe("@parsec/api endpoints", () => {
   it("serves the built web UI with SPA fallback and keeps /api routes JSON", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "parsec-web-"));
     try {
-      fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>Parsec UI</title>");
+      fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>x</title><body>Parsec UI</body>");
       fs.writeFileSync(path.join(dir, "app.js"), "console.log('ok');");
       const app = createApp({
         config: { ...TEST_CONFIG, webDistDir: dir },
@@ -456,6 +456,13 @@ describe("@parsec/api endpoints", () => {
       const deep = await request(app).get("/mission/fleet");
       expect(deep.status).toBe(200);
       expect(deep.text).toContain("Parsec UI");
+      fs.writeFileSync(path.join(dir, "index.html"), '<!doctype html><head><title>Parsec UI</title><meta name="description" content="x" /></head>');
+      const linked = createApp({ config: { ...TEST_CONFIG, webDistDir: dir }, relay: makeMockRelay() });
+      const found = await request(linked).get("/?view=found").set("Host", "parsec.example");
+      expect(found.headers["content-type"]).toMatch(/^text\/html/);
+      expect(found.text).toContain("<title>Found the key of an AI agent? Hand it in.</title>");
+      expect(found.text).toMatch(/og:image" content="https?:\/\/parsec\.example\/og\.png"/);
+      expect((await request(linked).get("/?stop=C&view=%3Cscript%3E")).text).toContain("This card stops an owner's AI agents");
       const asset = await request(app).get("/app.js");
       expect(asset.text).toContain("console.log");
       expect((await request(app).get("/parsec-mcp.tgz")).status).toBe(404);

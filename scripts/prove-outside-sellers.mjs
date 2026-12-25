@@ -1,7 +1,7 @@
-// Proof #17: the hosted agent buys from two x402 sellers that have nothing to do with Parsec.
+// Proof #17: the hosted agent buys from an x402 seller that has nothing to do with Parsec.
 //
-// Each seller answers 402 with its own price in USDC, the agent signs `SAC.transfer(vault, seller)`,
-// and the seller's own facilitator checks the vault's `__check_auth` and settles. Parsec runs no code
+// The seller answers 402 with its own price in USDC, the agent signs `SAC.transfer(vault, seller)`,
+// and its own facilitator checks the vault's `__check_auth` and settles. Parsec runs no code
 // on that side. Writes deployments/testnet.json `proofs.outsideSellers`.
 //
 // Needs PARSEC_FEE_PAYER_SECRET from the local .env (the hosted agent's key derives from it).
@@ -50,7 +50,7 @@ for (const seller of doc.foreignSellers) {
   });
   console.log(`${seller.name}: ${Number(got.payment.amount) / 1e7} USDC, ${got.payment.txHash}`);
 }
-const label = "Proof #17: a Parsec vault buys from two outside x402 sellers through their own facilitators";
+const label = "Proof #17: a Parsec vault buys from an outside x402 seller through its own facilitator";
 const timestamp = new Date().toISOString();
 doc.proofs.outsideSellers = { label, txHash: purchases[0].txHash, explorerUrl: purchases[0].explorerUrl, timestamp, payer: vaultId, signer: agent.publicKey(), purchases };
 doc.recentTxs = [{ label, txHash: purchases[0].txHash, explorerUrl: purchases[0].explorerUrl, timestamp }, ...(doc.recentTxs ?? [])];

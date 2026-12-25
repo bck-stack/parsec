@@ -9,6 +9,7 @@ import {
   hash,
   nativeToScVal,
   rpc,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { withRpcRetry } from "./rpc-retry.js";
@@ -57,19 +58,28 @@ const TOKEN_ERRORS: Record<number, string> = {
   13: "the destination account does not accept this asset",
 };
 
+/** The host's note, in the caller's name, that a contract it asked with `try_call` failed. */
+function isAnswerReceived(body: unknown): boolean {
+  const data = (body as { value?: { data?: xdr.ScVal } } | undefined)?.value?.data;
+  const said = data ? (scValToNative(data) as unknown) : null;
+  return Array.isArray(said) && said[0] === "contract try_call failed";
+}
+
 /**
  * Who refused a payment, read from its diagnostic events. The vault and the token contract number
  * their errors independently (#10 is a refusal in one and a missing balance in the other), so the
- * contract that raised the error decides what the number means.
+ * contract that raised the error decides what the number means. The same goes for the contracts a
+ * vault asks before it pays: the host repeats their code in an event of the vault ("contract
+ * try_call failed"), which is an answer the vault got and not one it gave.
  */
 export function readRefusal(events: unknown, vaultId: string): { vaultErrorCode: number | null; tokenError: string | null } {
   const raised = (Array.isArray(events) ? events : []).flatMap((e) => {
     const { contractId, body } = ((e as { event?: unknown }).event ?? e) as { contractId?: { value: Uint8Array } | null; body?: unknown };
     const code = contractErrorCodeFromEvents(body);
-    return code !== undefined && contractId ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
+    return code !== undefined && contractId && !isAnswerReceived(body) ? [{ by: StrKey.encodeContract(Buffer.from(contractId.value)), code }] : [];
   });
-  const byVault = raised.find((r) => r.by === vaultId);
-  const byToken = byVault ? undefined : raised[0];
+  const byVault = raised.filter((r) => r.by === vaultId).at(-1);
+  const byToken = byVault ? undefined : raised.at(-1);
   return { vaultErrorCode: byVault?.code ?? null, tokenError: byToken ? (TOKEN_ERRORS[byToken.code] ?? `the token contract answered error #${byToken.code}`) : null };
 }
 

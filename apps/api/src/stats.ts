@@ -88,6 +88,7 @@ export interface StatsInputs {
     treasuryVaults: string[];
     redstoneAdapterId?: string;
     batchId?: string;
+    stopCardId?: string;
     x402VaultId?: string;
     fleetVaults?: string[];
   };

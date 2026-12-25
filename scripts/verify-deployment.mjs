@@ -38,6 +38,7 @@ const rows = [
   ["RedStone adapter", "parsec_redstone_adapter", await onLedger(c.redstoneAdapterId)],
   ["x402 vault", "parsec_treasury", await onLedger(c.x402VaultId)],
   ["batch", "parsec_batch", await onLedger(c.batchId)],
+  ["stop card", "parsec_stop_card", await onLedger(c.stopCardId)],
   ["kill switch (opened per owner)", "parsec_kill_switch", deploy.wasmHashes.killSwitch],
   [`${deploy.fleetSize} fleet vaults, normal image`, "parsec_treasury", fleet.normal],
   [`${deploy.fleetSize} fleet vaults, freeze image`, "parsec_lockdown_wasm", fleet.lockdown],

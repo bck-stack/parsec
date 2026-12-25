@@ -110,6 +110,7 @@ import {
 import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
 import { type FleetOrder, type FleetPayment, registerFleetRunRoutes } from "./fleet-run.js";
 import { registerOpenKeyRoutes } from "./open-key.js";
+import { pageFor } from "./page.js";
 import { registerVaultRoutes } from "./vault-routes.js";
 import { createMeteredWriter } from "./metered-text.js";
 import { buildPayeeReport } from "./payee-report.js";
@@ -2166,6 +2167,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
         treasuryVaults: contracts.treasuryVaults,
         ...(contracts.redstoneAdapterId ? { redstoneAdapterId: contracts.redstoneAdapterId } : {}),
         ...(contracts.batchId ? { batchId: contracts.batchId } : {}),
+        ...(contracts.stopCardId ? { stopCardId: contracts.stopCardId } : {}),
         ...(contracts.x402VaultId ? { x402VaultId: contracts.x402VaultId } : {}),
         ...(contracts.fleetVaults ? { fleetVaults: contracts.fleetVaults } : {}),
       },
@@ -2408,7 +2410,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
   // Single-process hosting: serve the built Mission Control UI with SPA fallback.
   const webDistDir = opts.config.webDistDir;
   if (webDistDir && fs.existsSync(path.join(webDistDir, "index.html"))) {
-    const indexHtml = path.join(webDistDir, "index.html");
+    const indexHtml = fs.readFileSync(path.join(webDistDir, "index.html"), "utf8");
     app.use(express.static(webDistDir, { index: false, maxAge: "1h" }));
     // Without this the SPA fallback would answer npx with a web page and a 200.
     app.get("/parsec-mcp.tgz", (_req, res) => {
@@ -2417,7 +2419,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     app.use((req, res, next) => {
       if (req.method !== "GET" && req.method !== "HEAD") return next();
       res.setHeader("Cache-Control", "no-cache");
-      return res.sendFile(indexHtml);
+      return res.type("html").send(pageFor(indexHtml, requestOrigin(req), req.query));
     });
   }
 

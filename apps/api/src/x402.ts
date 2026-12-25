@@ -18,7 +18,7 @@
  * `ExactStellarScheme` with `{ ...createEd25519Signer(agentSecret, network), address: vaultId }` pays
  * the same way and only reports refusals less precisely.
  */
-import { Address, Keypair, type Transaction, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { Address, Keypair, type Transaction, TransactionBuilder, rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
@@ -41,9 +41,8 @@ import { ExactStellarScheme as ExactStellarServer } from "@x402/stellar/exact/se
 import {
   type ContractErrorSummary,
   type SignedVaultPayment,
-  contractErrorCodeFromEvents,
   decodeContractError,
-  parseContractErrorCode,
+  readRefusal,
   signVaultTransfer,
   withRpcRetry,
 } from "@parsec/sdk";
@@ -133,16 +132,22 @@ export function createParsecX402Facilitator(opts: {
         const tx = TransactionBuilder.fromXDR(txXdr, opts.networkPassphrase);
         const sim = await server.simulateTransaction(tx);
         if (!rpc.Api.isSimulationError(sim)) return null;
-        const full = String(sim.error);
-        const code = parseContractErrorCode(full) ?? contractErrorCodeFromEvents(sim.events);
-        if (code === undefined) return { code: -1, name: "HostError", qualifiedName: "HostError", firstLine: full.split("\n")[0] ?? "" };
-        const decoded = decodeContractError(code, "TreasuryError");
-        return { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine: full.split("\n")[0] ?? "" };
+        const firstLine = String(sim.error).split("\n")[0] ?? "";
+        const { vaultErrorCode, tokenError } = readRefusal(sim.events, payerOf(tx as Transaction));
+        if (vaultErrorCode === null) return { code: -1, name: "HostError", qualifiedName: "HostError", firstLine: tokenError ?? firstLine };
+        const decoded = decodeContractError(vaultErrorCode, "TreasuryError");
+        return { code: decoded.code, name: decoded.name, qualifiedName: decoded.qualifiedName, firstLine };
       } catch {
         return null;
       }
     },
   };
+}
+
+/** The wallet a transfer takes the money from: its first argument. */
+function payerOf(tx: Transaction): string {
+  const body = firstOperation(tx).body as unknown as { invokeHostFunctionOp: { hostFunction: { invokeContract: { args: xdr.ScVal[] } } } };
+  return String(scValToNative(body.invokeHostFunctionOp.hostFunction.invokeContract.args[0]!));
 }
 
 /** x402 v2 payment requirements for `units` x 0.05 XLM, paid to `payTo` in the XLM SAC. */

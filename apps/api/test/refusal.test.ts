@@ -12,18 +12,20 @@ import {
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
+import { createVaultWallet } from "../src/agent.js";
 import { createRefusalRecorder } from "../src/refusal.js";
 import { createParsecX402Facilitator } from "../src/x402.js";
-import { paymentOwnKeys, readRefusal } from "@parsec/sdk";
+import { contractErrorCodeFromEvents, paymentOwnKeys, readRefusal } from "@parsec/sdk";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const VAULT = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const SWITCH = "CA7I574TQPR2F5KPAVA4ZGMPPEXMGYHDUDY2HZIW2CS4DMFGLYY7OJHT";
 const payer = Keypair.random();
 const agent = Keypair.random();
 
 /** What a node reports for a contract that raised `code`. */
-const errorEvent = (contractId: string, code: number) =>
+const errorEvent = (contractId: string, code: number, data = xdr.ScVal.scvVoid()) =>
   new xdr.DiagnosticEvent({
     inSuccessfulContractCall: false,
     event: new xdr.ContractEvent({
@@ -31,7 +33,7 @@ const errorEvent = (contractId: string, code: number) =>
       contractId: (Address.fromString(contractId).toScAddress() as unknown as { contractId: xdr.ContractId }).contractId,
       type: xdr.ContractEventType.diagnostic,
       body: xdr.ContractEventBody.v0(
-        new xdr.ContractEventV0({ topics: [xdr.ScVal.scvSymbol("error"), xdr.ScVal.scvError(xdr.ScError.sceContract(code))], data: xdr.ScVal.scvVoid() })
+        new xdr.ContractEventV0({ topics: [xdr.ScVal.scvSymbol("error"), xdr.ScVal.scvError(xdr.ScError.sceContract(code))], data })
       ),
     }),
   });
@@ -46,9 +48,46 @@ describe("readRefusal", () => {
     expect(readRefusal([errorEvent(VAULT, 10)], VAULT)).toEqual({ vaultErrorCode: 10, tokenError: null });
   });
 
+  it("reads what the vault answered, not what the switch it asked answered", () => {
+    // The order of transaction fb45dc85a29a6c60499340a0bbd1736a251fdb9802c1c696f9927ff7360e67d2 on Testnet.
+    const asked = errorEvent(VAULT, 10, nativeToScVal(["contract try_call failed", "charge"]));
+    const events = [errorEvent(SWITCH, 10), asked, errorEvent(VAULT, 30), errorEvent(TOKEN, 30)];
+    expect(readRefusal(events, VAULT).vaultErrorCode).toBe(30);
+    expect(contractErrorCodeFromEvents(events)).toBe(30);
+    // The vault went on after that answer, and the token refused.
+    expect(readRefusal([errorEvent(SWITCH, 10), asked, errorEvent(TOKEN, 10)], VAULT)).toEqual({ vaultErrorCode: null, tokenError: "the vault does not hold that much" });
+  });
+
   it("answers nothing without a contract error", () => {
     expect(readRefusal([], VAULT)).toEqual({ vaultErrorCode: null, tokenError: null });
     expect(readRefusal(undefined, VAULT)).toEqual({ vaultErrorCode: null, tokenError: null });
+  });
+});
+
+describe("a payment turned down after the wallet had allowed it", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const facilitator = () => createParsecX402Facilitator({ feePayerSecret: payer.secret(), rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK });
+  const refusal = (...events: xdr.DiagnosticEvent[]) => ({ error: "HostError: Error(Auth, InvalidAction)\nEvent log", events, latestLedger: 50 }) as never;
+  const allowed = { _parsed: true, transactionData: new SorobanDataBuilder(), minResourceFee: "100", result: { auth: [], retval: xdr.ScVal.scvVoid() }, events: [], latestLedger: 50 } as never;
+
+  it("is explained by the contract that said no", async () => {
+    const simulate = vi.spyOn(rpc.Server.prototype, "simulateTransaction");
+    const payload = { payload: { transaction: await payment(5n, "55", []) } } as never;
+    simulate.mockResolvedValueOnce(refusal(errorEvent(SWITCH, 4), errorEvent(VAULT, 24)));
+    expect(await facilitator().explainSimulationFailure(payload)).toMatchObject({ code: 24, name: "FleetLockedDown" });
+    simulate.mockResolvedValueOnce(refusal(errorEvent(TOKEN, 10)));
+    expect(await facilitator().explainSimulationFailure(payload)).toMatchObject({ code: -1, firstLine: "the vault does not hold that much" });
+  });
+
+  it("reaches the agent as the wallet's refusal, not as a code of the payment service", async () => {
+    vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({ sequence: 50 } as never);
+    const service = { ...facilitator(), settle: vi.fn(async () => ({ success: false, errorReason: "invalid_exact_stellar_payload_simulation_failed" }) as never) };
+    const wallet = createVaultWallet({ agentSecret: agent.secret(), vaultId: VAULT, xlmSacId: TOKEN, rpcUrl: "https://rpc.invalid", networkPassphrase: NETWORK, facilitator: service, supplier: payer.publicKey() });
+    const simulate = vi.spyOn(rpc.Server.prototype, "simulateTransaction");
+    simulate.mockResolvedValueOnce(allowed).mockResolvedValueOnce(refusal(errorEvent(VAULT, 24)));
+    expect(await wallet.pay(payer.publicKey(), 5n)).toMatchObject({ status: "blocked", contractError: { code: 24 } });
+    simulate.mockResolvedValueOnce(allowed).mockResolvedValueOnce(allowed);
+    expect(await wallet.pay(payer.publicKey(), 5n)).toEqual({ status: "failed", reason: "the payment service did not take it (invalid_exact_stellar_payload_simulation_failed)" });
   });
 });
 

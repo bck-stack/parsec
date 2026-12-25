@@ -45,7 +45,7 @@ Errors follow JSON-RPC 2.0: `-32700` malformed JSON, `-32600` invalid request, `
 
 ### 1b. Local stdio MCP
 
-One command, nothing to clone or build. Register it in your MCP client configuration. With `PARSEC_VAULT_ID` and `PARSEC_AGENT_SECRET` of a vault you made on the live page, two more tools appear: `parsec_wallet` shows your limits, and `parsec_buy` pays an x402 resource from that vault:
+One command, nothing to clone or build. Register it in your MCP client configuration. With `PARSEC_VAULT_ID` and `PARSEC_AGENT_SECRET` of a vault you made on the live page, three more tools appear: `parsec_wallet` shows your limits, `parsec_buy` pays an x402 resource from that vault, and `parsec_hire_helper` gives another agent a share of your own budget:
 
 ```json
 {
@@ -132,8 +132,8 @@ Without `--settle` the stream runs and nothing is submitted on-chain.
 ## 5. Verify a CAP-84 `W...` deposit address before funding it
 
 ```bash
-parsec muxed CDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6UVN 4021
-parsec decode WDFKIJWOKXCGZPVFUWOGLLNP3HAMRESYVD3UYNW7UEDC6VKHBH7B6AAAAAAAAAAPWULCQ
+parsec muxed CDVNM3MOMNGKQLDUWL5BU6BIFXOFPLWJBXFRC6UZWZGXVL4SZDST6D2P 4021
+parsec decode WDVNM3MOMNGKQLDUWL5BU6BIFXOFPLWJBXFRC6UZWZGXVL4SZDST6AAAAAAAAAAPWUKNO
 ```
 
 Check that the decoded base contract is one of the vaults listed in `/.well-known/parsec.json`. A `W...` address with a bad checksum or length fails to decode, and a valid address on an external contract reports `isKnownVault: false`. Sub-account IDs are unsigned 64-bit integers from `0` to `18446744073709551615`.
@@ -148,15 +148,15 @@ The buckets are vault-wide: `BucketBalance(Bucket, Address)` is shared by every 
 curl -s -X POST http://127.0.0.1:8787/api/demo/verify-p30-auth
 ```
 
-The endpoint confirms transaction `348a4b05a508e46d8e88546ec298bc6b51cf42f6a558072da9dda56177a965ec` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (fails with `host.0.storage.try_borrow_mut` until the RPC includes [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), then succeeds). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) recording mode gave one of those two results. Nothing is submitted and 0 XLM is spent.
+The endpoint confirms transaction `6c4dba23d7d7ccbce351dc4644183dc3d247a285e7f74a3aa028121dd784b513` is `SUCCESS` (Soroban RPC, then Horizon as fallback), checks that Vault Alpha's guardian commitment is ML-DSA-65 and matches the pinned vault custody commitment (`vaultGuardianPkHashHex`) in `deployments/testnet.json`, and simulates the same `XLM SAC.approve` call in recording mode (fails with `host.0.storage.try_borrow_mut` until the RPC includes [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783), then succeeds). The fresh enforcing-mode ML-DSA-65 `SorobanAuthorizationEntry` simulation needs the vault custody guardian, which is offline by design: where `PARSEC_VAULT_GUARDIAN_SEED_HEX` is set locally it runs (`liveEnforcingSimulation: "SUCCESS"`); on the hosted API and in fresh clones it is `"SKIPPED"`, not `"FAILED"`. `liveRpcVerified: true` means the tx is `SUCCESS`, the guardian matches, and either the enforcing simulation passed or (when skipped) recording mode gave one of those two results. Nothing is submitted and 0 XLM is spent.
 
 The control experiments are in `deployments/p30-bug-controls.json` (`node scripts/prove-p30-bug-controls.mjs`): the same call recorded against a normal `Wasm` treasury succeeds, and the `ExternalRef` vault itself records `deposit_muxed` and `get_state` fine, so the bug needs an `ExternalRef` contract authorizing itself as a CustomAccount.
 
 ## 6b. Pay x402 resources from a vault
 
-An agent whose policy has `key_signs` signs `XLM_SAC.transfer(vault, to, amount)` for the vault exactly like an ordinary account: give a stock `@x402/stellar` client `{ ...createEd25519Signer(secret, "stellar:testnet"), address: vaultId }`, and any facilitator settles the payment. `buyWithVault` in `@parsec/sdk` does the same without the package. A CAP-71 delegate can authorize the same call with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `8244cd4e7023499cb0b7655fd3995b2fd717e0b0d732dfb2f0aeaef234f3817b` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
+An agent whose policy has `key_signs` signs `XLM_SAC.transfer(vault, to, amount)` for the vault exactly like an ordinary account: give a stock `@x402/stellar` client `{ ...createEd25519Signer(secret, "stellar:testnet"), address: vaultId }`, and any facilitator settles the payment. `buyWithVault` in `@parsec/sdk` does the same without the package. A CAP-71 delegate can authorize the same call with a `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry (vault signature `scvVoid`, delegate signs the shared payload) and simulate in enforcing mode. `ParsecTreasury::__check_auth` accepts it only on a guardian-registered token, with `from = vault`, an allowlisted `to` and an amount inside the delegate's per-tx, daily and cooldown limits, and it debits `AgentHot` itself (`#15` when short). Live example: Proof #13 `50423be8fdb120d6f79d0a33b9be8a055ff7738008f123010b863df37fc868d0` (0.05 XLM, `AgentHot` 29,800,000 -> 29,300,000 stroops).
 
-x402 v2 (`exact`, `stellar:testnet`) uses this call. Deploy the vault as a normal `Wasm` executable, because `@x402/stellar` simulates in recording mode and `ExternalRef` vaults hit the Protocol 30 host bug in section 6. Proof #14 `3703d358296d88103345531afacce3d8463cf6a5d463c21f5f1428d51ad32610` is a payment to `POST /api/x402/agent-service` settled by the unchanged `@x402/stellar` facilitator; the public facilitator of x402.org settled another. `scripts/prove-x402-agent.mjs --dry-run` runs the whole flow without submitting.
+x402 v2 (`exact`, `stellar:testnet`) uses this call. Deploy the vault as a normal `Wasm` executable, because `@x402/stellar` simulates in recording mode and `ExternalRef` vaults hit the Protocol 30 host bug in section 6. Proof #14 `b939ee0002cfb14f65b914ca6004d971766f7e3948afc917f6b346904fcedb58` is a payment to `POST /api/x402/agent-service` settled by the unchanged `@x402/stellar` facilitator; the public facilitator of x402.org settled another. `scripts/prove-x402-agent.mjs --dry-run` runs the whole flow without submitting.
 
 ```bash
 curl -s -i -X POST http://127.0.0.1:8787/api/x402/agent-service -H 'content-type: application/json' -d '{"units":1}'
@@ -167,6 +167,14 @@ The answer is `402` with the requirements in the `PAYMENT-REQUIRED` header. Sign
 ## 6c. Shared demo Q-Day lockdown limits
 
 `POST /api/qday/lockdown` with `{ "useDemoGuardian": true }` is guarded for the shared demo: while the fleet is already locked it answers HTTP 409 `{ "code": "FleetAlreadyLocked", "restoreAt": ... }` and leaves the pending auto-restore time unchanged, and for 30 seconds after any restore (`PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS`) it answers HTTP 429 `{ "code": "LockdownCooldownActive", "retryAfterSecs": ... }` with a `Retry-After` header. `GET /api/demo/qday-auto-restore` reports `restoreAt`, `cooldownActive` and `cooldownUntil`. Caller-signed lockdowns are not subject to the cooldown.
+
+## 6d. Share a budget, hand in a leaked key, use a stop card
+
+**Hire a helper.** An agent can give another key part of its own budget without asking its owner: `set_helper(agent, policy)` on the vault, `setHelper` in `@parsec/sdk`, or the MCP tool `parsec_hire_helper` (`perPaymentUsd`, `perDayUsd`, `hours`). The helper can never do more than the agent that hired it, each of its payments counts against both limits, and it ends when the agent is revoked, reported or stopped. A helper cannot hire.
+
+**Hand in a leaked key.** If you find the secret of an agent key, sign the bytes of `buildLeakReportMessage({ networkPassphrase, contractId, finder })` with it and send `{ vaultId, agent, finder, signatureHex }` to `POST /api/leaked-keys`. The key never pays again and `finder` receives the reward the owner set aside. `GET /api/leaked-keys/{vaultId}/{agent}` tells you the reward first; a person can do the same at `/?view=found`. `GET /api/open-key` serves a key to try this with.
+
+**Stop cards.** `POST /api/stop-cards/<owner>/stop` with `{ "secretHex": "<secret on the card>" }` stops everything the card was made for. It can do nothing else, and only the owner can open again, with a new card. Your own contract can ask the same `parsec-stop-card` contract before it pays; `examples/drip` does it in a few lines.
 
 ## 7. Export the audit trail
 
@@ -204,6 +212,9 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 |---|---|---|
 | `TreasuryError::RecipientNotAllowlisted (#10)` | Recipient is not in `AgentPolicy.allowlist` | Do not retry; ask the guardian |
 | `TreasuryError::PerTxCapExceeded (#13)` | Spend is above the per-transaction USD cap | Do not split the payment to get around it; ask the guardian for a higher limit |
+| `TreasuryError::FleetLockedDown (#24)` | The owner stopped every wallet, with the switch or a stop card | Stop; only the owner can go on |
+| `TreasuryError::SharedCapExceeded (#30)` | The wallets that share a dollar cap have used it up together | Wait until older payments leave the 24 hours |
+| `TreasuryError::BeyondOwnBudget (#32)` | A helper was to get more than the agent has itself | Give less |
 | `GuardError::InsufficientQuorum (#4)` | No fresh oracle price | Wait and re-check prices |
 | `LockdownError::FleetEmergencyLockdown (#100)` | Fleet runs the lockdown image | Stop; only ML-DSA guardian recovery works |
 | HTTP 402 | Payment required | Pay with vouchers under your USD cap |
@@ -213,4 +224,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 196 Rust tests and `pnpm test` runs 563 TypeScript tests (169 `@parsec/sdk`, 31 `@parsec/cli`, 23 `@parsec/mcp`, 294 `@parsec/api`, 46 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run read-only against the Testnet deployment.
+`cargo test --workspace` runs 219 Rust tests and `pnpm test` runs 598 TypeScript tests (174 `@parsec/sdk`, 31 `@parsec/cli`, 24 `@parsec/mcp`, 308 `@parsec/api`, 61 `@parsec/web` component tests in jsdom). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run read-only against the Testnet deployment.

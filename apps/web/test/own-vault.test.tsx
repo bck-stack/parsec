@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Account, Keypair, MuxedAccount } from "@stellar/stellar-sdk";
-import { type VaultAction, type VaultActionCall, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
+import { type VaultAction, type VaultActionCall, buildLeakReportMessage, buildOpeningOrders, buildSwitchAction, buildVaultAction, hexToBytes, loadPqSigning } from "@parsec/sdk/browser";
+import { FoundKeyPage } from "../src/components/FoundKey.js";
 import { OwnAgents, exposureUsd } from "../src/components/OwnAgents.js";
 import { StopPage } from "../src/components/StopCard.js";
 import { cardHash, openedCard, stopUrl } from "../src/stopCard.js";
@@ -22,13 +23,14 @@ type Body = Record<string, any>;
 
 /** An API with the visitor's contracts behind it, which keep their nonces like the real ones do. */
 function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "TreasuryError::PerTxCapExceeded" }) {
-  const sent: Record<"deploy" | "actions" | "switch" | "deposits" | "run", Body[]> = { deploy: [], actions: [], switch: [], deposits: [], run: [] };
+  const sent: Record<"deploy" | "actions" | "switch" | "deposits" | "run" | "reports", Body[]> = { deploy: [], actions: [], switch: [], deposits: [], run: [], reports: [] };
   const nonces = new Map<string, number>();
   const frozen = new Set<string>();
   /** The card of the switch, and the cap that the wallets share. */
   let card: { hashHex: string; stoppedAt: number | null } | null = null;
   let sharedCap: { capUsd: number; spentUsd: number } | null = null;
   let conflict = false;
+  let rewardXlm = 0;
   let pkHashHex = "";
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
   let txs = 0;
@@ -78,6 +80,11 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         if (res.ok && made) card = { hashHex: made, stoppedAt: null };
         return res;
       }
+      if (url.startsWith("/api/leaked-keys")) {
+        if (!init) return json({ known: true, revoked: Boolean(sent.reports.length), rewardXlm });
+        sent.reports.push(body);
+        return json({ ...tx(), rewardXlm });
+      }
       if (url.startsWith("/api/stop-cards/")) {
         if (init) card = { ...card!, stoppedAt: 77 };
         return json(init ? { ...tx(), already: false } : { stopCardId: STOP_CARD, card });
@@ -88,7 +95,9 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
       }
       if (url.endsWith("/actions")) {
         sent.actions.push(body);
-        return take(id, body);
+        const res = take(id, body);
+        if (res.ok && body.action.type === "leak_reward") rewardXlm = Number(body.action.amountStroops) / 1e7;
+        return res;
       }
       const killSwitch = sent.deploy[0]?.killSwitch.contractId as string;
       return json({
@@ -364,6 +373,41 @@ describe("the visitor's own wallets", () => {
     fireEvent.click(screen.getByText("Sign new limits"));
     await waitFor(() => expect(sent.actions).toHaveLength(3));
     expect(sent.actions.slice(1).map((a) => a.action.agent)).toEqual([SPONSOR, own]);
+  });
+
+  it("sets a reward aside for the leaked key, and a finder ends the key with the text it was in", async () => {
+    const { sent } = api();
+    await create();
+    fireEvent.click(screen.getByTestId("connect-agent"));
+    const card = await screen.findByTestId("connected-agent");
+    const settings = card.querySelector("pre")!.textContent!;
+    const [wallet] = owner().vaults;
+    const own = Keypair.fromSecret(wallet.ownAgentSecret).publicKey();
+    await waitFor(() => expect((screen.getByTestId("set-leak-reward") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("set-leak-reward"));
+    await waitFor(() => expect(screen.getByTestId("leak-reward").textContent).toContain("gets 1 XLM"));
+    const order = sent.actions[1]!;
+    expect(order.action).toEqual({ type: "leak_reward", agent: own, asset: "XLM", amountStroops: "10000000" });
+    expect(await walletOrder(sent.deploy[0]!, order, { type: "leak_reward", agent: own, tokenId: XLM_SAC, amountStroops: 10_000_000n })).toBe(true);
+    cleanup();
+
+    render(<FoundKeyPage />);
+    fireEvent.change(screen.getByTestId("found-text"), { target: { value: "nothing here" } });
+    expect(screen.getByTestId("found-page").textContent).toContain("I need the wallet");
+    fireEvent.change(screen.getByTestId("found-text"), { target: { value: settings } });
+    expect((await screen.findByTestId("found-reward")).textContent).toContain("Reward: 1 XLM");
+    expect((screen.getByTestId("hand-in") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("found-to"), { target: { value: SUPPLIER } });
+    fireEvent.click(screen.getByTestId("hand-in"));
+    await screen.findByText("That key is dead.");
+    const [report] = sent.reports;
+    const message = buildLeakReportMessage({ networkPassphrase: NETWORK, contractId: wallet.contractId, finder: SUPPLIER });
+    expect(Keypair.fromPublicKey(own).verify(Buffer.from(message), Buffer.from(report!.signatureHex, "hex"))).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(wallet.ownAgentSecret);
+    cleanup();
+
+    render(<OwnAgents mode="plain" />);
+    expect((await screen.findByTestId("key-handed-in")).textContent).toContain("Make a new key");
   });
 
   it("brings the wallets back from the key file, and takes none that belong to another key", async () => {

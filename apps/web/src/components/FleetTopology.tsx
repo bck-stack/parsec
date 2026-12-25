@@ -191,7 +191,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
       </svg>
       <div
         className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#090C12] px-3 py-2 text-[11px]"
-        data-testid="fleet-25-proof"
+        data-testid="fleet-size-proof"
       >
         <span className="font-semibold text-[#F4F1EA]">
           {fleetSize} vaults frozen in 1 ledger
@@ -202,7 +202,7 @@ export function FleetTopology({ state, mode, loading = false }: FleetTopologyPro
         {lockdownCpu ? (
           <span className="mono-tabular text-slate-400">
             live CPU: {lockdownCpu.vaults3.toLocaleString("en-US")} @ 3 vaults vs{" "}
-            {lockdownCpu.vaults25.toLocaleString("en-US")} @ {fleetSize} vaults (O(1))
+            {lockdownCpu.full.toLocaleString("en-US")} @ {fleetSize} vaults (O(1))
           </span>
         ) : null}
       </div>

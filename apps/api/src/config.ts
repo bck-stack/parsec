@@ -42,10 +42,10 @@ export interface DeploymentInfo {
   foreignSellers?: Array<{ name: string; what: string; url: string; payTo: string }>;
   /** Fleet vaults that each have a hosted agent of their own (public keys only). */
   fleetAgents?: Array<{ vaultId: string; agent: string }>;
-  /** Number of CAP-85 vaults registered under `parsec-fleet-manager` (25 on the live deployment). */
+  /** Number of CAP-85 vaults registered under `parsec-fleet-manager` (101 on the live deployment). */
   fleetSize?: number;
   /** Live `activate_fleet_lockdown` CPU at 3 vaults (simulated) and at the full fleet (submitted). */
-  fleetLockdownCpu?: { vaults3: number; vaults25: number };
+  fleetLockdownCpu?: { vaults3: number; full: number };
   /** Live price guard quorum: `min_quorum` and the oracle networks behind it. */
   oracleQuorum?: { minQuorum: number; sources: string[] };
   contracts: {

@@ -73,7 +73,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
     lifecycle: "How Parsec protects your agents' money",
     tabs: {
       redteam: ["1. Agent Spend Firewall", "Live caps + x402 attack arena"],
-      qday: ["2. 25-Wallet Freeze", "One quantum-safe switch, 1 ledger"],
+      qday: ["2. Fleet Freeze", "One quantum-safe switch, 1 ledger"],
       deploy: ["3. Deploy Your Own Vault", "Your key, your caps, live Testnet"],
       stream: ["4. Proofs, 402 & Recovery", "Pay per token, withdraw offline"],
     },
@@ -116,7 +116,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
     lifecycle: "AI Agent Treasury Guard lifecycle",
     tabs: {
       redteam: ["1. AI Agent Spend Firewall", "CAP-71 caps + x402 Attack Arena"],
-      qday: ["2. 25-Vault PQ Lockdown", "ML-DSA-65 + CAP-85, O(1), 1 ledger"],
+      qday: ["2. 101-Vault PQ Lockdown", "ML-DSA-65 + CAP-85, O(1), 1 ledger"],
       deploy: ["3. Deploy Your Own Vault", "Browser ML-DSA-65 + USD caps"],
       stream: ["4. Proof Ledger + HTTP 402", "MPP channel + 0-CDN recovery"],
     },

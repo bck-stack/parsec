@@ -30,6 +30,11 @@ pnpm deploy:testnet
 node scripts/prove-custom-account-auth.mjs   # CAP-87 __check_auth proof (needs PARSEC_VAULT_GUARDIAN_SEED_HEX in the local .env)
 node scripts/prove-p30-bug-controls.mjs      # P30 recording-mode control experiments -> deployments/p30-bug-controls.json
 node scripts/prove-x402-agent.mjs            # x402 payment and two refusals (--dry-run submits nothing)
+node scripts/prove-fleet-freeze.mjs          # eight agents pay, one order stops them
+node scripts/prove-kill-switch.mjs           # one signature, two wallets and an OpenZeppelin account
+node scripts/prove-stop-card.mjs             # stop card: two wallets, an OpenZeppelin account, examples/drip
+node scripts/prove-budgets.mjs               # shared cap, helper, leaked key
+node scripts/prove-outside-sellers.mjs       # test USDC to an outside x402 seller
 pnpm demo
 ```
 
@@ -76,7 +81,7 @@ pnpm extend:ttl                      # extend 30 instances + 6 WASM codes + 70 l
 curl -s http://127.0.0.1:8787/api/agent
 curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Buy one API call from our supplier for 0.05 XLM."}'
 # The agent pays 0.05 XLM through x402 for a payee report and answers from it
-curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GBKVCQ4FHTRRAGQEHARSKDAG3EI3BO5JK6L7WX47TN6TLT64FJCTCLQD before we pay it. Is it safe?"}'
+curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: application/json' -d '{"message":"Check GAD7VBYT4WZ75HDBRNSFT2PL2XZACWYWVOYT4NN2ATKSSWP5SPMHFQMP before we pay it. Is it safe?"}'
 ```
 
 ## Expected Results
@@ -94,7 +99,7 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |
 | `node scripts/check-hygiene.mjs` | 0 secrets, 0 local paths, zero-CDN recovery page |
 | `node scripts/prove-x402-agent.mjs --dry-run` | builds and simulates the payment and both refusals, submits nothing |
-| `pnpm deploy:testnet` | new contracts, 25 fleet vaults, proofs written to `deployments/testnet.json` |
+| `pnpm deploy:testnet` | new contracts, 101 fleet vaults, proofs written to `deployments/testnet.json` |
 
 ## Where Things Are
 
@@ -117,7 +122,7 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 - Contract arithmetic is checked, and every rejection returns a named error code.
 - Every path that moves the vault's own tokens must debit a bucket. The reserve opens only after `tax_unlock_timestamp`.
 - Oracles, quorum and the channel token registry change only through ML-DSA guardian signatures.
-- After a contract change: `stellar contract build`, `cargo test --workspace`, `pnpm deploy:testnet`, the three `prove-*` scripts, `pnpm extend:ttl`, then update the ids in the documents.
+- After a contract change: `stellar contract build`, `cargo test --workspace`, `pnpm deploy:testnet`, the `prove-*` scripts one after the other, `pnpm extend:ttl`, then update the ids in the documents.
 - Keep the build order in `pnpm build`: SDK first, the recovery page last.
 - Run live tests that submit transactions one at a time; they share the sponsor's sequence number.
 - ASCII punctuation only in code and documents.

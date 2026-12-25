@@ -27,6 +27,13 @@
   line-height: 0.98;
 }
 
+/* Two columns: the longest of the three sentences still fits on one line. */
+@media (min-width: 64rem) {
+  .hero-title {
+    font-size: clamp(2.8rem, 4.4vw, 3.6rem);
+  }
+}
+
 /* First screen: a payment lands, then one line crosses every wallet. */
 @keyframes ledger-cell {
   from {

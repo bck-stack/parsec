@@ -1,7 +1,6 @@
-/** x402 sellers on Stellar Testnet run by other teams. Nothing in Parsec was arranged with them. */
+/** x402 sellers on Stellar Testnet run by others. Nothing in Parsec was arranged with them. */
 export const FOREIGN_SELLERS = [
   { name: "SorobanScan", what: "live XLM price", url: "https://prices-api.sorobanscan.com/x402/v1/assets/native/price" },
-  { name: "Qustody", what: "post-quantum readiness brief", url: "https://qustody-site.vercel.app/api/paid/pq-brief" },
 ];
 
 /** The first `exact` price on Stellar Testnet in a seller's 402 answer. */

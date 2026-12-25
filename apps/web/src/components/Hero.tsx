@@ -35,7 +35,12 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
     <section className="grid items-start gap-x-12 gap-y-6 pb-8 pt-3 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
       <div className="min-w-0 lg:sticky lg:top-6">
         <h1 className="hero-title text-balance" data-testid="hero-title">
-          {title}
+          {title.split(/(?<=\.) /).map((sentence, i) => (
+            <span key={sentence} className="block">
+              {i > 0 && " "}
+              {sentence}
+            </span>
+          ))}
         </h1>
         <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
           {subtitle}
@@ -53,7 +58,7 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
               )}
             </p>
             <a className="mt-1 inline-block text-sm text-[#F59E0B] underline" href={`${EXPLORER}/account/${openKey.refused.account}`} target="_blank" rel="noreferrer" data-testid="refused-count">
-              {openKey.refused.count === 0 ? "No theft tried yet" : `${openKey.refused.count.toLocaleString("en-US")} ${openKey.refused.count === 1 ? "theft" : "thefts"} refused, each a transaction you can open`}
+              {openKey.refused.count === 0 ? "No theft tried yet" : openKey.refused.count === 1 ? "1 theft refused, open the transaction" : `${openKey.refused.count.toLocaleString("en-US")} thefts refused, each a transaction you can open`}
             </a>
           </div>
         )}

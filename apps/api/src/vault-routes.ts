@@ -130,6 +130,8 @@ const ActionSchema = signedOrder(
       amountStroops: STROOPS,
       validUntil: z.string().regex(/^\d{1,12}$/),
     }),
+    /** 0 takes the reward back. */
+    z.object({ type: z.literal("leak_reward"), agent: z.string().regex(ACCOUNT_ID), asset: ASSET, amountStroops: z.string().regex(/^(0|[1-9]\d{0,17})$/) }),
     z.object({ type: z.literal("follow_switch"), killSwitch: z.string().regex(CONTRACT_ID).nullable() }),
   ])
 );
@@ -363,6 +365,9 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
           action = { type: "approve_payment", payment: { agent, to, tokenId: tokenIds[asset], amountStroops: BigInt(amountStroops), validUntil: BigInt(validUntil) } };
           break;
         }
+        case "leak_reward":
+          action = { type: "leak_reward", agent: wanted.agent, tokenId: tokenIds[wanted.asset], amountStroops: BigInt(wanted.amountStroops) };
+          break;
         default:
           action = wanted;
       }

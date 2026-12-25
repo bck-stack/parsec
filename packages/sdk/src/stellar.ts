@@ -329,12 +329,8 @@ export interface DecodedContractError {
 }
 
 /**
- * Extracts the first `Error(Contract, #N)` code from a Soroban diagnostic string.
- * Returns `undefined` when the failure was not a contract error.
- */
-/**
- * First Soroban contract error code (`ScErrorContract.contractCode`) inside simulation diagnostic
- * events. A `CustomAccount::__check_auth` rejection reaches the caller only as
+ * The contract error code (`ScErrorContract.contractCode`) that ended a call, from its diagnostic
+ * events: the last one, because an inner contract reports before the one that asked it. A `CustomAccount::__check_auth` rejection reaches the caller only as
  * `Error(Auth, InvalidAction)`; the vault's own `TreasuryError` code survives in the events.
  * Works with both the property-based and the accessor-based XDR object models.
  */
@@ -360,8 +356,18 @@ export function contractErrorCodeFromEvents(events: unknown): number | undefined
     }
     return undefined;
   };
-  return visit(events, 0);
+  if (!Array.isArray(events)) return visit(events, 0);
+  for (const event of [...events].reverse()) {
+    const code = visit(event, 0);
+    if (code !== undefined) return code;
+  }
+  return undefined;
 }
+
+/**
+ * Extracts the first `Error(Contract, #N)` code from a Soroban diagnostic string.
+ * Returns `undefined` when the failure was not a contract error.
+ */
 export function parseContractErrorCode(diagnostic: string): number | undefined {
   const match = diagnostic.match(/Error\(Contract,\s*#(\d+)\)/);
   return match ? Number(match[1]) : undefined;

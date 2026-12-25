@@ -1,4 +1,4 @@
-import { Keypair } from "@stellar/stellar-sdk";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { STELLAR_TESTNET, buildLeakReportMessage, bytesToHex, signVaultTransfer } from "@parsec/sdk/browser";
 
 export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
@@ -50,6 +50,26 @@ export async function payWithOpenKey(key: OpenKey, asset: string, payTo: string,
     networkPassphrase: TESTNET_PASSPHRASE,
   });
   return post("/api/open-key/attempts", { transaction, ...(isOwnTest() ? { ownTest: true } : {}) });
+}
+
+export interface FoundKey {
+  known: boolean;
+  revoked: boolean;
+  rewardXlm: number;
+}
+
+export async function readFoundKey(vaultId: string, agent: string): Promise<FoundKey> {
+  const res = await fetch(`/api/leaked-keys/${vaultId}/${agent}`);
+  const body = (await res.json()) as FoundKey & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body;
+}
+
+/** The wallet and the key in whatever text somebody found: a settings file, a log, a chat. */
+export function keyIn(text: string): { vaultId: string; agentSecret: string } | null {
+  const vaultId = text.match(/\bC[A-Z2-7]{55}\b/g)?.find((c) => StrKey.isValidContract(c));
+  const agentSecret = text.match(/\bS[A-Z2-7]{55}\b/g)?.find((s) => StrKey.isValidEd25519SecretSeed(s));
+  return vaultId && agentSecret ? { vaultId, agentSecret } : null;
 }
 
 /** Signs "this key leaked, pay the reward to `finder`" with a leaked key. The key itself is not sent anywhere. */

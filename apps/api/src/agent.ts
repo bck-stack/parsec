@@ -454,6 +454,13 @@ export function createVaultWallet(opts: {
     return { status: "paid", txHash, explorerUrl: url };
   };
   const failed = (reason: string): AgentPayment => ({ status: "failed", reason: reason.slice(0, 200) });
+  /** A payment the wallet allowed a moment ago and that was turned down on its way, for example because the owner stopped the agents in between. */
+  const turnedDown = async ({ payload }: Pick<Awaited<ReturnType<typeof createParsecX402Payment>>, "payload">, reason: string): Promise<AgentPayment> => {
+    const now = await opts.facilitator.explainSimulationFailure(payload);
+    if (!now) return failed(`the payment service did not take it (${reason})`);
+    if (now.code < 0) return failed(now.firstLine);
+    return refused({ payload, preflight: { ok: false, error: now.firstLine, contractError: now } });
+  };
   /** The full x402 loop with any seller: 402 challenge, vault-signed payment, retry. */
   const purchase = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ outcome: AgentPayment; body: unknown }> => {
     try {
@@ -476,7 +483,7 @@ export function createVaultWallet(opts: {
       const body = (await paid.json().catch(() => null)) as { error?: string } | null;
       const receipt = paid.headers.get(PAYMENT_RESPONSE_HEADER);
       const txHash = receipt ? decodePaymentResponseHeader(receipt).transaction : undefined;
-      if (!paid.ok || !txHash) return { outcome: failed(body?.error ?? `the seller answered HTTP ${paid.status}`), body: null };
+      if (!paid.ok || !txHash) return { outcome: await turnedDown(payment, body?.error ?? `the seller answered HTTP ${paid.status}`), body: null };
       return { outcome: await paidIn(txHash), body };
     } catch (err) {
       return { outcome: failed(err instanceof Error ? err.message : String(err)), body: null };
@@ -517,7 +524,7 @@ export function createVaultWallet(opts: {
           return await paidIn(hash);
         }
         const settled = await opts.facilitator.settle(payment.payload, payment.requirements);
-        if (!settled.success) return { status: "failed", reason: settled.errorReason ?? "settlement failed" };
+        if (!settled.success) return await turnedDown(payment, settled.errorReason ?? "settlement failed");
         return await paidIn(settled.transaction);
       } catch (err) {
         return { status: "failed", reason: (err instanceof Error ? err.message : String(err)).slice(0, 200) };

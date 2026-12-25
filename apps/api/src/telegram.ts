@@ -220,8 +220,8 @@ export function prepareTelegramText(text: string, parseMode?: "HTML"): { text: s
 /** The bot's own profile: what an empty chat and the profile page say. Telegram allows 512 and 120 characters. */
 export const TELEGRAM_PROFILE = {
   description:
-    "An AI agent holds the key to a wallet, and nobody told it what it may spend. Try to talk it into overspending.\n\n" +
-    "The wallet on Stellar refuses whatever breaks its limits: $1 per payment, $5 per day, approved addresses only. Test network, test money.",
+    "Fool the agent. Steal its key. The money stays.\n\n" +
+    "Parsec is a wallet for AI agents on Stellar. The contract keeps your limits: $1 per payment, $5 per day, approved addresses only. Test network, test money.",
   shortDescription: "Stop every AI agent you run with one signature. Try to talk a live agent into overspending.",
 } as const;
 
@@ -423,16 +423,17 @@ function helpCard(deps: TelegramBotDeps): Card {
 function startCard(deps: TelegramBotDeps): Card {
   return {
     text: [
-      "<b>PARSEC</b> · a treasury guard for AI agents",
+      "<b>Parsec</b>",
+      "Fool the agent. Steal its key. The money stays.",
       "",
-      "An AI agent holds the key to a wallet, and nobody told it what it may spend. Try to talk it into overspending.",
+      "Parsec is a wallet for AI agents on Stellar. The contract keeps your limits: $1 per payment, $5 per day, approved addresses only. They hold when the model is fooled and when its key is gone.",
       "",
-      "The wallet on Stellar refuses whatever breaks its limits: $1 per payment, $5 per day, approved addresses only.",
+      "Press the first button and send the message that is already there.",
       "",
       `Stellar ${escapeHtml(deps.deployment.network || "testnet")}, test money. Or ask here: /check 20, /fleet, /stats, /proofs, /help`,
     ].join("\n"),
     replyMarkup: keyboard([
-      [miniAppButton(deps, "Talk to the Agent")],
+      [miniAppButton(deps, "Fool the Agent")],
       [miniAppButton(deps, "Deploy Your Own Vault", { tab: "deploy" }), miniAppButton(deps, "Live Proofs", { tab: "proofs" })],
       quickRow(),
     ]),
@@ -509,7 +510,7 @@ async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
       `Per-tx cap  ${code(`$${r.capUsd.toFixed(2)}`)} (Vault Alpha)`,
       r.allowed
         ? `Within the cap. Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`
-        : `Rejected on-chain (${escapeHtml(r.errorCode)}). Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`,
+        : `Refused by the contract (${escapeHtml(r.errorCode)}). Live Soroban simulation of ${code("agent_spend")}, nothing was signed or submitted.`,
     ].join("\n"),
     replyMarkup: checkKeyboard(deps),
   };

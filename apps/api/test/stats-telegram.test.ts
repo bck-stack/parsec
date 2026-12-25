@@ -430,7 +430,7 @@ describe("Telegram command replies (no live token)", () => {
   it("/start explains Parsec in plain words and names every other command", async () => {
     const r = await buildTelegramReply("/start", deps());
     expect(r.command).toBe("start");
-    expect(r.text).toContain("treasury guard for AI agents");
+    expect(r.text).toContain("The money stays.");
     expect(r.parseMode).toBe("HTML");
     for (const c of TELEGRAM_COMMANDS) if (c.command !== "start") expect(r.text).toContain(`/${c.command}`);
   });
@@ -468,7 +468,7 @@ describe("Telegram command replies (no live token)", () => {
     const blocked = await buildTelegramReply("/check 20", deps());
     expect(blocked.text.startsWith("<b>BLOCKED · TreasuryError::PerTxCapExceeded (#13)</b>")).toBe(true);
     expect(blocked.text).toContain("Amount      <code>20 XLM</code>");
-    expect(blocked.text).toContain("Rejected on-chain (ContractError #13)");
+    expect(blocked.text).toContain("Refused by the contract (ContractError #13)");
     const bare = await buildTelegramReply("/check", deps());
     expect(bare.text).toContain("Amount      <code>20 XLM</code>");
     expect(bare.text).toContain("This is an example. Ask about your own amount: /check 2");

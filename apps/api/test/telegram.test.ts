@@ -226,7 +226,7 @@ describe("Telegram inline keyboards", () => {
 
   it("attaches web_app buttons on an HTTPS origin, exactly as specified per command", async () => {
     expect(layout((await buildTelegramReply("/start", deps())).replyMarkup)).toEqual([
-      [["Talk to the Agent", app()]],
+      [["Fool the Agent", app()]],
       [
         ["Deploy Your Own Vault", app({ tab: "deploy" })],
         ["Live Proofs", app({ tab: "proofs" })],

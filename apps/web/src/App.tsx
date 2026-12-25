@@ -496,6 +496,13 @@ export default function App() {
     }
   }, []);
 
+  // Signing and the stop card arrive while the visitor reads, so they also work when a
+  // new version went live in between. A file that fails here is asked for again on that click.
+  useEffect(() => {
+    const t = setTimeout(() => void Promise.allSettled([import("./signPayment.js"), import("./components/StopCard.js")]), 3_000);
+    return () => clearTimeout(t);
+  }, []);
+
   useEffect(() => {
     void refreshState();
   }, [refreshState]);

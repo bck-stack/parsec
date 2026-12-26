@@ -135,7 +135,7 @@ export default function App() {
         </main>
       ) : appView.view === "alarm" ? (
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-          <SignatureAlarm onBack={() => openView("main")} />
+          <SignatureAlarm mode={mode} onBack={() => openView("main")} />
         </main>
       ) : appView.view === "card" ? (
         <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6">

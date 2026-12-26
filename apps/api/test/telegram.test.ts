@@ -193,6 +193,40 @@ describe("Telegram HTML escaping", () => {
     const bad = await buildTelegramReply("/check <b>lots</b>", deps());
     expect(bad.text).toContain("&quot;&lt;b&gt;lots&lt;/b&gt;&quot; is not an XLM amount");
     expect(bad.text.startsWith("<b>That is not an amount</b>")).toBe(true);
+
+    const supplier = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
+    const poison = "GBRP222222222222222222222222222222222222222222222222OX2H";
+    const lookalike = await buildTelegramReply(
+      `/check 2 ${poison}`,
+      deps({
+        deployment: { ...deps().deployment, merchantPublicKey: supplier },
+        simulateSpend: async (p) => ({
+          amountXlm: p.amountXlm,
+          stroops: "20000000",
+          recipient: p.recipient ?? poison,
+          capUsd: 1,
+          allowed: false,
+          usdE7: null,
+          estimatedUsd: 0.25,
+          errorCode: "ContractError #10",
+          errorName: "TreasuryError::RecipientNotAllowlisted",
+          diagnostic: "not allowlisted",
+          cpuInstructions: 0,
+        }),
+      })
+    );
+    expect(lookalike.text).toContain("This looks like your supplier, but it is another address.");
+  });
+
+  it("names all three oracle sources (2 of 3 quorum) in /fleet and /stats", async () => {
+    const fleet = await buildTelegramReply("/fleet", deps());
+    for (const word of ["Reflector", "RedStone", "Chainlink", "2 of 3"]) {
+      expect(fleet.text).toContain(word);
+    }
+    const stats = await buildTelegramReply("/stats", deps());
+    for (const word of ["Reflector", "RedStone", "Chainlink", "2 of 3"]) {
+      expect(stats.text).toContain(word);
+    }
   });
 
   it("only emits the Telegram HTML tags b, code, pre and a", async () => {

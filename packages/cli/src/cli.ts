@@ -19,6 +19,7 @@ import {
   encodeSubAccountAddress,
   generatePqKeypair,
   hexToBytes,
+  lookalikeRecipientWarning,
   signPqAction,
   signVoucherBatch,
 } from "@parsec/sdk";
@@ -740,6 +741,37 @@ export async function runCliCommand(
       const same = onLedger.ed25519 === made.ed25519.hex && onLedger.p256 === made.p256.hex;
       io.log(JSON.stringify({ contractId: stopCardId, sentence: ALARM_SENTENCE, onLedger, madeHere: { ed25519: made.ed25519.hex, p256: made.p256.hex }, same, raisedAt: raisedAt ?? null }, null, 2));
       return same ? 0 : 1;
+    }
+
+    case "check": {
+      const amountRaw = parsed.positional[0];
+      const amountXlm = Number(amountRaw);
+      if (!amountRaw || !Number.isFinite(amountXlm) || amountXlm <= 0 || amountXlm > 1_000_000) {
+        throw new Error("Usage: parsec check <amount-xlm> [--to <G...|C...>] [--api <origin>]");
+      }
+      const to = typeof parsed.flags.to === "string" ? parsed.flags.to.trim() : undefined;
+      if (to !== undefined && !/^[GC][A-Z2-7]{55}$/.test(to)) {
+        throw new Error(`--to must be a G... or C... Stellar address, got "${to}"`);
+      }
+      const apiOrigin = normalizeOrigin(
+        typeof parsed.flags.api === "string" ? parsed.flags.api : process.env.PARSEC_API_URL || "http://127.0.0.1:8787"
+      );
+      const fetchImpl = io.fetchImpl ?? fetch;
+      const res = await fetchImpl(`${apiOrigin}/api/demo/simulate-spend`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(to ? { amountXlm, recipient: to } : { amountXlm }),
+      });
+      const body = (await res.json()) as Record<string, unknown>;
+      if (!res.ok) throw new Error(String(body.error ?? `HTTP ${res.status}`));
+      const allowlist =
+        typeof parsed.flags.supplier === "string" ? [parsed.flags.supplier.trim()] : [];
+      if (body.allowed === false && String(body.errorName ?? "").endsWith("RecipientNotAllowlisted") && !body.warning && allowlist.length > 0) {
+        const warn = lookalikeRecipientWarning(String(body.recipient ?? to ?? ""), allowlist);
+        if (warn) body.warning = warn;
+      }
+      io.log(JSON.stringify(body, null, 2));
+      return 0;
     }
 
     case "demo": {

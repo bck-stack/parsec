@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { numberedProofs } from "@parsec/sdk";
+import { lookalikeRecipientWarning, numberedProofs } from "@parsec/sdk";
 import type { DeploymentInfo } from "./config.js";
 import type { SimulateSpendResult } from "./relay.js";
 import type { StatsPayload } from "./stats.js";
@@ -60,18 +60,19 @@ export function parseTelegramCommand(text: string): ParsedTelegramCommand | null
   return { name: m[1]!.toLowerCase(), args: rest ? rest.split(/\s+/) : [] };
 }
 
-/** Parses the `/check` amount: `5`, `2.5`, `0.0000001`, `5 XLM` or `5xlm`. */
-export function parseCheckAmount(args: string[]): { ok: true; amountXlm: number } | { ok: false; error: string } {
+/** Parses `/check`: `5`, `2.5`, `5 XLM`, or `5 [XLM] <G...|C...>`. */
+export function parseCheckAmount(args: string[]): { ok: true; amountXlm: number; recipient?: string } | { ok: false; error: string } {
   const joined = args.join(" ").trim();
   const usage = "Usage: /check <amount>, for example /check 2 or /check 20 (XLM, up to 7 decimals).";
   if (!joined) return { ok: false, error: `Missing amount. ${usage}` };
-  const m = /^(\d{1,7}(?:\.\d{1,7})?)\s*(?:xlm)?$/i.exec(joined);
+  const m = /^(\d{1,7}(?:\.\d{1,7})?)(?:\s*xlm)?(?:\s+([GC][A-Z2-7]{55}))?$/i.exec(joined);
   if (!m) return { ok: false, error: `"${joined.slice(0, 40)}" is not an XLM amount. ${usage}` };
   const amountXlm = Number(m[1]);
   if (!(amountXlm > 0) || amountXlm > TELEGRAM_MAX_CHECK_XLM) {
     return { ok: false, error: `Amount must be greater than 0 and at most ${TELEGRAM_MAX_CHECK_XLM.toLocaleString("en-US")} XLM.` };
   }
-  return { ok: true, amountXlm };
+  const recipient = m[2]?.toUpperCase();
+  return recipient ? { ok: true, amountXlm, recipient } : { ok: true, amountXlm };
 }
 
 /**
@@ -349,7 +350,7 @@ export interface TelegramBotDeps {
    */
   chatType?: string | null;
   getState(): Promise<Record<string, unknown>>;
-  simulateSpend(params: { amountXlm: number }): Promise<SimulateSpendResult>;
+  simulateSpend(params: { amountXlm: number; recipient?: string }): Promise<SimulateSpendResult>;
   getStats(): Promise<StatsPayload>;
   /** Optional live re-check of the recorded CustomAccount proof for `/proofs`. */
   verifyP30Auth?(): Promise<{ liveRpcVerified: boolean; txStatus: string; ledger: number | null; latestLedger: number | null }>;
@@ -484,7 +485,7 @@ async function fleetCard(deps: TelegramBotDeps): Promise<Card> {
     });
     lines.push(`On Stellar: ${named.join(" · ")}`);
   }
-  if (typeof price?.priceUsd === "number") lines.push(`1 XLM is ${code(`$${price.priceUsd.toFixed(4)}`)} (Reflector)`);
+  if (typeof price?.priceUsd === "number") lines.push(`1 XLM is ${code(`$${price.priceUsd.toFixed(4)}`)} (2 of 3 oracles: Reflector, RedStone, Chainlink)`);
   lines.push(`Ledger ${code(fmtInt(state.latestLedger as number | null))}, protocol ${code(state.protocolVersion ?? "-")}`);
   return {
     text: lines.join("\n"),
@@ -503,16 +504,27 @@ async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
   }
   const parsed = parseCheckAmount(args);
   if (!parsed.ok) return { text: `<b>That is not an amount</b>\n${escapeHtml(parsed.error)}`, replyMarkup: checkKeyboard(deps) };
-  const r = await deps.simulateSpend({ amountXlm: parsed.amountXlm });
+  const r = await deps.simulateSpend(parsed.recipient ? { amountXlm: parsed.amountXlm, recipient: parsed.recipient } : { amountXlm: parsed.amountXlm });
   const usd = r.usdE7 !== null ? Number(r.usdE7) / 1e7 : r.estimatedUsd;
   const worth = typeof usd === "number" && Number.isFinite(usd) ? `That is ${r.allowed ? "" : "about "}${code(`$${usd.toFixed(2)}`)}. ` : "";
   const codeNum = /#(\d+)/.exec(r.errorCode ?? "")?.[1];
+  const allowlist = deps.deployment.merchantPublicKey ? [deps.deployment.merchantPublicKey] : [];
+  const lookalike =
+    !r.allowed && r.errorName.endsWith("RecipientNotAllowlisted")
+      ? r.warning ?? lookalikeRecipientWarning(r.recipient ?? parsed.recipient, allowlist)
+      : null;
+  const crossWalletNote =
+    r.propagatingWarning && (r.propagatingWarning.showWarning || r.propagatingWarning.isDemoAddress) && r.propagatingWarning.message
+      ? r.propagatingWarning.message
+      : null;
   return {
     text: [
       `<b>The contract ${r.allowed ? "would pay" : "refuses"} ${parsed.amountXlm} XLM</b>`,
       r.errorName.endsWith("FleetEmergencyLockdown")
         ? "Somebody pressed the stop button of this shared demo, so the contract refuses every payment right now. The stop ends by itself after about a minute."
         : `${worth}This agent may pay ${code(`$${r.capUsd.toFixed(2)}`)} at a time.`,
+      ...(lookalike ? [escapeHtml(lookalike)] : []),
+      ...(crossWalletNote ? [escapeHtml(crossWalletNote)] : []),
       ...(r.allowed ? [] : [`The contract's own answer: ${code(`${r.errorName} (${codeNum ? `#${codeNum}` : r.errorCode})`)}`]),
       "",
       "Asked on Stellar Testnet just now. Nothing was signed or sent.",
@@ -533,7 +545,7 @@ async function statsCard(deps: TelegramBotDeps): Promise<Card> {
     `Payments the contract refused: ${code(fmtInt(s.blocked.total))}`,
     `Contracts on Stellar ${escapeHtml(s.network)}: ${code(s.contracts.deployed)}, with ${code(s.proofs.count)} recorded proofs`,
     `Checks of the price guard: ${code(`${fmtInt(hb.totalVerified)} of ${fmtInt(hb.totalRuns)}`)} passed`,
-    `Prices from Reflector: XLM ${code(xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-")}, USDC ${code(usdc ? `$${usdc.priceUsd.toFixed(4)}` : "-")}${usdc && !usdc.depegHealthy ? " <b>USDC has lost its dollar</b>" : ""}`,
+    `Prices (2 of 3 oracles: Reflector, RedStone, Chainlink): XLM ${code(xlm ? `$${xlm.priceUsd.toFixed(4)}` : "-")}, USDC ${code(usdc ? `$${usdc.priceUsd.toFixed(4)}` : "-")}${usdc && !usdc.depegHealthy ? " <b>USDC has lost its dollar</b>" : ""}`,
     `Micropayments: the last voucher is number ${code(s.mpp.lastSeq ?? "-")}`,
     ...(typeof ttl.minRemainingDays === "number" ? [`The contracts stay on the ledger for at least ${code(`${ttl.minRemainingDays} days`)}`] : []),
     `Ledger ${code(fmtInt(s.latestLedger))}, protocol ${code(s.protocolVersion ?? "-")}`,

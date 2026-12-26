@@ -160,11 +160,11 @@ export function FleetRun({
     <section className="rounded-2xl border border-slate-800 bg-[#0D111A] p-4 sm:p-6" data-testid="fleet-run">
       <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
         <div className="min-w-0 max-w-2xl flex-1 basis-80">
-          <h2 className="text-xl font-semibold text-[#F4F1EA] sm:text-2xl">{fleet} wallets, one signature</h2>
+          <h2 className="text-xl font-semibold text-[#F4F1EA] sm:text-2xl">{view ? `${fleet} wallets, one signature` : "Fleet wallets, one signature"}</h2>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-300 sm:text-base" data-testid="fleet-intro">
             {plain
-              ? `The order costs the same for one wallet or for ${fleet}, because every wallet reads the same entry on the ledger. Here ${count} of them pay in a plain loop, without a model; the others make no payments and only show that size does not matter. The demo's own key signs the stop.`
-              : `activate_fleet_lockdown (ML-DSA-65) moves one CAP-85 ExternalRef that all ${fleet} vaults run their code through. ${count} of them pay in a scripted loop here, the others make no payments; the API's demo guardian signs.`}
+              ? `The order costs the same for one wallet or for ${view ? fleet : "the whole fleet"}, because every wallet reads the same entry on the ledger. Here ${count} of them pay in a plain loop, without a model; the others make no payments and only show that size does not matter. The demo's own key signs the stop.`
+              : `activate_fleet_lockdown (ML-DSA-65) moves one CAP-85 ExternalRef that all ${view ? fleet : "fleet"} vaults run their code through. ${count} of them pay in a scripted loop here, the others make no payments; the API's demo guardian signs.`}
           </p>
         </div>
         <div className="shrink-0">

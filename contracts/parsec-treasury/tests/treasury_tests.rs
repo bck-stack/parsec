@@ -4601,3 +4601,504 @@ fn nobody_else_can_use_up_the_number_of_the_owners_next_order() {
         .try_pq_revoke_agent(&k.address, &nonce, &ready)
         .is_err());
 }
+
+/// After the owner sets a leak reward aside from `ColdPq`, `report_leaked_key` can never reduce
+/// `ColdPq` below its post-allocation value: full claim leaves `ColdPq` equal, partial spend,
+/// last-24h expiry decay, and hidden-limits spend all return the unearned share to `ColdPq`, and a
+/// second report fails without moving funds.
+#[test]
+fn test_report_leaked_key_never_reduces_cold_pq_below_post_allocation_value() {
+    let reward = 20_000_000i128;
+
+    // 1. Full reward claim + 5. second report rejected.
+    {
+        let f = setup_fixture();
+        let (k, _) = setup_agent_key(&f, true);
+        set_reward(&f, &k.address, reward, 1).unwrap();
+        let cold_after_set = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        let finder = Address::generate(&f.env);
+        let sig = leak_signature(&f, &k, &finder);
+        let paid = f
+            .treasury
+            .report_leaked_key(&public_key(&f, &k), &finder, &sig)
+            .unwrap();
+        assert_eq!(paid.amount, reward);
+        let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        assert_eq!(cold_after_report, cold_after_set);
+        // Second report must fail and leave ColdPq untouched.
+        assert_eq!(
+            f.treasury
+                .try_report_leaked_key(&public_key(&f, &k), &finder, &sig),
+            Err(Ok(TreasuryError::AgentRevokedOrExpired))
+        );
+        assert_eq!(
+            f.treasury.get_bucket_balances(&f.token_id).cold_pq,
+            cold_after_set
+        );
+    }
+
+    // 2. Partial spend before report returns the lost share to ColdPq.
+    {
+        let f = setup_fixture();
+        let (k, shop) = setup_agent_key(&f, true);
+        set_reward(&f, &k.address, reward, 1).unwrap();
+        let cold_after_set = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        assert_eq!(key_pays(&f, &k, &shop, 40_000_000), Ok(()));
+        let finder = Address::generate(&f.env);
+        let paid = f
+            .treasury
+            .report_leaked_key(&public_key(&f, &k), &finder, &leak_signature(&f, &k, &finder))
+            .unwrap();
+        assert!(paid.amount < reward);
+        let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        assert!(cold_after_report >= cold_after_set);
+        assert_eq!(cold_after_report, cold_after_set + (reward - paid.amount));
+    }
+
+    // 3. Last 24 hours before expiry decays the reward and returns the rest to ColdPq.
+    {
+        let f = setup_fixture();
+        let (k, _) = setup_agent_key(&f, true);
+        let exp = f.treasury.get_agent_policy(&k.address).unwrap().expires_at;
+        set_reward(&f, &k.address, reward, 1).unwrap();
+        let cold_after_set = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        f.env.ledger().set_timestamp(exp - 21_600); // 6 hours left (25% of 24h)
+        let finder = Address::generate(&f.env);
+        let paid = f
+            .treasury
+            .report_leaked_key(&public_key(&f, &k), &finder, &leak_signature(&f, &k, &finder))
+            .unwrap();
+        assert_eq!(paid.amount, reward / 4);
+        let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        assert!(cold_after_report >= cold_after_set);
+        assert_eq!(cold_after_report, cold_after_set + (reward - paid.amount));
+    }
+
+    // 4. Hidden limits after a payment in the last 24h earns 0 and returns all of the reward to ColdPq.
+    {
+        let f = setup_fixture();
+        let (k, limits, root) = hidden_agent(&f);
+        let shop = MuxedAddress::from(Address::from_str(&f.env, shown::SHOP));
+        set_reward(&f, &k.address, reward, 1).unwrap();
+        let cold_after_set = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        let amounts = ShownLimits {
+            per_payment_usd_e7: 60_000_000,
+            per_day_usd_e7: 200_000_000,
+        };
+        let proof = LimitsProof {
+            a: from_hex(&f.env, shown::A),
+            b: from_hex(&f.env, shown::B),
+            c: from_hex(&f.env, shown::C),
+        };
+        limits.show(&root, &shop, &amounts, &proof);
+        assert_eq!(key_pays(&f, &k, &shop, 10_000_000), Ok(()));
+        let finder = Address::generate(&f.env);
+        let paid = f
+            .treasury
+            .report_leaked_key(&public_key(&f, &k), &finder, &leak_signature(&f, &k, &finder))
+            .unwrap();
+        assert_eq!(paid.amount, 0);
+        let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
+        assert!(cold_after_report >= cold_after_set);
+        assert_eq!(cold_after_report, cold_after_set + reward);
+    }
+}
+
+/// R2 proof: when the signature alarm on `parsec-stop-card` fires, a vault following a kill switch
+/// blocks BN254 hidden-limits payments while stopped (`FleetLockedDown`). Once the owner reopens
+/// the switch with an ML-DSA signature and a new stop card, `parsec-hidden-limits` still serves
+/// BN254 proofs so payments pass again (recorded as R2b for a stop-card-aware successor contract).
+#[test]
+fn test_signature_alarm_blocks_hidden_limits_until_owner_reopens() {
+    use ed25519_dalek::Signer as _;
+    use parsec_kill_switch::{CardOrder, ParsecKillSwitch, ParsecKillSwitchClient};
+    use parsec_stop_card::{AlarmProof, AlarmTerms, ParsecStopCard, ParsecStopCardClient};
+    use parsec_types::{build_alarm_message, NOBODYS_P256};
+
+    let f = setup_fixture();
+    f.env.ledger().set_sequence_number(100);
+    let (k, limits, root) = hidden_agent(&f);
+    let shop = MuxedAddress::from(Address::from_str(&f.env, shown::SHOP));
+    let amounts = ShownLimits {
+        per_payment_usd_e7: 60_000_000,
+        per_day_usd_e7: 200_000_000,
+    };
+    let proof = LimitsProof {
+        a: from_hex(&f.env, shown::A),
+        b: from_hex(&f.env, shown::B),
+        c: from_hex(&f.env, shown::C),
+    };
+    limits.show(&root, &shop, &amounts, &proof);
+
+    // Register a stop card contract with a test alarm Ed25519 key (non-drill) and wire the vault
+    // to a kill switch carrying a card on that contract.
+    let alarm_sk = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
+    let stop_card_id = f.env.register(
+        ParsecStopCard,
+        (AlarmTerms {
+            ed25519: BytesN::from_array(&f.env, alarm_sk.verifying_key().as_bytes()),
+            p256: BytesN::from_array(&f.env, &NOBODYS_P256),
+            drill_ledgers: None,
+        },),
+    );
+    let stop_card = ParsecStopCardClient::new(&f.env, &stop_card_id);
+    let card1 = BytesN::from_array(&f.env, &[0x11; 32]);
+    let card2 = BytesN::from_array(&f.env, &[0x22; 32]);
+    let switch_id = f.env.register(
+        ParsecKillSwitch,
+        (
+            &commitment_65(&f.env, f.guardian_seed),
+            &Some(CardOrder {
+                contract: stop_card_id.clone(),
+                hash: card1,
+            }),
+        ),
+    );
+    let switch = ParsecKillSwitchClient::new(&f.env, &switch_id);
+    let fleet_payload = Some(switch_id.clone()).to_xdr(&f.env);
+    let fleet_sig = sign_action(&f, b"set_fleet", &fleet_payload, 1);
+    f.treasury
+        .pq_set_fleet(&Some(switch_id.clone()), &1, &fleet_sig);
+
+    // Before the alarm, BN254 hidden-limits payment succeeds.
+    assert_eq!(key_pays(&f, &k, &shop, 10_000_000), Ok(()));
+
+    // Raise the signature alarm.
+    let finder = Address::generate(&f.env);
+    let alarm_msg = build_alarm_message(&f.env, &stop_card_id, &finder);
+    let mut alarm_buf = [0u8; 256];
+    let alarm_len = alarm_msg.len() as usize;
+    alarm_msg.copy_into_slice(&mut alarm_buf[..alarm_len]);
+    let alarm_sig = alarm_sk.sign(&alarm_buf[..alarm_len]);
+    stop_card.raise_alarm(
+        &AlarmProof::Ed25519(BytesN::from_array(&f.env, &alarm_sig.to_bytes())),
+        &finder,
+        &vec![&f.env],
+    );
+    assert_eq!(stop_card.alarm_raised_at(), Some(100));
+
+    // While the alarm stops the switch, BN254 hidden-limits payment is blocked.
+    assert_eq!(
+        key_pays(&f, &k, &shop, 10_000_000),
+        Err(Ok(TreasuryError::FleetLockedDown))
+    );
+
+    // Owner reopens the switch with ML-DSA and a new stop card at a later ledger.
+    f.env.ledger().set_sequence_number(101);
+    let mut resume_raw = Bytes::from_slice(&f.env, b"RESUME_ALL");
+    resume_raw.append(&Some(card2.clone()).to_xdr(&f.env));
+    let resume_msg = build_pq_action_message(
+        &f.env,
+        &switch_id,
+        &Bytes::from_slice(&f.env, b"resume_all"),
+        0,
+        &hash_bytes(&f.env, &resume_raw),
+    );
+    let resume_sig = sign_65(&f.env, f.guardian_seed, &resume_msg);
+    switch.pq_resume_all(&Some(card2), &0, &resume_sig);
+
+    // After reopen, the current parsec-hidden-limits still accepts BN254 limits and payment passes.
+    assert_eq!(key_pays(&f, &k, &shop, 10_000_000), Ok(()));
+}
+
+#[test]
+fn test_mutation_expiry_boundaries_direct_and_delegated() {
+    let f = setup_fixture();
+    let depositor = Address::generate(&f.env);
+    f.token_admin.mint(&depositor, &100_000_000);
+    f.treasury.deposit_muxed(
+        &depositor,
+        &MuxedAddress::new(f.treasury_id.clone(), 1),
+        &f.token_id,
+        &100_000_000,
+    );
+
+    let agent = Address::generate(&f.env);
+    let delegate = Address::generate(&f.env);
+    let shop = Address::generate(&f.env);
+    let expiry = 1_000_500u64;
+
+    // Vault policy (for delegated spends) + direct agent policy + delegate policy, all expiring at `expiry`.
+    let set_pol = |who: Address, nonce: u64| {
+        let pol = AgentPolicy {
+            agent: who,
+            daily_usd_cap_e7: 100_000_000,
+            per_tx_usd_cap_e7: 50_000_000,
+            min_interval_secs: 0,
+            allowlist: vec![&f.env, shop.clone()],
+            expires_at: expiry,
+            revoked: false,
+            key_signs: false,
+            hidden: HiddenLimits::No,
+        };
+        let sig = sign_action(&f, b"set_agent", &pol.clone().to_xdr(&f.env), nonce);
+        f.treasury.pq_set_agent_policy(&pol, &nonce, &sig);
+    };
+    set_pol(agent.clone(), 0);
+    set_pol(delegate.clone(), 1);
+    set_pol(f.treasury_id.clone(), 2);
+    f.env.as_contract(&f.treasury_id, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::DelegateSigner(delegate.clone()), &true);
+    });
+
+    // At the exact expiry second (`now == expires_at`), both direct and delegated spends succeed.
+    f.env.ledger().set_timestamp(expiry);
+    MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &25_000_000_000_000, &expiry);
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &agent,
+            &f.token_id,
+            &MuxedAddress::from(shop.clone()),
+            &1_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_ok());
+
+    let ctx = Context::Contract(ContractContext {
+        contract: f.token_id.clone(),
+        fn_name: symbol_short!("transfer"),
+        args: vec![
+            &f.env,
+            f.treasury_id.clone().into_val(&f.env),
+            shop.clone().into_val(&f.env),
+            1_000_000i128.into_val(&f.env),
+        ],
+    });
+    let del_ok = f.env.as_contract(&f.treasury_id, || {
+        authorize_delegated_contexts(&f.env, &vec![&f.env, ctx.clone()], &vec![&f.env, delegate.clone()])
+    });
+    assert_eq!(del_ok, Ok(()));
+
+    // One second later (`now == expires_at + 1`), both direct and delegated spends are rejected.
+    f.env.ledger().set_timestamp(expiry + 1);
+    MockOracleClient::new(&f.env, &f.oracle_id).set(&14, &25_000_000_000_000, &(expiry + 1));
+    assert_eq!(
+        f.treasury.try_agent_spend(
+            &agent,
+            &f.token_id,
+            &MuxedAddress::from(shop.clone()),
+            &1_000_000,
+            &symbol_short!("XLM"),
+        ),
+        Err(Ok(TreasuryError::AgentRevokedOrExpired))
+    );
+    let del_err = f.env.as_contract(&f.treasury_id, || {
+        authorize_delegated_contexts(&f.env, &vec![&f.env, ctx], &vec![&f.env, delegate])
+    });
+    assert_eq!(del_err, Err(TreasuryError::AgentRevokedOrExpired));
+}
+
+#[test]
+fn test_mutation_unspent_hidden_limits_key_earns_full_reward_and_zero_skips_transfer() {
+    use soroban_sdk::testutils::Events as _;
+
+    // Case 1: unspent hidden-limits key (daily_usd_cap_e7 == 0, spent == 0) earns full reward.
+    let f = setup_fixture();
+    let (k, _, _) = hidden_agent(&f);
+    assert_eq!(set_reward(&f, &k.address, 25_000_000, 1), Ok(()));
+    let finder = Address::generate(&f.env);
+    let paid = f.treasury.report_leaked_key(
+        &public_key(&f, &k),
+        &finder,
+        &leak_signature(&f, &k, &finder),
+    );
+    assert_eq!(paid.as_ref().map(|r| r.amount), Some(25_000_000));
+    assert_eq!(f.token.balance(&finder), 25_000_000);
+
+    // Case 2: spent hidden-limits key earns 0 reward and does NOT emit a token transfer event.
+    let f2 = setup_fixture();
+    let (k2, limits, root) = hidden_agent(&f2);
+    let shop = MuxedAddress::from(Address::from_str(&f2.env, shown::SHOP));
+    let amounts = ShownLimits {
+        per_payment_usd_e7: 60_000_000,
+        per_day_usd_e7: 200_000_000,
+    };
+    let proof = LimitsProof {
+        a: from_hex(&f2.env, shown::A),
+        b: from_hex(&f2.env, shown::B),
+        c: from_hex(&f2.env, shown::C),
+    };
+    limits.show(&root, &shop, &amounts, &proof);
+    assert_eq!(set_reward(&f2, &k2.address, 25_000_000, 1), Ok(()));
+    assert_eq!(key_pays(&f2, &k2, &shop, 4_000_000), Ok(()));
+
+    let finder2 = Address::generate(&f2.env);
+    let paid2 = f2.treasury.report_leaked_key(
+        &public_key(&f2, &k2),
+        &finder2,
+        &leak_signature(&f2, &k2, &finder2),
+    );
+    assert_eq!(paid2.as_ref().map(|r| r.amount), Some(0));
+    assert_eq!(f2.token.balance(&finder2), 0);
+    let transfer_events = f2
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&f2.token_id)
+        .events()
+        .len();
+    assert_eq!(transfer_events, 0, "zero reward must not invoke token.transfer");
+}
+
+#[test]
+fn test_mutation_pq_outflow_ignores_non_token_fns_and_cancel_pending_emits_count() {
+    use soroban_sdk::testutils::Events as _;
+
+    let f = setup_fixture();
+    let depositor = Address::generate(&f.env);
+    f.token_admin.mint(&depositor, &100_000);
+    f.treasury.deposit_muxed(
+        &depositor,
+        &MuxedAddress::new(f.treasury_id.clone(), 1),
+        &f.token_id,
+        &100_000,
+    );
+    let other = Address::generate(&f.env);
+    // Non-transfer 3-arg, non-burn 2-arg, and non-approve 4-arg calls on an external contract
+    // must NOT be treated as token outflows or debit ColdPq.
+    let contexts = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.token_id.clone(),
+            fn_name: symbol_short!("ping3"),
+            args: vec![
+                &f.env,
+                f.treasury_id.clone().into_val(&f.env),
+                other.clone().into_val(&f.env),
+                10_000i128.into_val(&f.env),
+            ],
+        }),
+        Context::Contract(ContractContext {
+            contract: f.token_id.clone(),
+            fn_name: symbol_short!("ping2"),
+            args: vec![
+                &f.env,
+                f.treasury_id.clone().into_val(&f.env),
+                10_000i128.into_val(&f.env),
+            ],
+        }),
+        Context::Contract(ContractContext {
+            contract: f.token_id.clone(),
+            fn_name: symbol_short!("ping4"),
+            args: vec![
+                &f.env,
+                f.treasury_id.clone().into_val(&f.env),
+                other.clone().into_val(&f.env),
+                10_000i128.into_val(&f.env),
+                9_999u32.into_val(&f.env),
+            ],
+        }),
+    ];
+    assert_eq!(pq_check_auth(&f, contexts), Ok(()));
+    assert_buckets(&f, 70_000, 20_000, 10_000);
+
+    // Open one allowance, lock down, and verify PendingCancelledEvent reports allowances_ended == 1.
+    register_token(&f, 0);
+    let spender = Address::generate(&f.env);
+    allow(&f, &spender, 5_000);
+    let sig = sign_action(
+        &f,
+        b"lockdown",
+        &Bytes::from_slice(&f.env, b"LOCKDOWN_ON"),
+        1,
+    );
+    f.treasury.pq_activate_lockdown(&1, &sig);
+    let events = f.env.events().all().filter_by_contract(&f.treasury_id);
+    let debug = std::format!("{:?}", events.events());
+    assert!(
+        debug.contains("pending_cancelled") && debug.contains("allowances_ended") && debug.contains("U32(1)"),
+        "expected PendingCancelledEvent with allowances_ended == 1, got: {}",
+        debug
+    );
+}
+
+#[test]
+fn test_mutation_shared_budget_cap_allows_within_cap_and_blocks_over_cap() {
+    use parsec_kill_switch::{ParsecKillSwitch, ParsecKillSwitchClient};
+
+    let f = setup_fixture();
+    let depositor = Address::generate(&f.env);
+    f.token_admin.mint(&depositor, &1_000_000_000);
+    f.treasury.deposit_muxed(
+        &depositor,
+        &MuxedAddress::new(f.treasury_id.clone(), 1),
+        &f.token_id,
+        &1_000_000_000,
+    );
+
+    let switch_id = f.env.register(
+        ParsecKillSwitch,
+        (
+            &commitment_65(&f.env, f.guardian_seed),
+            &None::<parsec_kill_switch::CardOrder>,
+        ),
+    );
+    let switch = ParsecKillSwitchClient::new(&f.env, &switch_id);
+
+    // Set shared cap of $1.00 (10_000_000 e7) on the switch for this vault.
+    let cap: Option<i128> = Some(10_000_000);
+    let wallets = vec![&f.env, f.treasury_id.clone()];
+    let mut cap_raw = cap.to_xdr(&f.env);
+    cap_raw.append(&wallets.clone().to_xdr(&f.env));
+    let cap_msg = build_pq_action_message(
+        &f.env,
+        &switch_id,
+        &Bytes::from_slice(&f.env, b"shared_cap"),
+        0,
+        &hash_bytes(&f.env, &cap_raw),
+    );
+    let cap_sig = sign_65(&f.env, f.guardian_seed, &cap_msg);
+    switch.pq_set_shared_cap(&cap, &wallets, &0, &cap_sig);
+
+    // Wire vault to switch and enable shared budget.
+    let fleet = Some(switch_id.clone());
+    let fleet_sig = sign_action(&f, b"set_fleet", &fleet.clone().to_xdr(&f.env), 0);
+    f.treasury.pq_set_fleet(&fleet, &0, &fleet_sig);
+    let share_sig = sign_action(&f, b"share_cap", &true.to_xdr(&f.env), 1);
+    f.treasury.pq_share_budget(&true, &1, &share_sig);
+
+    // Register an agent with a larger local cap ($5.00) so only the shared cap ($1.00) binds.
+    let agent = Address::generate(&f.env);
+    let shop = Address::generate(&f.env);
+    let pol = AgentPolicy {
+        agent: agent.clone(),
+        daily_usd_cap_e7: 50_000_000,
+        per_tx_usd_cap_e7: 50_000_000,
+        min_interval_secs: 0,
+        allowlist: vec![&f.env, shop.clone()],
+        expires_at: 2_000_000,
+        revoked: false,
+        key_signs: false,
+        hidden: HiddenLimits::No,
+    };
+    let pol_sig = sign_action(&f, b"set_agent", &pol.clone().to_xdr(&f.env), 2);
+    f.treasury.pq_set_agent_policy(&pol, &2, &pol_sig);
+
+    // At $0.25/XLM: 2 XLM = $0.50 (within $1.00 shared cap -> passes).
+    assert!(f
+        .treasury
+        .try_agent_spend(
+            &agent,
+            &f.token_id,
+            &MuxedAddress::from(shop.clone()),
+            &20_000_000,
+            &symbol_short!("XLM"),
+        )
+        .is_ok());
+
+    // Next 3 XLM = $0.75 (total $1.25 > $1.00 shared cap -> SharedCapExceeded).
+    assert_eq!(
+        f.treasury.try_agent_spend(
+            &agent,
+            &f.token_id,
+            &MuxedAddress::from(shop),
+            &30_000_000,
+            &symbol_short!("XLM"),
+        ),
+        Err(Ok(TreasuryError::SharedCapExceeded))
+    );
+}

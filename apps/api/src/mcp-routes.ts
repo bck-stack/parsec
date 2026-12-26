@@ -1,5 +1,6 @@
 import type { Express } from "express";
-import { StrKey } from "@stellar/stellar-sdk";
+import { Account, Contract, StrKey, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
+import { PREPAID_SHOP_CHANNEL_COMMIT, PREPAID_SHOP_CHANNEL_LICENSE, PREPAID_SHOP_CHANNEL_WASM_HASH } from "@parsec/sdk";
 import { MCP_HTTP_PROTOCOL_VERSIONS, decodeSubAccountAddress, encodeSubAccountAddress, parseSubAccountAddress } from "@parsec/sdk";
 import type { ServerContext } from "./context.js";
 import type { DemoActions } from "./demo-routes.js";
@@ -122,6 +123,48 @@ export function registerMcpRoutes(app: Express, ctx: ServerContext, actions: Dem
         return {
           status: state.fleet ?? null,
           vaults: vaults.map((v) => ({ name: v.name, contractId: v.contractId, isLockdownImage: v.isLockdownImage })),
+        };
+      },
+      async parsec_prepaid_shop_status(args) {
+        const channelId = String(args.channelId ?? "").trim();
+        if (!StrKey.isValidContract(channelId)) {
+          throw new Error("channelId must be a valid Soroban contract ID (C...)");
+        }
+        const server = new rpc.Server(config.rpcUrl);
+        const dummy = new Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0");
+        const contract = new Contract(channelId);
+        const readField = async (fn: string) => {
+          const tx = new TransactionBuilder(dummy, { fee: "100", networkPassphrase: config.networkPassphrase })
+            .addOperation(contract.call(fn))
+            .setTimeout(30)
+            .build();
+          const sim = await server.simulateTransaction(tx);
+          if (rpc.Api.isSimulationError(sim) || !sim.result?.retval) {
+            throw new Error(`Channel ${channelId} getter ${fn} failed: ${rpc.Api.isSimulationError(sim) ? sim.error : "empty"}`);
+          }
+          return scValToNative(sim.result.retval);
+        };
+        const [from, to, token, balance, withdrawn, refundWaitingPeriod] = await Promise.all([
+          readField("from"),
+          readField("to"),
+          readField("token"),
+          readField("balance"),
+          readField("withdrawn"),
+          readField("refund_waiting_period"),
+        ]);
+        return {
+          channelId,
+          from: String(from),
+          to: String(to),
+          token: String(token),
+          balanceStroops: String(balance),
+          withdrawnStroops: String(withdrawn),
+          refundWaitingPeriodLedgers: Number(refundWaitingPeriod),
+          pinnedChannelCommit: PREPAID_SHOP_CHANNEL_COMMIT,
+          pinnedChannelWasmHash: PREPAID_SHOP_CHANNEL_WASM_HASH,
+          channelLicense: PREPAID_SHOP_CHANNEL_LICENSE,
+          reconciliationNote:
+            "On close(), unspent tokens return to the funder vault as untracked balance; call reconcile_direct_muxed_deposit to credit them back into the vault buckets.",
         };
       },
     };

@@ -352,4 +352,28 @@ describe("@parsec/cli argument parsing and commands", () => {
       runMppPay("http://localhost:8787/api/mpp/inference", 0.5, mockFetch)
     ).rejects.toThrow("no live USD estimate");
   });
+
+  it("warns on lookalike unlisted recipient via shared SDK helper in parsec check", async () => {
+    const supplier = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
+    const poison = "GBRP222222222222222222222222222222222222222222222222OX2H";
+    const out: string[] = [];
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          allowed: false,
+          recipient: poison,
+          errorCode: "ContractError #10",
+          errorName: "TreasuryError::RecipientNotAllowlisted",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as unknown as typeof fetch;
+    const code = await runCliCommand(
+      ["check", "2", "--to", poison, "--supplier", supplier, "--api", "http://127.0.0.1:8787"],
+      { log: (s) => out.push(s), error: () => undefined, fetchImpl }
+    );
+    expect(code).toBe(0);
+    expect(JSON.parse(out.join(""))).toMatchObject({
+      warning: "This looks like your supplier, but it is another address.",
+    });
+  });
 });

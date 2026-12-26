@@ -28,6 +28,7 @@ export * from "./stats.js";
 export * from "./fleet.js";
 export * from "./proofs.js";
 export * from "./ledger-check.js";
+export * from "./prepaid-shop.js";
 export type { PqKeypair, PqSignResult } from "./pq-payloads.js";
 export type { PolicyExport } from "./policy-export.js";
 

@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { Address, hash as sha256, xdr } from "@stellar/stellar-sdk";
+import { Address, StrKey, hash as sha256, xdr } from "@stellar/stellar-sdk";
 
 /*
  * Standalone (zero-dependency on @parsec/sdk) payload builders for the offline recovery
@@ -18,6 +18,13 @@ export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 
 /** `#[repr(u32)]` discriminants of `parsec_types::Bucket`. */
 export const BUCKET_IDS: Record<BucketName, number> = { ColdPq: 0, TaxReserve: 1, AgentHot: 2 };
+
+/** Returns `?vault=C...` only when it is a checksum-valid Stellar contract ID; ignores everything else. */
+export function validVaultParam(search: string): string | null {
+  const raw = new URLSearchParams(search).get("vault")?.trim() ?? "";
+  if (!raw || !/^C[A-Z2-7]{55}$/.test(raw)) return null;
+  return StrKey.isValidContract(raw) ? raw : null;
+}
 
 export function hexToBytes(hex: string): Uint8Array {
   const clean = hex.trim().replace(/^0x/, "");

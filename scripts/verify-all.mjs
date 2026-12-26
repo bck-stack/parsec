@@ -426,7 +426,7 @@ async function main() {
       const init = await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "verify-all", version: "1" } });
       assert(init.result?.capabilities?.tools, "initialize has no tools capability");
       const list = await call(2, "tools/list");
-      assert(list.result.tools.length === 10, `tools/list returned ${list.result.tools.length} tools`);
+      assert(list.result.tools.length === 11, `tools/list returned ${list.result.tools.length} tools`);
       assert(
         list.result.tools.some((t) => t.name === "parsec_execute_agent_spend" && t.annotations?.readOnlyHint === false),
         "parsec_execute_agent_spend missing or not marked as mutating"
@@ -439,7 +439,7 @@ async function main() {
       const blocked = await call(5, "tools/call", { name: "parsec_execute_agent_spend", arguments: { amountXlm: 20 } });
       const spend = blocked.result?.structuredContent;
       assert(spend?.executed === false && spend?.errorCode === "ContractError #13", `20 XLM agent spend not blocked with #13: ${JSON.stringify(spend)}`);
-      return `protocol ${init.result.protocolVersion}, 10 tools, decode #${decoded.result.structuredContent.muxedId} -> Vault Alpha, bad args -> -32602, execute 20 XLM -> #13 (not submitted)`;
+      return `protocol ${init.result.protocolVersion}, 11 tools, decode #${decoded.result.structuredContent.muxedId} -> Vault Alpha, bad args -> -32602, execute 20 XLM -> #13 (not submitted)`;
     });
 
     await check("6h. Signed webhook: emit, list, verify, tamper", async () => {

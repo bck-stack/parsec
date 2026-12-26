@@ -19,6 +19,7 @@ export type ServerKeyRole =
   | "open-key-refusals"
   | "open-key-own-tests"
   | "lifetimes"
+  | "auto-stop-cards"
   | `sender-${number}`
   | `open-key-${number}`;
 

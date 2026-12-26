@@ -41,7 +41,10 @@ const html = `<!doctype html>
     label { display: block; font-size: 12px; color: #94A3B8; }
     input, select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #090C12; color: #F4F1EA; font-family: ui-monospace, monospace; font-size: 12px; }
     button { margin-top: 16px; background: #F59E0B; color: #090C12; border: 0; border-radius: 8px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
-    pre { background: #090C12; border: 1px solid #263043; border-radius: 8px; padding: 14px; overflow: auto; font-size: 11px; color: #10B981; margin-top: 16px; max-height: 360px; }
+    button.secondary { background: transparent; color: #F4F1EA; border: 1px solid #334155; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    pre { background: #090C12; border: 1px solid #263043; border-radius: 8px; padding: 14px; overflow-y: auto; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-size: 11px; color: #10B981; margin-top: 16px; max-height: 360px; }
     #error { color: #EF4444; font-size: 12px; margin-top: 10px; }
   </style>
 </head>
@@ -80,7 +83,10 @@ const html = `<!doctype html>
         <label>Pinned WASM Hash (for detach) <input name="wasmHash" placeholder="64 hex chars" /></label>
         <label>Network Passphrase <input name="passphrase" value="Test SDF Network ; September 2015" /></label>
       </div>
-      <button type="submit">Sign Offline with ML-DSA</button>
+      <div class="actions">
+        <button type="submit">Sign Offline with ML-DSA</button>
+        <button type="button" id="copy-cli" class="secondary" disabled>Copy</button>
+      </div>
       <div id="error"></div>
     </form>
     <pre id="output">Signature output and stellar CLI command will appear here.</pre>

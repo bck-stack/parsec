@@ -74,6 +74,8 @@ export interface OpenKeyStatus {
   mostSpendableUsd: number;
   /** What handing the key in earns now: less than was set aside once somebody has spent with it. */
   rewardXlm: number;
+  /** Dollar value of `rewardXlm` at the current oracle price, or null when no price is available. */
+  rewardUsd: number | null;
   refused: { count: number; account: string };
   /** Today's keys are all handed in; the next one comes then. Null while the key above works. */
   nextKeyAt: string | null;
@@ -330,6 +332,7 @@ export function registerOpenKeyRoutes(
         { dailyCapsUsd: [OPEN_KEY_LIMITS.dailyUsd], agentBalanceUsd: price === null ? Number.POSITIVE_INFINITY : units(xlm?.agent_hot) * price + units(usdc?.agent_hot) },
       ]),
       rewardXlm: units(key?.reward?.earnedStroops),
+      rewardUsd: price === null ? null : units(key?.reward?.earnedStroops) * price,
       refused: { count, account: refusalAccounts[0]!.key.publicKey() },
       nextKeyAt: key?.revoked ? new Date(Date.now() + (rounds.check("round")?.retryAfterSecs ?? 0) * 1000).toISOString() : null,
     };

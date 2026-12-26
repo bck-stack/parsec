@@ -208,10 +208,14 @@ export abstract class Wallets extends Observer {
     return { txHash, explorerUrl: explorerTxUrl(txHash), cpuInstructions };
   }
 
-  public async readVaultGuardian(contractId: string): Promise<{ pkHashHex: string; nonce: string } | null> {
+  public async readVaultGuardian(contractId: string): Promise<{ pkHashHex: string; nonce: string; fleetManager: string | null } | null> {
     if (!(await this.runsCode(contractId, this.cfg.deployment.wasmHashes.treasury))) return null;
-    const state = await this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint }>(contractId, "get_state");
-    return { pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)), nonce: String(state.pq_nonce) };
+    const state = await this.rpcClient.readContractView<{ guardian: { pk_hash: Uint8Array }; pq_nonce: bigint; fleet_manager?: string | null }>(contractId, "get_state");
+    return {
+      pkHashHex: bytesToHex(new Uint8Array(state.guardian.pk_hash)),
+      nonce: String(state.pq_nonce),
+      fleetManager: state.fleet_manager ? String(state.fleet_manager) : null,
+    };
   }
 
   public async readSwitch(contractId: string): Promise<KillSwitchState | null> {
@@ -243,15 +247,35 @@ export abstract class Wallets extends Observer {
     return { hashHex: bytesToHex(new Uint8Array(card.hash)), stoppedAt: card.stopped_at ?? byAlarm };
   }
 
-  public async stopByCard(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }> {
-    const { stopCardId } = this.cfg.deployment.contracts;
+  public async stopByCard(owner: string, secretHex: string, cancelPendingOn?: string[]): Promise<{ txHash: string; explorerUrl: string }> {
+    const { stopCardId, batchId } = this.cfg.deployment.contracts;
+    const { treasury } = this.cfg.deployment.wasmHashes;
     if (!stopCardId) throw new Error("This deployment has no stop card contract");
-    const { txHash } = await this.submitForVisitor(
-      stopCardId,
-      "stop",
-      [Address.fromString(owner).toScVal(), xdr.ScVal.scvBytes(Buffer.from(secretHex, "hex"))],
-      `Stop card used for ${owner}`
-    );
+    const stopArgs = [Address.fromString(owner).toScVal(), xdr.ScVal.scvBytes(Buffer.from(secretHex, "hex"))];
+    const label = `Stop card used for ${owner}`;
+    const plain = () => this.submitForVisitor(stopCardId, "stop", stopArgs, label);
+    const candidates = cancelPendingOn ?? [];
+    if (batchId && candidates.length > 0) {
+      const ours = await Promise.all(candidates.map((id) => this.runsCode(id, treasury)));
+      const wallets = candidates.filter((_, i) => ours[i]);
+      if (wallets.length > 0) {
+        const calls = [batchedCall(stopCardId, "stop", stopArgs), ...wallets.map((id) => batchedCall(id, "cancel_pending", []))];
+        const payer = (await this.getSponsorKeypair()).publicKey();
+        try {
+          const { txHash } = await this.submitForVisitor(
+            batchId,
+            "run",
+            [Address.fromString(payer).toScVal(), xdr.ScVal.scvVec([]), xdr.ScVal.scvVec(calls)],
+            label
+          );
+          return { txHash, explorerUrl: explorerTxUrl(txHash) };
+        } catch (e) {
+          if (!(e instanceof Error && e.message.startsWith("Simulation failed"))) throw e;
+          console.warn(`[parsec-api] stopByCard without cancel_pending: ${e.message}`);
+        }
+      }
+    }
+    const { txHash } = await plain();
     return { txHash, explorerUrl: explorerTxUrl(txHash) };
   }
 

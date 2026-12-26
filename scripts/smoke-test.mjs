@@ -241,7 +241,7 @@ async function main() {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     const mcpBody = await mcpList.json();
-    assert(mcpList.status === 200 && mcpBody.result?.tools?.length === 10, "POST /mcp tools/list did not return 10 tools");
+    assert(mcpList.status === 200 && mcpBody.result?.tools?.length === 11, "POST /mcp tools/list did not return 11 tools");
     console.log(
       `  webhook: policy.cap_exceeded ${capAlert.signatureHeader.slice(0, 15)}... VALID; POST /mcp tools/list -> ${mcpBody.result.tools.length} tools`
     );
@@ -301,7 +301,7 @@ async function main() {
   }
 
   console.log(
-    "SMOKE TEST PASSED: HEAD /, /api/health, discovery docs + audit CSV + verify-p30-auth, /api/state (CPU > 0, live XLM + USDC price guard, sponsorPublicKey, pq_withdraw parity), simulate-spend 2 XLM allowed / 20 XLM #13, signed cap_exceeded webhook, POST /mcp 10 tools, /api/stats SHA-256 + telegram status, 402 challenge, red-team #13/#10/#4, stream + settle + reconcile across an API restart."
+    "SMOKE TEST PASSED: HEAD /, /api/health, discovery docs + audit CSV + verify-p30-auth, /api/state (CPU > 0, live XLM + USDC price guard, sponsorPublicKey, pq_withdraw parity), simulate-spend 2 XLM allowed / 20 XLM #13, signed cap_exceeded webhook, POST /mcp 11 tools, /api/stats SHA-256 + telegram status, 402 challenge, red-team #13/#10/#4, stream + settle + reconcile across an API restart."
   );
 }
 

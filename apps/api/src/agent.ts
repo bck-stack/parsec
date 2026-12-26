@@ -423,6 +423,8 @@ export function createVaultWallet(opts: {
   supplier: string;
   /** Sends refused payments anyway, so each refusal has a transaction. Without it they stay simulated. */
   refusals?: RefusalRecorder;
+  /** Told about every refused payment, with what the agent signed. The agent waits for it. */
+  onSignedRefusal?: (info: { vaultId: string; agent: string; recipient: string | null; transactionXdr: string; errorCode: number }) => Promise<void> | void;
   /** Allowed payments above this are not submitted. Unset for a visitor's own vault: there only the contract decides. */
   maxSubmitStroops?: bigint;
   fetchImpl?: typeof fetch;
@@ -437,10 +439,20 @@ export function createVaultWallet(opts: {
     return { requirements, ...(await createParsecX402Payment({ paymentRequired, requirements, vaultId, agent, rpcUrl, networkPassphrase })) };
   };
   /** The verdict on a payment that failed its simulation, with the failed transaction when it could be sent. */
-  const refused = async (payment: Pick<Awaited<ReturnType<typeof createParsecX402Payment>>, "payload" | "preflight">, said?: () => Promise<void>): Promise<AgentPayment> => {
+  const refused = async (
+    payment: Pick<Awaited<ReturnType<typeof createParsecX402Payment>>, "payload" | "preflight"> & { requirements?: { payTo?: string } },
+    said?: () => Promise<void>
+  ): Promise<AgentPayment> => {
     if (payment.preflight.ok) throw new Error("the payment was not refused");
     const { contractError, error } = payment.preflight;
     if (!contractError) return { status: "failed", reason: error.slice(0, 200) };
+    await opts.onSignedRefusal?.({
+      vaultId,
+      agent: agent.publicKey(),
+      recipient: payment.requirements?.payTo ?? null,
+      transactionXdr: transactionOf(payment.payload),
+      errorCode: contractError.code,
+    });
     await said?.();
     const probe = async () => {
       const small = await transfer(opts.supplier, PROBE_STROOPS);

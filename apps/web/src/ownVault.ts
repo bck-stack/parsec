@@ -34,6 +34,8 @@ export interface OwnVault {
   job?: "buyer" | "prices" | "invoices";
   perTxUsd: number;
   dailyUsd: number;
+  /** XLM of the savings set aside for whoever hands in the leaked key of the connected agent. */
+  rewardXlm?: number;
   /** How each deposit is divided between savings, reserve and agent. */
   split?: SplitPresetId;
   /** The same as the contract says, in basis points. The owner's signatures do not cover it, so the page compares. */
@@ -70,6 +72,8 @@ export interface Owner {
   /** Secret on the stop card. Whoever has it can stop the agents and do nothing else. */
   cardSecretHex?: string;
   vaults: OwnVault[];
+  /** The server uses the stop card by itself after a few refused payments. Missing while that is off. */
+  autoStop?: { refused: number; limit: number; stop: { txHash: string; explorerUrl: string; refused: number } | null };
   /** Contract ID of the wallet on screen. */
   selected: string;
   /** Newest first: what this key ordered, each with its transaction. */
@@ -91,7 +95,7 @@ export interface DeployParams {
   enabled: boolean;
 }
 
-export type Busy = "create" | "hide_rules" | "prove_limits" | "connect_agent" | "set_payees" | "test_xlm" | "collect" | "restore" | VaultAction["type"] | SwitchAction["type"] | null;
+export type Busy = "create" | "hide_rules" | "prove_limits" | "connect_agent" | "set_payees" | "test_xlm" | "collect" | "restore" | "auto_stop" | VaultAction["type"] | SwitchAction["type"] | null;
 
 interface Store {
   owner: Owner | null;
@@ -396,8 +400,61 @@ export function turnSwitch(frozen: boolean) {
     const secret = !frozen && killSwitch.stoppedByCard ? newCardSecret() : null;
     const action: SwitchAction = frozen ? { type: "freeze_all" } : { type: "resume_all", newCardHashHex: secret && cardHash(secret) };
     await orderSwitch(action, action, frozen ? "All agents stopped" : "All agents working again", { frozen, stoppedByCard: false }, { cancelPendingOn: walletIds() });
-    if (secret) patchOwner({ cardSecretHex: secret });
+    if (secret) {
+      patchOwner({ cardSecretHex: secret });
+      await lookAtAutoStop();
+    }
   });
+}
+
+interface AutoStopAnswer {
+  active: boolean;
+  vaultIds?: string[];
+  threshold?: number;
+  recentRefusals?: number;
+  triggered: { txHash: string; explorerUrl: string; refusalCount: number } | null;
+}
+
+async function leaveCard(owner: Owner): Promise<AutoStopAnswer> {
+  const { res, body } = await postJson<AutoStopAnswer>("/api/auto-stop", { owner: owner.killSwitch.contractId, vaultIds: walletIds(), agent: owner.vaults[0]!.agent, cardSecretHex: owner.cardSecretHex });
+  if (!res.ok) throw new Error(body.error ?? `The server did not take the card (HTTP ${res.status})`);
+  return body;
+}
+
+/** Leaves the stop card with the server, which uses it after three refused payments in an hour, or takes it back. */
+export function turnAutoStop(on: boolean) {
+  return run("auto_stop", async () => {
+    const owner = store.owner!;
+    if (on) {
+      const { threshold = 3, recentRefusals = 0 } = await leaveCard(owner);
+      patchOwner({ autoStop: { limit: threshold, refused: recentRefusals, stop: null } });
+      return;
+    }
+    const res = await fetch(`/api/auto-stop/${owner.killSwitch.contractId}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ cardSecretHex: owner.cardSecretHex }) });
+    // 404: the server has forgotten the card already.
+    if (!res.ok && res.status !== 404) throw new Error(`The server did not give the card back (HTTP ${res.status})`);
+    patchOwner({ autoStop: undefined });
+  });
+}
+
+/**
+ * Reads what the server counted, before and after an agent acts. A server that has started again
+ * knows no card any more, and one with fewer wallets does not watch the new one: it gets the card again.
+ */
+export async function lookAtAutoStop(): Promise<void> {
+  const owner = store.owner;
+  if (!owner?.autoStop || !owner.cardSecretHex) return;
+  let seen = await fetch(`/api/auto-stop/${owner.killSwitch.contractId}`).then((r) => (r.ok ? (r.json() as Promise<AutoStopAnswer>) : null));
+  if (!seen) throw new Error("The server did not say whether it still watches your agents");
+  const { triggered } = seen;
+  if (triggered && triggered.txHash !== owner.autoStop.stop?.txHash) {
+    patchOwner({ autoStop: { ...owner.autoStop, refused: triggered.refusalCount, stop: { txHash: triggered.txHash, explorerUrl: triggered.explorerUrl, refused: triggered.refusalCount } } });
+    addLog({ label: `Stopped after ${triggered.refusalCount} refused payments`, txHash: triggered.txHash, explorerUrl: triggered.explorerUrl });
+    return refreshVault();
+  }
+  if (owner.killSwitch.stoppedByCard) return;
+  if (!seen.active || walletIds().some((id) => !seen!.vaultIds?.includes(id))) seen = await leaveCard(owner);
+  patchOwner({ autoStop: { limit: seen.threshold ?? owner.autoStop.limit, refused: seen.recentRefusals ?? 0, stop: null } });
 }
 
 /** A new stop card. The old one stops working with it. */
@@ -409,6 +466,7 @@ export function replaceCard() {
     const card = { contractId: params.stopCardId, hashHex: cardHash(secret) };
     await orderSwitch({ type: "set_card", card }, { type: "set_card", cardHashHex: card.hashHex }, "New stop card made", {});
     patchOwner({ cardSecretHex: secret });
+    await lookAtAutoStop();
   });
 }
 
@@ -503,13 +561,22 @@ export function hideRules(hide: boolean) {
 /** Makes a key for an agent the visitor runs somewhere else and registers it with the wallet's rules. */
 export function connectOwnAgent() {
   return run("connect_agent", async () => {
-    const { vault } = current();
+    const { vault, params } = current();
     const ownAgentSecret = Keypair.random().secret();
-    const joined = { ...vault, ownAgentSecret };
+    const agent = Keypair.fromSecret(ownAgentSecret).publicKey();
     const label = "Your agent connected";
-    const hidden = vault.hidden ? await setHiddenRules(joined, vault, label) : null;
-    if (!hidden) await setRules(Keypair.fromSecret(ownAgentSecret).publicKey(), vault, null, label);
-    patchVault(vault.contractId, { ownAgentSecret, hidden });
+    if (vault.hidden) {
+      const contractId = params.hiddenLimitsId;
+      if (!contractId) throw new Error("This API has no contract for hidden limits");
+      const expiresAt = policyEnd();
+      const { rootHex } = vault.hidden;
+      const policy = policyOf({ agent, allowlist: [], perTxUsd: 0, dailyUsd: 0, hidden: { contractId, rootHex } }, expiresAt);
+      await orderWallet({ type: "set_limits", policy }, { type: "set_hidden_limits", agent, rootHex, expiresAt: expiresAt.toString() }, label);
+      patchVault(vault.contractId, { ownAgentSecret });
+      return;
+    }
+    await setRules(agent, vault, null, label);
+    patchVault(vault.contractId, { ownAgentSecret });
   });
 }
 
@@ -523,7 +590,8 @@ export function setLeakReward(xlm: string) {
     await orderWallet(
       { type: "leak_reward", agent, tokenId: params.xlmSacId, amountStroops },
       { type: "leak_reward", agent, asset: "XLM", amountStroops: amountStroops.toString() },
-      amountStroops ? `${xlm} XLM set aside for a finder` : "Reward taken back"
+      amountStroops ? `${xlm} XLM set aside for a finder` : "Reward taken back",
+      { rewardXlm: Number(xlm) }
     );
     await refreshVault();
   });

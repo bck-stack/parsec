@@ -156,6 +156,19 @@ export const PARSEC_MCP_TOOLS: readonly McpToolSpec[] = [
     inputs: [],
     mutating: false,
   },
+  {
+    name: "parsec_prepaid_shop_status",
+    description: "Reads from the ledger what a prepaid channel to a shop (an unmodified one-way-channel contract) holds, who opened it, and what the shop has collected.",
+    inputs: [
+      {
+        name: "channelId",
+        type: "string",
+        required: true,
+        description: "Deployed one-way-channel contract ID (C...)",
+      },
+    ],
+    mutating: false,
+  },
 ];
 
 export interface CliCommandSpec {

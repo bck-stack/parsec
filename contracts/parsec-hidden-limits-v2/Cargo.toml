@@ -1,0 +1,19 @@
+[package]
+name = "parsec-hidden-limits-v2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+parsec-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+parsec-stop-card = { path = "../parsec-stop-card" }
+parsec-kill-switch = { path = "../parsec-kill-switch" }
+ml-dsa = { workspace = true }
+ed25519-dalek = "2.1.1"

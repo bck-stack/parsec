@@ -90,7 +90,12 @@ export function AddressCheck({ state, onBack, onProtect }: { state: ParsecState 
   const [address, setAddress] = useState(() => new URLSearchParams(window.location.search).get("address") ?? "");
   const [agent, setAgent] = useState(() => new URLSearchParams(window.location.search).get("agent") ?? "");
   const [net, setNet] = useState<Net>("testnet");
-  const [seen, setSeen] = useState<{ address: string; net: Net; view: AddressView } | null>(null);
+  const [seen, setSeen] = useState<{
+    address: string;
+    net: Net;
+    view: AddressView;
+    warning?: { showWarning: boolean; isDemoAddress: boolean; message: string | null } | null;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -103,6 +108,12 @@ export function AddressCheck({ state, onBack, onProtect }: { state: ParsecState 
     if (target.startsWith("C") && !state?.wasmHashes) return setError("Still loading the list of Parsec's contracts. Try again in a moment.");
     setBusy(true);
     try {
+      const warningPromise =
+        on === "testnet"
+          ? fetch(`/api/warnings/${encodeURIComponent(target)}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          : Promise.resolve(null);
       const view = target.startsWith("G")
         ? await readAccount(target, on === "public" ? STELLAR_PUBLIC.horizonUrl : STELLAR_TESTNET.horizonUrl)
         : await readContract(
@@ -118,7 +129,8 @@ export function AddressCheck({ state, onBack, onProtect }: { state: ParsecState 
             },
             key || undefined
           );
-      setSeen({ address: target, net: on, view });
+      const warning = (await warningPromise) as { showWarning: boolean; isDemoAddress: boolean; message: string | null } | null;
+      setSeen({ address: target, net: on, view, warning });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Stellar's server gave no answer");
     } finally {
@@ -212,6 +224,14 @@ export function AddressCheck({ state, onBack, onProtect }: { state: ParsecState 
               <p key={l}>{l}</p>
             ))}
           </div>
+          {seen.warning && (seen.warning.showWarning || seen.warning.isDemoAddress) && seen.warning.message && (
+            <p
+              className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              data-testid="address-propagating-warning"
+            >
+              {seen.warning.message}
+            </p>
+          )}
           {seen.view.kind === "account" && (
             <ul className="mt-4 divide-y divide-slate-800/70 text-sm">
               {seen.view.keys.map((k) => (

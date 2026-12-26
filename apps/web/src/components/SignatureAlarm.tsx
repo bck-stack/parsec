@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Keypair } from "@stellar/stellar-sdk";
 import { ALARM_SENTENCE, bytesToHex, nobodysKeys, signDrill } from "@parsec/sdk/browser";
+import type { UiMode } from "../copy.js";
 import { contractUrl, formatInt, shortHash, txUrl } from "../format.js";
 
 interface Alarm {
@@ -38,12 +39,25 @@ function KeyRow({ name, onLedger, made }: { name: string; onLedger: string; made
 }
 
 /** `/?view=alarm`: two keys nobody has, and what happens on the day somebody signs with one. */
-export function SignatureAlarm({ onBack }: { onBack: () => void }) {
+export function SignatureAlarm({ mode = "plain", onBack }: { mode?: UiMode; onBack: () => void }) {
+  const plain = mode === "plain";
   const [alarm, setAlarm] = useState<(Alarm & { drill: Drill | null }) | null>(null);
   const [made] = useState(nobodysKeys);
   const [busy, setBusy] = useState(false);
+  const [drillStep, setDrillStep] = useState<string | null>(null);
+  const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [raisedTx, setRaisedTx] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsed(0);
+      return;
+    }
+    const t0 = Date.now();
+    const t = setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [busy]);
 
   const load = useCallback(async () => {
     const res = await fetch("/api/alarm");
@@ -67,17 +81,21 @@ export function SignatureAlarm({ onBack }: { onBack: () => void }) {
     setError(null);
     try {
       // The drill pays no reward, so any address may be the finder.
+      setDrillStep("1/3 Signing with the drill key in this browser");
       const finder = Keypair.random().publicKey();
       const signatureHex = bytesToHex(signDrill({ networkPassphrase: PASSPHRASE, contractId: drill.contractId, finder }));
+      setDrillStep("2/3 Sending the alarm transaction to Stellar Testnet");
       const res = await fetch("/api/alarm/drill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ finder, signatureHex }) });
       const body = await res.json();
       if (!res.ok && res.status !== 409) throw new Error(body.error ?? `HTTP ${res.status}`);
       if (body.txHash) setRaisedTx(body.txHash);
+      setDrillStep("3/3 Checking whether the wallet now refuses payments");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The drill did not go through");
     } finally {
       setBusy(false);
+      setDrillStep(null);
     }
   };
 
@@ -135,14 +153,25 @@ export function SignatureAlarm({ onBack }: { onBack: () => void }) {
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3">
             <button type="button" disabled={busy || drillOn} onClick={() => void raise()} data-testid="raise-drill" className="rounded-xl bg-[#EF4444] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#EF4444]/90 disabled:opacity-50">
-              {busy ? "Raising the alarm..." : drillOn ? "The drill is on" : "Sign with the drill key"}
+              {busy ? (drillStep ?? "Raising the alarm...") : drillOn ? "The drill is on" : "Sign with the drill key"}
             </button>
             <p className="min-w-0 text-sm text-slate-200" aria-live="polite" data-testid="drill-payment">
               A payment of {drill.trialXlm} XLM from the wallet would be{" "}
               {drill.payment === null ? "..." : drill.payment.allowed ? <strong className="text-[#10B981]">allowed</strong> : <strong className="text-[#EF4444]">refused</strong>}
-              {drill.payment && !drill.payment.allowed && <span className="mono-tabular text-xs text-slate-400"> {drill.payment.errorName}</span>}
+              {drill.payment && !drill.payment.allowed && (
+                plain ? (
+                  <span className="text-slate-400"> because the alarm stopped the wallet</span>
+                ) : (
+                  <span className="mono-tabular text-xs text-slate-400"> {drill.payment.errorName}</span>
+                )
+              )}
             </p>
           </div>
+          {busy && drillStep && (
+            <p className="mt-2 text-xs text-slate-300" aria-live="polite" data-testid="drill-step">
+              {drillStep} ({elapsed} s)
+            </p>
+          )}
           {drillOn && drill.quietAt !== null && <p className="mt-3 text-sm text-slate-400">Quiet again in ledger {formatInt(drill.quietAt)}, now at {formatInt(drill.latestLedger)}.</p>}
           {raisedTx && (
             <a className="mt-3 inline-block text-sm text-[#F59E0B] underline" href={txUrl(raisedTx)} target="_blank" rel="noreferrer">

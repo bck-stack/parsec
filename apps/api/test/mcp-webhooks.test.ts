@@ -190,11 +190,11 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
     expect(res.body).toEqual({ jsonrpc: "2.0", id: "p-1", result: {} });
   });
 
-  it("lists all 10 shared-catalog tools with JSON Schemas", async () => {
+  it("lists all 11 shared-catalog tools with JSON Schemas", async () => {
     const res = await request(createApp({ config: CONFIG, relay: relay() })).post("/mcp").send(rpc("tools/list"));
     const tools = res.body.result.tools as Array<{ name: string; inputSchema: { type: string; required: string[]; properties: Record<string, Record<string, unknown>> } }>;
     expect(tools.map((t) => t.name)).toEqual(PARSEC_MCP_TOOLS.map((t) => t.name));
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(11);
     const execute = res.body.result.tools.find((t: { name: string }) => t.name === "parsec_execute_agent_spend");
     expect(execute.annotations).toMatchObject({ readOnlyHint: false });
     expect(execute.inputSchema.properties.amountXlm).toMatchObject({ type: "number", minimum: 0.001, maximum: 50 });
@@ -334,7 +334,7 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
       .send(rpc("tools/call", { name: "parsec_drain_vault", arguments: {} }));
     expect(res.body.error.code).toBe(JSONRPC_INVALID_PARAMS);
     expect(res.body.error.message).toBe("Unknown tool: parsec_drain_vault");
-    expect(res.body.error.data.availableTools).toHaveLength(10);
+    expect(res.body.error.data.availableTools).toHaveLength(11);
   });
 
   it("returns an isError tool result when the tool itself fails", async () => {
@@ -408,7 +408,7 @@ describe("remote Streamable HTTP MCP (POST /mcp)", () => {
     expect(meta.status).toBe(200);
     expect(meta.body.transport).toBe("streamable-http");
     expect(meta.body.endpoint).toBe("http://parsec.example:8799/mcp");
-    expect(meta.body.tools).toHaveLength(10);
+    expect(meta.body.tools).toHaveLength(11);
     expect(meta.body.quickTest).toContain("curl -s -X POST http://parsec.example:8799/mcp");
     expect(meta.body.clientConfig.mcpServers.parsec).toEqual({ type: "http", url: "http://parsec.example:8799/mcp" });
     const sse = await request(app).get("/mcp").set("accept", "text/event-stream");

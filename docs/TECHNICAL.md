@@ -302,7 +302,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 254 Rust tests (101 treasury, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 9 stop card, 9 dollar policy, 4 batch, 3 hidden limits, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 704 TypeScript tests (207 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 358 `@parsec/api`, 78 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 25/25 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 725 TypeScript tests (212 `@parsec/sdk`, 32 `@parsec/cli`, 25 `@parsec/mcp`, 367 `@parsec/api`, 84 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:
@@ -336,7 +336,7 @@ parsec fleet status
 
 `pnpm build` packs the server into that file (`scripts/build-mcp-package.mjs`), so nothing has to be cloned or built. Add `PARSEC_VAULT_ID` and `PARSEC_AGENT_SECRET` and the local server gains three more tools for your own vault: `parsec_wallet` (limits, balance, frozen or not), `parsec_buy` (request, 402, signed payment, answer) and `parsec_hire_helper` (a share of the budget for another agent, with a key of its own). The hosted `/mcp` never offers them, because it would need the key.
 
-The same 10 tools are available remotely at `POST /mcp` (`{"type": "http", "url": "<origin>/mcp"}`). `parsec_execute_agent_spend` is the only tool that can submit a transaction (`readOnlyHint: false`). `pnpm demo:mcp` runs a real MCP client against the built server.
+The same 11 tools are available remotely at `POST /mcp` (`{"type": "http", "url": "<origin>/mcp"}`). `parsec_execute_agent_spend` is the only tool that can submit a transaction (`readOnlyHint: false`). `pnpm demo:mcp` runs a real MCP client against the built server.
 
 ## Appendix: Integrations
 

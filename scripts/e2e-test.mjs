@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { deployedCount } from "./lib/ttl-targets.mjs";
+import { checkMobileViewports } from "./lib/viewport-check.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const API_DIST = path.join(ROOT, "apps/api/dist");
@@ -24,7 +25,7 @@ const LIVE_RUNS = path.join(ROOT, "deployments/live-runs.json");
 const WEB_ASSETS = path.join(ROOT, "apps/web/dist/assets");
 const MIN_RECORDED_RUNS = 15;
 const CDN_HOST_RE = /(unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|ajax\.googleapis\.com|fonts\.googleapis\.com|esm\.sh|skypack\.dev)/i;
-const EXPECTED_TOOLS = 10;
+const EXPECTED_TOOLS = 11;
 
 const results = [];
 
@@ -387,6 +388,23 @@ async function main() {
       assert(rec.status === 200 && rec.headers.get("x-frame-options") === "DENY", `recovery HTTP ${rec.status}`);
       assert(recCsp.startsWith("default-src 'none'") && recCsp.endsWith("frame-ancestors 'none'"), recCsp);
       return "SPA frame-ancestors Telegram, /recovery DENY + default-src 'none'";
+    });
+
+    await check("Mobile and tablet viewports (360, 390, 768 px) have zero horizontal overflow", async () => {
+      const routes = [
+        "/",
+        "/?tg=1",
+        "/?view=stats",
+        "/?view=check",
+        "/?view=address",
+        "/?view=protect",
+        "/?view=alarm",
+        "/?view=card",
+        "/?view=tools",
+        "/recovery",
+      ];
+      const out = await checkMobileViewports(base, routes, [360, 390, 768]);
+      return `${out.checked} checks across ${out.routes} views (${out.widths.join("/")} px), 0 overflow`;
     });
   } finally {
     await api.close();

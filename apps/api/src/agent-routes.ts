@@ -37,6 +37,7 @@ export interface AgentRouteDeps {
   recordSession: (entry: Omit<AuditRecord, "source" | "timestamp" | "explorerUrl">) => void;
   onBlocked: () => void;
   onPaid: () => void;
+  onSignedRefusal?: (info: { vaultId: string; agent: string; recipient: string | null; transactionXdr: string; errorCode: number }) => Promise<void> | void;
 }
 
 /** Limits of the live agent: per visitor, per day, and at the same time. */
@@ -81,6 +82,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       facilitator: deps.getFacilitator()!,
       supplier: merchant!,
       refusals,
+      onSignedRefusal: deps.onSignedRefusal,
       maxSubmitStroops,
     });
 

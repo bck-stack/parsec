@@ -15,6 +15,7 @@ export interface OpenKey {
   holdings: { xlm: number; usdc: number; usd: number | null };
   mostSpendableUsd: number;
   rewardXlm: number;
+  rewardUsd?: number | null;
   refused: { count: number; account: string };
   /** When the next key comes, while the current one is dead and the day's keys are used up. */
   nextKeyAt?: string | null;
@@ -76,8 +77,14 @@ export async function readFoundKey(vaultId: string, agent: string): Promise<Foun
 
 /** The wallet and the key in whatever text somebody found: a settings file, a log, a chat. */
 export function keyIn(text: string): { vaultId: string; agentSecret: string } | null {
-  const vaultId = text.match(/\bC[A-Z2-7]{55}\b/g)?.find((c) => StrKey.isValidContract(c));
-  const agentSecret = text.match(/\bS[A-Z2-7]{55}\b/g)?.find((s) => StrKey.isValidEd25519SecretSeed(s));
+  const namedVault = /PARSEC_VAULT_ID["'\s:=]+(C[A-Z2-7]{55})\b/.exec(text)?.[1];
+  const namedSecret = /PARSEC_AGENT_SECRET["'\s:=]+(S[A-Z2-7]{55})\b/.exec(text)?.[1];
+  const vaultId =
+    (namedVault && StrKey.isValidContract(namedVault) ? namedVault : null) ??
+    text.match(/\bC[A-Z2-7]{55}\b/g)?.find((c) => StrKey.isValidContract(c));
+  const agentSecret =
+    (namedSecret && StrKey.isValidEd25519SecretSeed(namedSecret) ? namedSecret : null) ??
+    text.match(/\bS[A-Z2-7]{55}\b/g)?.find((s) => StrKey.isValidEd25519SecretSeed(s));
   return vaultId && agentSecret ? { vaultId, agentSecret } : null;
 }
 

@@ -111,6 +111,7 @@
 - GET /api/leaked-keys/:vaultId/:agent: whether that key is still in use at that wallet, the reward (XLM) that handing it in earns now, and what was set aside. People do it at /?view=found
 - POST /api/leaked-keys {vaultId, agent, finder, signatureHex}: hand in a leaked agent key of any Parsec wallet. The key stops working, the finder gets the reward its owner set aside
 - POST /api/vaults/custom/:contractId/deposits: add test money, or credit money sent straight to the vault address
+- GET /api/warnings/:address: read-only informational count of distinct owners whose agents received signed #10 (RecipientNotAllowlisted) refusals on this address, alongside distinct approvals (shown only at >= 3 distinct owners; demo stranger address marked separately)
 - GET /api/audit-log: deployment proofs, API session events, and recent Soroban contract events for Vault Alpha and Fleet Manager
 - GET /api/audit-log.csv: the same audit trail as CSV
 - GET /api/recovery-html: zero-CDN offline ML-DSA recovery signer (download)
@@ -136,7 +137,7 @@ POST <origin>/mcp accepts JSON-RPC 2.0: initialize, notifications/initialized, p
 - Generic client config: {"mcpServers": {"parsec": {"type": "http", "url": "http://127.0.0.1:8787/mcp"}}}
 
 ## MCP server (@parsec/mcp, local stdio)
-Start: npx -y https://parsec-treasury.onrender.com/parsec-mcp.tgz with PARSEC_API_URL set to the API origin. With PARSEC_VAULT_ID and PARSEC_AGENT_SECRET it adds parsec_wallet (limits and balance of your own vault), parsec_buy (pays an x402 resource from it) and parsec_hire_helper (gives another key part of your own budget). Both transports expose the same 10 tools from one shared catalog. Only parsec_execute_agent_spend can submit a transaction (readOnlyHint false).
+Start: npx -y https://parsec-treasury.onrender.com/parsec-mcp.tgz with PARSEC_API_URL set to the API origin. With PARSEC_VAULT_ID and PARSEC_AGENT_SECRET it adds parsec_wallet (limits and balance of your own vault), parsec_buy (pays an x402 resource from it) and parsec_hire_helper (gives another key part of your own budget). Both transports expose the same 11 tools from one shared catalog. Only parsec_execute_agent_spend can submit a transaction (readOnlyHint false).
 - parsec_network_status: ledger, contract IDs, fleet lockdown state
 - parsec_create_muxed_address {contractId, muxedId}: encode a CAP-84 W... address
 - parsec_decode_muxed_address {wAddress}: decode a W... address into C... contract, u64 ID, and target vault
@@ -147,6 +148,7 @@ Start: npx -y https://parsec-treasury.onrender.com/parsec-mcp.tgz with PARSEC_AP
 - parsec_execute_agent_spend {amountXlm, recipient?}: live on-chain agent_spend within the USD cap (SUCCESS txHash), or the exact on-chain block (for example #13) with nothing submitted
 - parsec_verify_p30_auth: live re-verification of the __check_auth proof
 - parsec_fleet_status: fleet status and vault list
+- parsec_prepaid_shop_status {channelId}: what a prepaid channel to a shop holds, and what the shop has collected
 
 ## CLI (@parsec/cli, binary "parsec")
 - parsec keygen --alg ml-dsa-44|ml-dsa-65|ml-dsa-87 [--seed <64-hex>]
@@ -192,7 +194,7 @@ Start: npx -y https://parsec-treasury.onrender.com/parsec-mcp.tgz with PARSEC_AP
 Recording-mode simulation of a call authorized by a CAP-85 ExternalRef custom account (Vault Alpha) fails with HostError: Error(Context, InternalError), host.0.storage.try_borrow_mut failed. scripts/prove-p30-bug-controls.mjs isolates the cause live (deployments/p30-bug-controls.json, ledger 6,438,536): the same XLM SAC.approve recorded against a standalone parsec-treasury deployed as a normal Wasm executable (CBWMB4SX24RN2RMIOQPEIULYSCSOCG5KJUYOZHIK7RMNSGTL5G65U3JG) succeeds (Control A), and the ExternalRef Vault Alpha itself runs deposit_muxed (a G... account authorizes) and get_state in recording mode (Control B). The failure needs an ExternalRef executable that authorizes itself as a CustomAccount. Building the SorobanAuthorizationEntry explicitly and simulating in enforcing mode runs ParsecTreasury __check_auth correctly. POST /api/demo/verify-p30-auth re-checks the recorded proof and the bug live; without the offline vault guardian seed the fresh enforcing simulation is reported as SKIPPED, not FAILED.
 
 ## Test results
-- 254 Rust tests (`cargo test --workspace`), 661 TypeScript tests (`pnpm test`: 199 sdk, 31 cli, 25 mcp, 333 api, 68 web component tests, 5 circuit), 24/24 E2E checks (`pnpm test:e2e`) and 25/25 read-only checks (`pnpm verify:live`)
+- 265 Rust tests (`cargo test --workspace`), 725 TypeScript tests (`pnpm test`: 212 sdk, 32 cli, 25 mcp, 367 api, 84 web component tests, 5 circuit), 26/26 E2E checks (`pnpm test:e2e`) and 25/25 read-only checks (`pnpm verify:live`)
 - Optimized WASM sizes (stellar contract build): treasury 63,113 B, lockdown 32,425 B, killSwitch 24,520 B, channel 24,469 B, usdPolicy 23,170 B, priceGuard 18,351 B, fleetManager 18,239 B, stopCard 17,957 B, hiddenLimits 6,635 B, chainlinkAdapter 3,552 B, redstoneAdapter 3,545 B, batch 2,039 B
 
 ## Development timeline

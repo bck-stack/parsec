@@ -237,6 +237,29 @@ describe("/api/stop-cards/:owner", () => {
     expect((await request(app).get(`/api/stop-cards/${SWITCH.contractId}`)).body.card).toEqual({ hashHex: CARD_HASH, stoppedAt: null });
   });
 
+  it("batches cancel_pending only for wallets that actually have an open approval", async () => {
+    const readVaultGuardian = vi.fn(async () => ({ pkHashHex: guardian.pkHashHex, nonce: "0", fleetManager: SWITCH.contractId }));
+    const { app, stopByCard } = setup({ readVaultGuardian });
+    const validUntil = BigInt(Math.floor(Date.now() / 1000) + 900);
+    const payment = { agent: payee, to: payee, tokenId: XLM, amountStroops: 10_000_000n, validUntil };
+    const { message } = buildVaultAction({
+      networkPassphrase: NETWORK,
+      contractId: WALLET.contractId,
+      nonce: 0n,
+      action: { type: "approve_payment", payment },
+    });
+    const sig = bytesToHex(signPqAction(guardian.secretKey, "ml-dsa-65", message).signature);
+    const approveRes = await request(app).post(`/api/vaults/custom/${WALLET.contractId}/actions`).send({
+      nonce: "0",
+      guardianPublicKeyHex: bytesToHex(guardian.publicKey),
+      signatureHex: sig,
+      action: { type: "approve_payment", agent: payee, to: payee, asset: "XLM", amountStroops: "10000000", validUntil: validUntil.toString() },
+    });
+    expect(approveRes.status).toBe(200);
+    expect((await stop(app, CARD_SECRET)).status).toBe(200);
+    expect(stopByCard).toHaveBeenCalledWith(SWITCH.contractId, CARD_SECRET, [WALLET.contractId]);
+  });
+
   it("sends nothing for a replaced card, a used one or an address without one", async () => {
     const { app, stopByCard } = setup();
     expect((await stop(app, "22".repeat(32))).status).toBe(403);

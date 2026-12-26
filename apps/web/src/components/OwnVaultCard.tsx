@@ -15,7 +15,7 @@ import {
   replaceCard,
   selectVault,
   setSharedCap,
-  turnSwitch,
+  turnAutoStop, turnSwitch,
   useOwnVault,
   withdrawSavings,
 } from "../ownVault.js";
@@ -23,6 +23,7 @@ import { SPLIT_PRESETS } from "@parsec/sdk/browser";
 import { downloadKey, keyText } from "../keyFile.js";
 import { isTelegramMiniApp } from "../telegramWebApp.js";
 import { ConnectAgent } from "./ConnectAgent.js";
+import { AddressNote } from "./AddressNote.js";
 import { useCardWatch } from "../useCardWatch.js";
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
@@ -87,6 +88,33 @@ function StopCard({ owner, stopCardId }: { owner: Owner; stopCardId: string }) {
   );
 }
 
+/** The stop that nobody has to press. */
+function AutoStop({ owner }: { owner: Owner }) {
+  const { busy } = useOwnVault();
+  const { autoStop } = owner;
+  if (autoStop?.stop && owner.killSwitch.frozen) {
+    return (
+      <p className="text-sm text-slate-200" data-testid="auto-stopped">
+        Your agents tried {autoStop.stop.refused} payments that you do not allow, so the card stopped all of them.{" "}
+        <a className="text-[#F59E0B] underline" href={autoStop.stop.explorerUrl} target="_blank" rel="noreferrer">
+          See the stop on Stellar
+        </a>
+      </p>
+    );
+  }
+  return (
+    <label className="flex items-start gap-2 border-t border-slate-800 pt-3 text-sm text-slate-200">
+      <input type="checkbox" className="mt-1 accent-[#F59E0B]" checked={Boolean(autoStop)} disabled={busy !== null || owner.killSwitch.frozen} onChange={(e) => void turnAutoStop(e.target.checked)} data-testid="auto-stop" />
+      <span>
+        Stop them automatically after 3 refused payments in one hour
+        <span className="block text-xs leading-relaxed text-slate-400" data-testid="auto-stop-count">
+          {autoStop ? `On. ${autoStop.refused} of ${autoStop.limit} so far.` : "This server then keeps your stop card, sealed, and uses it. A card can only stop, never pay."}
+        </span>
+      </span>
+    </label>
+  );
+}
+
 /** What all wallets may spend together. Each one keeps its own limits below it. */
 function SharedCap({ owner }: { owner: Owner }) {
   const { busy } = useOwnVault();
@@ -147,6 +175,7 @@ export function KillSwitch({ owner, plain }: { owner: Owner; plain: boolean }) {
         </a>
       </p>
       {params?.stopCardId && <StopCard owner={owner} stopCardId={params.stopCardId} />}
+      {params?.stopCardId && owner.cardSecretHex && <AutoStop owner={owner} />}
       <SharedCap owner={owner} />
     </div>
   );
@@ -218,6 +247,7 @@ function Payees({ vault, supplier, seller }: { vault: OwnVault; supplier: string
           {busy === "set_payees" ? "Signing..." : "Sign"}
         </button>
       </form>
+      <AddressNote address={adding} />
       <p className="text-xs text-slate-400">An M... address is one customer number of an account, at an exchange for example. Then only that number can be paid, and it takes the place of the plain address.</p>
     </Section>
   );

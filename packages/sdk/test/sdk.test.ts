@@ -16,10 +16,12 @@ import {
   encodeSubAccountAddress,
   extractCpuInstructions,
   extractTransactionFee,
+  findLookalikeAddress,
   generatePqKeypair,
   hexToBytes,
   i128ToBeBytes,
   isValidMuxedContract,
+  lookalikeRecipientWarning,
   parseContractErrorCode,
   parseSubAccountAddress,
   pqKeyCommitment,
@@ -382,6 +384,18 @@ describe("@parsec/sdk helpers and Soroban ScVal builders", () => {
     expect(decodeContractError(999, "GuardError").domain).toBe("Unknown");
   });
 
+  it("warns when a refused unlisted recipient shares the first 4 and last 4 characters with an approved address", () => {
+    const supplier = "GABC222222222222222222222222222222222222222222222222XYZ9";
+    const poison = "GABC999999999999999999999999999999999999999999999999XYZ9";
+    const unrelated = "GDEF999999999999999999999999999999999999999999999999ABCD";
+    expect(findLookalikeAddress(poison, [supplier])).toBe(supplier);
+    expect(lookalikeRecipientWarning(poison, [supplier])).toBe(
+      "This looks like your supplier, but it is another address."
+    );
+    expect(lookalikeRecipientWarning(supplier, [supplier])).toBeNull();
+    expect(lookalikeRecipientWarning(unrelated, [supplier])).toBeNull();
+  });
+
   it("builds the canonical sorted AgentPolicy ScMap", () => {
     const agent = Keypair.random().publicKey();
     const val = buildAgentPolicyScVal({
@@ -500,5 +514,10 @@ describe("@parsec/sdk pq_withdraw payload parity (Rust to_xdr layout)", () => {
     });
     const bucketIdx = signed.invokeArgs.indexOf("--bucket");
     expect(signed.invokeArgs[bucketIdx + 1]).toBe("2");
+
+    expect(recovery.validVaultParam(`?vault=${SAMPLE_CONTRACT}`)).toBe(SAMPLE_CONTRACT);
+    expect(recovery.validVaultParam("?vault=<script>alert(1)</script>")).toBeNull();
+    expect(recovery.validVaultParam(`?vault=C${"A".repeat(55)}`)).toBeNull();
+    expect(recovery.validVaultParam(`?vault=${G_RECIPIENT}`)).toBeNull();
   }, 30_000);
 });

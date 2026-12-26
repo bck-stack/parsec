@@ -449,7 +449,7 @@ describe("Telegram command replies (no live token)", () => {
     expect(r.text).toContain("Ledger <code>6,390,000</code>, protocol <code>30</code>");
     expect(r.text).toContain("Alpha      26.83  18.728 / 5.408 / 2.694");
     expect(r.text).toContain("Beta           -  balances unavailable");
-    expect(r.text).toContain("1 XLM is <code>$0.1111</code> (Reflector)");
+    expect(r.text).toContain("1 XLM is <code>$0.1111</code> (2 of 3 oracles: Reflector, RedStone, Chainlink)");
     const locked = await buildTelegramReply(
       "/fleet",
       deps({ getState: async () => ({ latestLedger: 1, protocolVersion: 30, fleet: { lockdownActive: true }, vaults: [] }) })

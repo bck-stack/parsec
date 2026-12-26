@@ -6,6 +6,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { type AgentModel, createGatewayModel, createOpenRouterModel, firstAvailableModel } from "./agent.js";
 import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
 import { registerAlarmRoutes } from "./alarm-routes.js";
+import { registerAutoStopRoutes } from "./auto-stop.js";
 import { createAuditLog } from "./audit-routes.js";
 import type { ApiConfig } from "./config.js";
 import { type ServerContext, errText } from "./context.js";
@@ -22,6 +23,7 @@ import { registerMppRoutes } from "./mpp-routes.js";
 import { registerOpenKeyRoutes } from "./open-key.js";
 import { resolveRequestOrigin, rewriteDocOrigin } from "./origin.js";
 import { pageFor } from "./page.js";
+import { RECIPIENT_NOT_ALLOWLISTED_CODE, createPropagatingWarningStore, registerWarningRoutes } from "./propagating-warning.js";
 import type { ParsecRelay } from "./relay.js";
 import { securityHeaders, setRecoveryHeaders } from "./security-headers.js";
 import { registerSmartAccountRoutes } from "./smart-account-routes.js";
@@ -197,7 +199,9 @@ export function createApp(opts: CreateAppOptions): express.Express {
     writeMetered,
   };
   const { counters } = ctx;
-  const actions = createDemoActions(ctx);
+  const warningStore = createPropagatingWarningStore(opts.config);
+  registerWarningRoutes({ app, store: warningStore, rateLimit });
+  const actions = createDemoActions(ctx, warningStore);
 
   function sendDoc(req: Request, res: Response, file: string, contentType: string) {
     const dir = opts.config.docsDir;
@@ -264,6 +268,13 @@ export function createApp(opts: CreateAppOptions): express.Express {
 
   registerX402Routes(app, ctx, getX402Facilitator);
 
+  const autoStopWatcher = registerAutoStopRoutes(app, {
+    config: opts.config,
+    relay: opts.relay,
+    rateLimit,
+    recordSession,
+  });
+
   registerAgentRoutes(app, {
     config: opts.config,
     relay: opts.relay,
@@ -276,6 +287,21 @@ export function createApp(opts: CreateAppOptions): express.Express {
       counters.spendBlocks += 1;
     },
     onPaid: () => invalidateState(),
+    onSignedRefusal: ({ vaultId, agent, recipient, transactionXdr, errorCode }) => {
+      // Wallets of one owner count once, so the owner's key names them.
+      if (recipient && errorCode === RECIPIENT_NOT_ALLOWLISTED_CODE) {
+        void Promise.resolve(opts.relay.readVaultGuardian?.(vaultId))
+          .then((owner) => owner && warningStore.recordSignedRefusal({ recipient, vaultId, ownerKey: owner.pkHashHex, agent, errorCode, transactionXdr, networkPassphrase: opts.config.networkPassphrase }))
+          .catch((err: unknown) => console.warn(`[parsec-api] a refusal was not counted: ${errText(err)}`));
+      }
+      // The agent goes on only after its refusal was counted, so nothing runs ahead of the stop.
+      return autoStopWatcher.recordSignedRefusal({ vaultId, transactionXdr, refusedWith: errorCode }).then(
+        ({ triggered }) => {
+          if (triggered) invalidateState();
+        },
+        (err: unknown) => console.error(`[parsec-api] the stop after refused payments failed: ${errText(err)}`)
+      );
+    },
   });
 
   const { lastOrder } = registerFleetOrderRoutes(app, ctx, {
@@ -296,7 +322,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     },
   });
 
-  registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession, xlmPriceUsd: getMeteringPriceUsd });
+  registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession, xlmPriceUsd: getMeteringPriceUsd, onApproved: (payees, owner) => payees.forEach((p) => warningStore.recordApproval(p, owner)) });
 
   registerSmartAccountRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, recordSession });
 

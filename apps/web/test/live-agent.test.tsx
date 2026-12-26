@@ -54,6 +54,21 @@ describe("the agent on the first screen", () => {
     expect(screen.getByTestId("agent-result").textContent).toContain("#10 TreasuryError::RecipientNotAllowlisted");
   });
 
+  it("flags an unlisted lookalike address that mimics the supplier's first 4 and last 4 characters", async () => {
+    const supplier = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
+    const poison = "GBRP222222222222222222222222222222222222222222222222OX2H";
+    const blocked = { status: "blocked", contractError: { code: 10, name: "RecipientNotAllowlisted", qualifiedName: "TreasuryError::RecipientNotAllowlisted" } };
+    stub(
+      { ...runWith(blocked), steps: [{ to: poison, toLabel: "other", amountXlm: "0.05", reason: "", outcome: blocked }] },
+      200,
+      { ...info, supplier }
+    );
+    render(<Page mode="plain" />);
+    fireEvent.click(await screen.findByText("Pay a stranger"));
+    const result = await screen.findByTestId("agent-result");
+    expect(result.textContent).toContain("This looks like your supplier, but it is another address.");
+  });
+
   it("shows the report the agent bought next to its payment", async () => {
     const run = runWith({ status: "paid", txHash: "ab".repeat(32), explorerUrl: "https://stellar.expert/explorer/testnet/tx/ab" });
     const report = { address: STRANGER, exists: true, ageDays: 0, xlmBalance: "10000.0", recentOperations: 1, paymentsReceived: 0, flags: ["created less than one day ago"] };

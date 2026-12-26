@@ -418,3 +418,38 @@ export function buildAgentPolicyScVal(policy: AgentPolicyInput): xdr.ScVal {
     entries.map(([key, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(key), val }))
   );
 }
+
+/** Warning shown when a refused unlisted recipient mimics an approved address (first 4 + last 4 chars). */
+export const LOOKALIKE_RECIPIENT_WARNING = "This looks like your supplier, but it is another address.";
+
+/**
+ * Returns the approved address that `recipient` mimics (same first 4 and last 4 characters,
+ * different full address), or null when none matches.
+ */
+export function findLookalikeAddress(
+  recipient: string | null | undefined,
+  allowlist: readonly string[]
+): string | null {
+  if (!recipient) return null;
+  const target = recipient.trim();
+  if (target.length < 8) return null;
+  const head = target.slice(0, 4);
+  const tail = target.slice(-4);
+  for (const raw of allowlist) {
+    const approved = raw.trim();
+    if (approved.length < 8 || approved === target) continue;
+    if (approved.slice(0, 4) === head && approved.slice(-4) === tail) return approved;
+  }
+  return null;
+}
+
+/**
+ * Returns the lookalike warning sentence when `recipient` is not on `allowlist` and shares the
+ * first 4 and last 4 characters with an address that is.
+ */
+export function lookalikeRecipientWarning(
+  recipient: string | null | undefined,
+  allowlist: readonly string[]
+): string | null {
+  return findLookalikeAddress(recipient, allowlist) ? LOOKALIKE_RECIPIENT_WARNING : null;
+}

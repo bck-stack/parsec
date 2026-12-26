@@ -24,3 +24,4 @@ export * from "./stats.js";
 export * from "./fleet.js";
 export * from "./proofs.js";
 export * from "./ledger-check.js";
+export * from "./prepaid-shop.js";

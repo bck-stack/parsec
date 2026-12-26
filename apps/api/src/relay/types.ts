@@ -1,5 +1,6 @@
 import type { Keypair, xdr } from "@stellar/stellar-sdk";
 import type { AccountCall, AccountRefusal, GuardQuote, LiveGuardObservation, PriceSource, ShownLimits, SplitBps, VaultActionCall } from "@parsec/sdk";
+import type { PropagatingWarningSummary } from "../propagating-warning.js";
 import type { TtlStatus } from "../ttl.js";
 
 export type RedteamAttack =
@@ -69,6 +70,8 @@ export interface SimulateSpendResult {
   errorCode: string;
   errorName: string;
   diagnostic: string;
+  warning?: string;
+  propagatingWarning?: PropagatingWarningSummary;
   cpuInstructions: number;
 }
 
@@ -257,16 +260,16 @@ export interface ParsecRelay {
   reportLeakedKey?(params: LeakReport): Promise<{ txHash: string; explorerUrl: string; reward: { tokenId: string; amountStroops: string } | null }>;
   /** Asks Friendbot for test XLM for a new account. */
   fundWithFriendbot?(publicKey: string): Promise<void>;
-  /** Guardian commitment and next nonce of a vault that runs this deployment's treasury code; null for anything else. */
-  readVaultGuardian?(contractId: string): Promise<{ pkHashHex: string; nonce: string } | null>;
+  /** Guardian commitment, next nonce and optional switch of a vault that runs this deployment's treasury code; null for anything else. */
+  readVaultGuardian?(contractId: string): Promise<{ pkHashHex: string; nonce: string; fleetManager?: string | null } | null>;
   /** Submits one guardian-signed order to a self-service vault. The sponsor pays the fee and cannot change the order. */
   submitVaultAction?(params: VaultActionParams): Promise<{ txHash: string; explorerUrl: string; ledger: number; cpuInstructions: number }>;
   /** Guardian commitment, next nonce and position of a kill switch that runs this deployment's code; null for anything else. */
   readSwitch?(contractId: string): Promise<KillSwitchState | null>;
   /** The stop card of any contract or account, on this deployment's card contract; null when it has none. */
   readStopCard?(owner: string): Promise<StopCardState | null>;
-  /** Uses a card. Whoever holds the secret may, and nobody can undo it but the owner. */
-  stopByCard?(owner: string, secretHex: string): Promise<{ txHash: string; explorerUrl: string }>;
+  /** Uses a card, and batches `cancel_pending` on any wallets with open approvals. Whoever holds the secret may, and nobody can undo it but the owner. */
+  stopByCard?(owner: string, secretHex: string, cancelPendingOn?: string[]): Promise<{ txHash: string; explorerUrl: string }>;
   /** The alarm of a stop card contract: its keys, when it was raised and what it pays. */
   readAlarm?(stopCardId: string): Promise<AlarmState>;
   /** Raises the alarm with an Ed25519 signature over `buildAlarmMessage`. */

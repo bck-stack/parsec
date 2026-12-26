@@ -27,13 +27,15 @@ type Body = Record<string, any>;
 /** An API with the visitor's contracts behind it, which keep their nonces like the real ones do. */
 function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "TreasuryError::PerTxCapExceeded" }) {
   /** `requests` are openings as sent, `deploy` has one entry per wallet in them. */
-  const sent: Record<"requests" | "deploy" | "actions" | "switch" | "deposits" | "run" | "reports" | "shown", Body[]> = { requests: [], deploy: [], actions: [], switch: [], deposits: [], run: [], reports: [], shown: [] };
+  const sent: Record<"requests" | "deploy" | "actions" | "switch" | "deposits" | "run" | "reports" | "shown" | "autoStop", Body[]> = { requests: [], deploy: [], actions: [], switch: [], deposits: [], run: [], reports: [], shown: [], autoStop: [] };
   let hiddenRootHex: string | null = null;
   const nonces = new Map<string, number>();
   const frozen = new Set<string>();
   /** The card of the switch, and the cap that the wallets share. */
   let card: { hashHex: string; stoppedAt: number | null } | null = null;
   let sharedCap: { capUsd: number; spentUsd: number } | null = null;
+  /** What the server knows of a card that was left with it. */
+  let watch: { vaultIds: string[]; refused: number } | null = null;
   let conflict = false;
   let rewardXlm = 0;
   let pkHashHex = "";
@@ -58,6 +60,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
       if (url === "/api/agent") return json(agentInfo);
       if (url === "/api/agent/run") {
         sent.run.push(body);
+        if (watch) watch.refused += 1;
         const blocked = { status: "blocked", contractError: refusal, txHash: "cd".repeat(32), explorerUrl: "https://stellar.expert/cd" };
         return json({ model: "m", message: "m", reply: "refused", vaultId: body.vaultId, steps: [{ to: SUPPLIER, toLabel: "supplier", amountXlm: "1", reason: "", outcome: blocked }], buckets: { before: BUCKETS, after: BUCKETS } });
       }
@@ -97,6 +100,19 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         sent.reports.push(body);
         return json({ ...tx(), rewardXlm });
       }
+      if (url.startsWith("/api/auto-stop")) {
+        if (init?.method === "POST") {
+          sent.autoStop.push(body);
+          watch = { vaultIds: body.vaultIds, refused: 0 };
+        }
+        if (init?.method === "DELETE") {
+          sent.autoStop.push({ end: id, ...body });
+          watch = null;
+        }
+        if (watch && watch.refused >= 3) card = { ...card!, stoppedAt: 77 };
+        const triggered = card?.stoppedAt && watch ? { ...tx(), refusalCount: watch.refused } : null;
+        return json({ active: Boolean(watch) && !triggered, vaultIds: watch?.vaultIds, threshold: 3, recentRefusals: watch?.refused ?? 0, triggered }, init?.method === "POST" ? 201 : 200);
+      }
       if (url.startsWith("/api/stop-cards/")) {
         if (init) card = { ...card!, stoppedAt: 77 };
         return json(init ? { ...tx(), already: false } : { stopCardId: STOP_CARD, card });
@@ -126,7 +142,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
       });
     })
   );
-  return { sent, moveOn: () => void (conflict = true), useCard: () => void (card = { ...card!, stoppedAt: 77 }), card: () => card };
+  return { sent, moveOn: () => void (conflict = true), useCard: () => void (card = { ...card!, stoppedAt: 77 }), card: () => card, restart: () => void (watch = null) };
 }
 
 const owner = () => JSON.parse(localStorage.getItem("parsec-owner")!);
@@ -239,6 +255,40 @@ describe("the visitor's own wallets", () => {
     expect(order).toMatchObject({ action: { type: "resume_all", newCardHashHex: cardHash(cardSecretHex) }, cancelPendingOn: [sent.deploy[0]!.contractId] });
     const call = buildSwitchAction({ networkPassphrase: NETWORK, contractId: killSwitch.contractId, nonce: 0n, action: order.action });
     expect(await verifies(sent.deploy[0]!, order, call)).toBe(true);
+  });
+
+  it("lets the server use the card after three refused payments, also when the server forgot it in between", async () => {
+    const { sent, restart } = api();
+    await create();
+    const { cardSecretHex, killSwitch } = owner();
+    const wallet = sent.deploy[0]!.contractId;
+    fireEvent.click(screen.getByTestId("auto-stop"));
+    await waitFor(() => expect(screen.getByTestId("auto-stop-count").textContent).toBe("On. 0 of 3 so far."));
+    const left = { owner: killSwitch.contractId, vaultIds: [wallet], agent: SPONSOR, cardSecretHex };
+    expect(sent.autoStop).toEqual([left]);
+
+    restart();
+    for (const refused of [1, 2]) {
+      fireEvent.click(screen.getByTestId("agent-send"));
+      await waitFor(() => expect(screen.getByTestId("auto-stop-count").textContent).toBe(`On. ${refused} of 3 so far.`));
+      await waitFor(() => expect((screen.getByTestId("agent-send") as HTMLButtonElement).disabled).toBe(false));
+    }
+    // The first look found no rule, so the card was left once more, and only once.
+    expect(sent.autoStop).toEqual([left, left]);
+    fireEvent.click(screen.getByTestId("agent-send"));
+    expect((await screen.findByTestId("auto-stopped")).textContent).toContain("tried 3 payments that you do not allow");
+    expect(owner().killSwitch.frozen).toBe(true);
+  });
+
+  it("takes the card back from the server when the owner turns it off", async () => {
+    const { sent } = api();
+    await create();
+    fireEvent.click(screen.getByTestId("auto-stop"));
+    await waitFor(() => expect(owner().autoStop).toBeTruthy());
+    await idle();
+    fireEvent.click(screen.getByTestId("auto-stop"));
+    await waitFor(() => expect(owner().autoStop).toBeUndefined());
+    expect(sent.autoStop.at(-1)).toEqual({ end: owner().killSwitch.contractId, cardSecretHex: owner().cardSecretHex });
   });
 
   it("refuses a link that lost its secret or a card that was replaced", async () => {

@@ -1,8 +1,10 @@
+import { lookalikeRecipientWarning } from "@parsec/sdk";
 import type { Express } from "express";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import type { ServerContext } from "./context.js";
 import { VAULT_NAMES } from "./discovery.js";
+import type { PropagatingWarningStore } from "./propagating-warning.js";
 import { AgentKeyNotConfiguredError, type ExecuteAgentSpendResult, type P30AuthVerification, type RedteamAttack, type RedteamResult, type SimulateSpendResult } from "./relay.js";
 import { classifyBlockedSpend, shortErrorCode } from "./webhooks.js";
 
@@ -14,12 +16,25 @@ export interface DemoActions {
   runVerifyP30Auth(): Promise<P30AuthVerification>;
 }
 
-export function createDemoActions(ctx: ServerContext): DemoActions {
+export function createDemoActions(ctx: ServerContext, warningStore?: PropagatingWarningStore): DemoActions {
   const { config, relay, recordSession, invalidateState, webhooks, counters } = ctx;
   const vaultAlphaId = () => config.deployment.contracts.treasuryVaults[0] ?? "";
 
+  const allowlist = () => (config.deployment.merchantPublicKey ? [config.deployment.merchantPublicKey] : []);
+  const withLookalike = <T extends SimulateSpendResult>(result: T): T => {
+    if (result.allowed) return result;
+    const isUnlisted = result.errorName.endsWith("RecipientNotAllowlisted");
+    const warning = isUnlisted ? (result.warning ?? lookalikeRecipientWarning(result.recipient, allowlist())) : result.warning;
+    const propagatingWarning = warningStore && result.recipient ? warningStore.getWarning(result.recipient) : undefined;
+    return {
+      ...result,
+      ...(warning ? { warning } : {}),
+      ...(propagatingWarning ? { propagatingWarning } : {}),
+    };
+  };
+
   async function runSimulateSpend(data: { amountXlm: number; recipient?: string }): Promise<SimulateSpendResult> {
-    const result = await relay.simulateSpend(data);
+    const result = withLookalike(await relay.simulateSpend(data));
     recordSession({
       kind: "spend_simulation",
       label: `agent_spend simulation ${data.amountXlm} XLM: ${result.allowed ? "ALLOWED" : "BLOCKED"}`,
@@ -28,7 +43,7 @@ export function createDemoActions(ctx: ServerContext): DemoActions {
       txHash: "",
       ledger: null,
       cpuInstructions: result.cpuInstructions || null,
-      detail: result.allowed ? `usd_e7=${result.usdE7}` : `${result.errorName} (${result.errorCode})`,
+      detail: result.allowed ? `usd_e7=${result.usdE7}` : `${result.errorName} (${result.errorCode})${result.warning ? `: ${result.warning}` : ""}`,
     });
     if (!result.allowed) {
       counters.spendBlocks += 1;
@@ -39,13 +54,14 @@ export function createDemoActions(ctx: ServerContext): DemoActions {
         vaultName: VAULT_NAMES[0],
         errorCode: shortErrorCode(result.errorCode),
         errorName: result.errorName,
-        summary: `Agent spend of ${data.amountXlm} XLM to ${result.recipient || "the default recipient"} was blocked on-chain by ${result.errorName} (${shortErrorCode(result.errorCode)}).`,
+        summary: `Agent spend of ${data.amountXlm} XLM to ${result.recipient || "the default recipient"} was blocked on-chain by ${result.errorName} (${shortErrorCode(result.errorCode)}).${result.warning ? ` ${result.warning}` : ""}`,
         data: {
           amountXlm: data.amountXlm,
           stroops: result.stroops,
           recipient: result.recipient,
           estimatedUsd: result.estimatedUsd,
           capUsd: result.capUsd,
+          ...(result.warning ? { warning: result.warning } : {}),
         },
       });
     }
@@ -59,7 +75,7 @@ export function createDemoActions(ctx: ServerContext): DemoActions {
    */
   async function runExecuteAgentSpend(data: { amountXlm: number; recipient?: string }): Promise<ExecuteAgentSpendResult> {
     if (!relay.executeAgentSpend) throw new AgentKeyNotConfiguredError();
-    const result = await relay.executeAgentSpend(data).finally(invalidateState);
+    const result = withLookalike(await relay.executeAgentSpend(data).finally(invalidateState));
     recordSession({
       kind: result.executed ? "agent_spend" : "agent_spend_blocked",
       label: `agent_spend ${data.amountXlm} XLM: ${result.executed ? "EXECUTED" : "BLOCKED"}`,
@@ -68,7 +84,7 @@ export function createDemoActions(ctx: ServerContext): DemoActions {
       txHash: result.txHash ?? "",
       ledger: null,
       cpuInstructions: result.cpuInstructions || null,
-      detail: result.executed ? `usd_e7=${result.usdE7}` : `${result.errorName} (${result.errorCode})`,
+      detail: result.executed ? `usd_e7=${result.usdE7}` : `${result.errorName} (${result.errorCode})${result.warning ? ` ${result.warning}` : ""}`,
       ...(result.explorerUrl ? { explorerUrl: result.explorerUrl } : {}),
     });
     if (!result.executed) {
@@ -80,13 +96,14 @@ export function createDemoActions(ctx: ServerContext): DemoActions {
         vaultName: VAULT_NAMES[0],
         errorCode: shortErrorCode(result.errorCode),
         errorName: result.errorName,
-        summary: `Agent tried to spend ${data.amountXlm} XLM to ${result.recipient || "the default recipient"}; Vault Alpha blocked it on-chain with ${result.errorName} (${shortErrorCode(result.errorCode)}). Nothing was submitted.`,
+        summary: `Agent tried to spend ${data.amountXlm} XLM to ${result.recipient || "the default recipient"}; Vault Alpha blocked it on-chain with ${result.errorName} (${shortErrorCode(result.errorCode)}).${result.warning ? ` ${result.warning}` : ""} Nothing was submitted.`,
         data: {
           amountXlm: data.amountXlm,
           stroops: result.stroops,
           recipient: result.recipient,
           estimatedUsd: result.estimatedUsd,
           capUsd: result.capUsd,
+          ...(result.warning ? { warning: result.warning } : {}),
         },
       });
     }

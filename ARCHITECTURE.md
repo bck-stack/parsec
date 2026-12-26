@@ -61,10 +61,11 @@ flowchart LR
 - `alarm_status` tells every follower in the same read that the card needs. Kill switches, fleet vaults, OpenZeppelin accounts and `examples/drip` stop without a change of their own.
 - A second deployment of the same code holds keys that everybody can have. It is for drills and falls quiet by itself after 24 ledgers (Proof #23).
 
-## 5c. Limits Off the Ledger (`parsec-hidden-limits`, `circuits/limits.circom`)
+## 5c. Limits Off the Ledger (`parsec-hidden-limits`, `parsec-hidden-limits-v2`, `circuits/limits.circom`)
 - The owner's order carries a Merkle root over payees, limits and a salt. The policy on the ledger holds zeros and an empty list.
 - The agent keeps the list. Before its first payment to a payee it shows, with a Groth16 proof over BN254, that this payee is on the list and that the real limits are at least so much. The vault takes payee and value from the payment itself and compares them with what was shown.
 - One proof per payee is enough. The CPU cost and the proof transaction are recorded with Proof #22.
+- `contracts/parsec-hidden-limits-v2` is written and tested for the next deployment and not on the ledger: it takes the address of `parsec-stop-card` in its constructor, asks `alarm_raised_at()` in `show` and `limits`, and stays closed after a real alarm. With the deployed version an owner switches hidden limits off in that case.
 - The setup of the circuit had two contributions, from my computer and from a CI run, and the hash of a Testnet ledger as the last step (`circuits/setup.json`). I started both. Whoever had kept every secret of it could show limits that the owner never set, so real money needs a setup with independent people.
 
 ## 5d. Dollar Limits for OpenZeppelin Accounts (`parsec-usd-policy`)
@@ -101,4 +102,4 @@ flowchart LR
 - Questions to the network go to Stellar's own public node first. When it has not answered after 0.7 seconds, a second public node from [Stellar's list](https://developers.stellar.org/docs/data/apis/rpc/providers) gets the same question, and the first good answer counts (`packages/sdk/src/rpc-nodes.ts`). An answer from before the newest ledger already seen is not used. With an RPC address of your own, only that one is asked.
 
 ## 11. Verification
-- 254 Rust tests (`cargo test --workspace`), 661 TypeScript tests (`pnpm test`: 199 sdk, 31 cli, 25 mcp, 333 api, 68 web component tests, 5 circuit), 24/24 E2E checks (`pnpm test:e2e`) and 25/25 read-only checks (`pnpm verify:live`), all against the Testnet deployment in `deployments/testnet.json`. Code size on the ledger: treasury 63,113 B, lockdown 32,425 B, kill switch 24,520 B, channel 24,469 B, dollar policy 23,170 B, price guard 18,351 B, fleet manager 18,239 B, stop card 17,957 B, hidden limits 6,635 B, Chainlink adapter 3,552 B, RedStone adapter 3,545 B, batch 2,039 B.
+- 265 Rust tests (`cargo test --workspace`), 725 TypeScript tests (`pnpm test`: 212 sdk, 32 cli, 25 mcp, 367 api, 84 web component tests, 5 circuit), 26/26 E2E checks (`pnpm test:e2e`) and 25/25 read-only checks (`pnpm verify:live`), all against the Testnet deployment in `deployments/testnet.json`. Code size on the ledger: treasury 63,113 B, lockdown 32,425 B, kill switch 24,520 B, channel 24,469 B, dollar policy 23,170 B, price guard 18,351 B, fleet manager 18,239 B, stop card 17,957 B, hidden limits 6,635 B, Chainlink adapter 3,552 B, RedStone adapter 3,545 B, batch 2,039 B.

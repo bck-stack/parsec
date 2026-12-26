@@ -18,7 +18,7 @@ The response holds `protocolVersion` (30), the live contract IDs (`priceGuard`, 
 
 ## 1. Connect over MCP
 
-Both transports expose the same 10 tools from the shared catalog in `@parsec/sdk`. Only `parsec_execute_agent_spend` can submit a transaction (`readOnlyHint: false`).
+Both transports expose the same 11 tools from the shared catalog in `@parsec/sdk`. Only `parsec_execute_agent_spend` can submit a transaction (`readOnlyHint: false`).
 
 ### 1a. Live remote HTTP MCP (no clone, no build)
 
@@ -73,6 +73,7 @@ Call `parsec_network_status` first. Continue only when it reports `protocolVersi
 | `parsec_stream_mpp_call` | `prompt`, `maxUsd`, `maxTokens?` | Pay an HTTP 402 MPP stream under a USD cap |
 | `parsec_verify_p30_auth` | none | Re-verify the `CustomAccount::__check_auth` proof live |
 | `parsec_fleet_status` | none | Fleet status and vault list |
+| `parsec_prepaid_shop_status` | `channelId` | What a prepaid channel to a shop holds, and what the shop has collected |
 
 ## 2. Check prices before any spend
 
@@ -85,7 +86,7 @@ Treat USDC as healthy only inside `$0.98` to `$1.02` (`depegHealthy: true` in `G
 
 ## 3. Simulate a spend before submitting it
 
-The live Vault Alpha policy is guardian-signed: `$1.00` per transaction, `$5.00` per rolling 24 hours, and one independent merchant account is the only allowlisted recipient. Simulate first:
+The live Vault Alpha policy is guardian-signed: `$1.00` per transaction, `$5.00` per rolling 24 hours, and one independent merchant account is the only allowlisted recipient. A stolen agent key is worth at most that limit plus the leak reward, if the owner set one aside. Simulate first:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/demo/simulate-spend \
@@ -224,4 +225,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 254 Rust tests and `pnpm test` runs 661 TypeScript tests (199 `@parsec/sdk`, 31 `@parsec/cli`, 25 `@parsec/mcp`, 333 `@parsec/api`, 68 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (24/24 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.
+`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 725 TypeScript tests (212 `@parsec/sdk`, 32 `@parsec/cli`, 25 `@parsec/mcp`, 367 `@parsec/api`, 84 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.

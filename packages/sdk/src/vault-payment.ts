@@ -15,7 +15,7 @@ import {
 import { withRpcRetry } from "./rpc-retry.js";
 import { parsePayee } from "./vault-actions.js";
 import { concatBytes, i128ToBeBytes } from "./pq-payloads.js";
-import { contractErrorCodeFromEvents, decodeContractError } from "./stellar.js";
+import { contractErrorCodeFromEvents, decodeContractError, lookalikeRecipientWarning } from "./stellar.js";
 
 /**
  * Payments an agent signs for a vault with its own Ed25519 key.
@@ -218,6 +218,8 @@ export async function buyWithVault(params: {
    * shown (#13, #14). The payment is signed again afterwards. See `showHiddenLimits` in `@parsec/sdk/prover`.
    */
   showLimits?: (transfer: VaultTransfer) => Promise<unknown>;
+  /** Approved addresses of this agent (or lazy loader), used to flag lookalike addresses only when #10 refuses a payment. */
+  allowlist?: readonly string[] | (() => Promise<readonly string[]>);
   fetchImpl?: typeof fetch;
 }): Promise<X402Purchase> {
   const send = params.fetchImpl ?? fetch;
@@ -252,7 +254,9 @@ export async function buyWithVault(params: {
   const { transaction, preflight } = signed;
   if (!preflight.ok) {
     const e = preflight.contractError;
-    throw new Error(e ? `the vault refused the payment: #${e.code} ${e.qualifiedName}` : preflight.error);
+    const list = e?.code === 10 && params.allowlist ? (typeof params.allowlist === "function" ? await params.allowlist().catch(() => []) : params.allowlist) : [];
+    const warn = e?.code === 10 && list.length > 0 ? lookalikeRecipientWarning(accepted.payTo, list) : null;
+    throw new Error(e ? `the vault refused the payment: #${e.code} ${e.qualifiedName}${warn ? ` (${warn})` : ""}` : preflight.error);
   }
   const paid = await request({ "PAYMENT-SIGNATURE": toBase64({ x402Version: 2, resource: challenge.resource, accepted, payload: { transaction } }) });
   const receipt = paid.headers.get("PAYMENT-RESPONSE");

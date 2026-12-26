@@ -532,3 +532,28 @@ fn terms_match_sdk_vectors() {
         assert_eq!(got, expected);
     }
 }
+
+#[test]
+fn swap_bounds_and_non_transfer_calls_are_enforced() {
+    let w = world(|_, _, _| {});
+    let me = w.account.address.clone();
+    // A 3-argument call on a registered token whose function is not `transfer` must fail.
+    assert_eq!(
+        w.signs(&[w.call(&w.usdc, "not_transfer", (me.clone(), w.shop.clone(), 1i128))]),
+        Err(UsdPolicyError::NotAPayment)
+    );
+    // Swaps with zero min_out or fewer than 2 tokens in path must fail.
+    assert_eq!(
+        w.signs(&[w.swap(&[&w.xlm, &w.usdc], 4 * XLM, 0)]),
+        Err(UsdPolicyError::NotAPayment)
+    );
+    assert_eq!(
+        w.signs(&[w.swap(&[&w.xlm], 4 * XLM, USDC)]),
+        Err(UsdPolicyError::NotAPayment)
+    );
+    // A valid multi-hop path (3 listed tokens) succeeds.
+    assert_eq!(
+        w.signs(&[w.swap(&[&w.xlm, &w.usdc, &w.usdc], 4 * XLM, USDC)]),
+        Ok(())
+    );
+}

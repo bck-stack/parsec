@@ -1,4 +1,4 @@
-import { mostSpendableUsd } from "@parsec/sdk/browser";
+import { type ExposureBreakdown, exposureBreakdown } from "@parsec/sdk/browser";
 import { type AgentRun, useAgentInfo } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
 import { restoreKey } from "../keyFile.js";
@@ -10,14 +10,20 @@ import { KillSwitch, OwnVaultCard, RestoreKey } from "./OwnVaultCard.js";
 
 const PRIMARY = "min-h-12 rounded-xl px-6 py-3 text-base font-semibold disabled:opacity-60";
 
-/** What somebody who stole every agent key of this owner could spend in 24 hours. Null without a price. */
-export function exposureUsd(owner: Owner, xlmUsd: number | null | undefined): number | null {
+/** Spendable 24-hour cap plus any owner-set leak reward across the owner's wallets. Null without a price. */
+export function exposureDetails(owner: Owner, xlmUsd: number | null | undefined): ExposureBreakdown | null {
   if (xlmUsd === null || xlmUsd === undefined || owner.vaults.some((v) => !v.buckets)) return null;
   const wallets = owner.vaults.map((v) => ({
     dailyCapsUsd: v.ownAgentSecret ? [v.dailyUsd, v.dailyUsd] : [v.dailyUsd],
     agentBalanceUsd: (Number(v.buckets!.agent_hot) / 1e7) * xlmUsd + Number(v.usdcBuckets?.agent_hot ?? 0) / 1e7,
+    rewardUsd: (v.rewardXlm ?? 0) * xlmUsd,
   }));
-  return mostSpendableUsd(wallets, owner.killSwitch.sharedCap?.capUsd ?? null);
+  return exposureBreakdown(wallets, owner.killSwitch.sharedCap?.capUsd ?? null);
+}
+
+/** What somebody who stole every agent key of this owner could spend in 24 hours. Null without a price. */
+export function exposureUsd(owner: Owner, xlmUsd: number | null | undefined): number | null {
+  return exposureDetails(owner, xlmUsd)?.spendableUsd ?? null;
 }
 
 /** One line about what an agent did last. */
@@ -30,7 +36,7 @@ function lastAct(run: AgentRun, v: OwnVault): string {
       return step.price ? `Bought the price from ${step.price.seller} for ${what}: 1 XLM = $${Number(step.price.priceUsd).toFixed(4)}.` : `Paid ${what} to the supplier.`;
     case "blocked": {
       const { code, name } = step.outcome.contractError;
-      return `Tried to pay ${what}. The wallet said no: ${plainReason(code, v, true) ?? name} (#${code}).`;
+      return `Tried to pay ${what}. The wallet said no: ${plainReason(code, v, true, step.to, v.payees) ?? name} (#${code}).`;
     }
     case "failed":
       return `${what} was not sent: ${step.outcome.reason}`;
@@ -45,12 +51,15 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
   const info = useAgentInfo();
   const { owner, vault, params, busy, step, error } = useOwnVault();
   const workers = useWorkers();
-  if (!info?.enabled || !info.supplier || !params?.enabled) return null;
+  if (info === null || params === null) {
+    return <section className="min-h-[188px] min-w-0 rounded-2xl border border-slate-800 bg-[#0D111A] p-4 sm:p-6" aria-hidden />;
+  }
+  if (!info.enabled || !info.supplier || !params.enabled) return null;
 
   const team = owner?.vaults.filter((v) => v.job) ?? [];
   const working = team.some((v) => workerOf(workers, v.contractId).working);
   const frozen = Boolean(owner?.killSwitch.frozen);
-  const lost = owner ? exposureUsd(owner, params.xlmUsd) : null;
+  const lost = owner ? exposureDetails(owner, params.xlmUsd) : null;
   const payees = [info.supplier, ...(info.outsideSeller ? [info.outsideSeller.payTo] : [])];
   const order = owner?.lastOrder;
 
@@ -85,10 +94,17 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
       {owner && vault && (
         <>
           {lost !== null && (
-            <p className="text-sm text-slate-300 sm:text-base" data-testid="own-most-lost">
-              If every agent key were stolen now, the thief could spend{" "}
-              <strong className="mono-tabular text-lg text-[#F4F1EA] sm:text-xl">${lost.toFixed(2)}</strong> in 24 hours, only at addresses you approved.
-            </p>
+            <div className="space-y-1 text-sm text-slate-300 sm:text-base" data-testid="own-most-lost">
+              <p>
+                If every agent key were stolen now, the thief could spend{" "}
+                <strong className="mono-tabular text-lg text-[#F4F1EA] sm:text-xl">${lost.spendableUsd.toFixed(2)}</strong> in 24 hours, only at addresses you approved.
+              </p>
+              {lost.rewardUsd > 0 && (
+                <p className="text-sm text-slate-400" data-testid="own-most-lost-reward">
+                  Handing a key in earns <strong className="mono-tabular text-slate-200">${lost.rewardUsd.toFixed(2)}</strong> more, from the savings you set aside for that.
+                </p>
+              )}
+            </div>
           )}
           {team.length > 0 && (
             <div className="space-y-4">

@@ -359,6 +359,23 @@ export function createToolHandlers(
         vaults,
       };
     },
+
+    async parsec_prepaid_shop_status(args: { channelId: string }) {
+      const channelId = String(args.channelId ?? "").trim();
+      if (!/^C[A-Z2-7]{55}$/.test(channelId)) {
+        throw new Error("channelId must be a valid Soroban contract ID (C...)");
+      }
+      const res = await postApiJson(fetchImpl, config.apiUrl, "/mcp", {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "parsec_prepaid_shop_status", arguments: { channelId } },
+      }) as { result?: { content?: Array<{ text?: string }>; isError?: boolean }; error?: { message?: string } };
+      if (res.error) throw new Error(res.error.message ?? "parsec_prepaid_shop_status failed");
+      const text = res.result?.content?.[0]?.text;
+      if (res.result?.isError) throw new Error(text ?? "parsec_prepaid_shop_status failed");
+      return text ? JSON.parse(text) : res.result;
+    },
   };
 }
 

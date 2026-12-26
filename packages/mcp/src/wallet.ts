@@ -122,6 +122,13 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
         const { url, method, json, maxXlm } = z
           .object({ url: z.string().url(), method: z.enum(["GET", "POST"]).default("GET"), json: z.string().optional(), maxXlm: z.number().positive().optional() })
           .parse(args);
+        const allowlist =
+          wallet.hidden?.recipients ??
+          (() =>
+            client
+              .readContractView<{ allowlist?: unknown[] } | null>(wallet.vaultId, "get_agent_policy", [agentArg])
+              .then((p) => (p?.allowlist ?? []).map(String))
+              .catch(() => []));
         const bought = await buyWithVault({
           url,
           init: { method, ...(json !== undefined ? { body: json, headers: { "content-type": "application/json" } } : {}) },
@@ -129,6 +136,7 @@ export function createWalletTools(wallet: AgentWalletConfig, config: McpRuntimeC
           agentSecret: wallet.agentSecret,
           rpcUrl,
           networkPassphrase,
+          allowlist,
           fetchImpl,
           ...(wallet.hidden ? { showLimits: (transfer) => proveAllowed(wallet.hidden!, transfer) } : {}),
           ...(maxXlm !== undefined ? { maxAmount: BigInt(Math.round(maxXlm * STROOPS)) } : {}),

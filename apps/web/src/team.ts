@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { type AgentInfo, type AgentRun, askAgent } from "./agentApi.js";
 import type { FleetMark } from "./components/LedgerGrid.js";
-import { createVaults, currentOwner, setVaultBuckets } from "./ownVault.js";
+import { createVaults, currentOwner, lookAtAutoStop, setVaultBuckets } from "./ownVault.js";
 import type { BucketSnapshot } from "./types.js";
 
 /**
@@ -54,6 +54,7 @@ async function work(vaultId: string, job: Job, info: AgentInfo): Promise<void> {
   for (let round = 0; round < ROUNDS; round++) {
     const stoppedBefore = Boolean(currentOwner()?.killSwitch.frozen);
     try {
+      if (round === 0) await lookAtAutoStop();
       const run = await askAgent(jobMessage(job, info), vaultId, undefined, true);
       const now = workers[vaultId]!;
       const marks = run.steps.flatMap(({ outcome }): FleetMark[] =>
@@ -68,6 +69,7 @@ async function work(vaultId: string, job: Job, info: AgentInfo): Promise<void> {
         refused: refusal?.status === "blocked" ? refusal.contractError.code : null,
       });
       setVaultBuckets(vaultId, run.buckets?.after as BucketSnapshot | null | undefined);
+      await lookAtAutoStop();
     } catch (e) {
       patch(vaultId, { error: e instanceof Error ? e.message : "The agent did not answer" });
       break;

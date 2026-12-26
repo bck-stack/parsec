@@ -97,11 +97,11 @@ curl -s -X POST http://127.0.0.1:8787/api/agent/run -H 'content-type: applicatio
 | --- | --- |
 | `cargo fmt --all -- --check` | no diff |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| `cargo test --workspace` | 254 passed |
+| `cargo test --workspace` | 265 passed |
 | `stellar contract build` | 12 contracts and the drip example in `target/wasm32v1-none/release/` |
 | `pnpm typecheck` | 0 errors |
-| `pnpm test` | 704 passed (sdk 207, cli 31, mcp 25, api 358, web 78, circuits 5) |
-| `pnpm test:e2e` | 25/25, built API on an ephemeral port against live Testnet; the one payment it sends is refused by the vault |
+| `pnpm test` | 725 passed (sdk 212, cli 32, mcp 25, api 367, web 84, circuits 5) |
+| `pnpm test:e2e` | 26/26, built API on an ephemeral port against live Testnet; the one payment it sends is refused by the vault |
 | `pnpm verify:live` | 25/25, read-only, 0 XLM; exit 0 only when every check passes |
 | `pnpm heartbeat` | 15 read-only runs appended to `deployments/live-runs.json` |
 | `node scripts/check-hygiene.mjs` | 0 secrets, 0 local paths, zero-CDN recovery page |

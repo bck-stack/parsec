@@ -57,6 +57,8 @@ export interface VaultRouteDeps {
   limits?: { perIpPerHour?: number; globalPerDay?: number };
   xlmPriceUsd?: () => Promise<number | null>;
   recordSession: (entry: Omit<AuditRecord, "source" | "timestamp" | "explorerUrl">) => void;
+  /** An owner has put these payees on a wallet's list. */
+  onApproved?: (payees: string[], ownerPkHashHex: string) => void;
 }
 
 /** Turns per visitor and hour, and per day for everybody together. */
@@ -249,6 +251,36 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       detail,
     });
 
+  const switchOfWallet = new Map<string, string>();
+  const pendingBySwitch = new Map<string, Map<string, number>>();
+  const trackApproval = (switchId: string | null | undefined, walletId: string, validUntilSecs: number) => {
+    if (!switchId) return;
+    let map = pendingBySwitch.get(switchId);
+    if (!map) {
+      map = new Map();
+      pendingBySwitch.set(switchId, map);
+    }
+    map.set(walletId, Math.max(map.get(walletId) ?? 0, validUntilSecs));
+  };
+  const openApprovalWallets = (switchId: string): string[] => {
+    const map = pendingBySwitch.get(switchId);
+    if (!map) return [];
+    const now = Math.floor(Date.now() / 1000);
+    const active: string[] = [];
+    for (const [walletId, until] of map) {
+      if (until > now) active.push(walletId);
+      else map.delete(walletId);
+    }
+    if (map.size === 0) pendingBySwitch.delete(switchId);
+    return active;
+  };
+  const clearApprovals = (switchId: string, walletIds: string[]) => {
+    const map = pendingBySwitch.get(switchId);
+    if (!map) return;
+    for (const id of walletIds) map.delete(id);
+    if (map.size === 0) pendingBySwitch.delete(switchId);
+  };
+
   app.get("/api/vaults/deploy-custom", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
@@ -319,7 +351,10 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
           orders: w.calls.map((call, i) => ({ call, signature: hexToBytes(w.signatures[i]!) })),
         })),
       });
-      for (const w of wallets) record(w.contractId, "run", done, `per_tx_usd=${w.perTxUsd}; daily_usd=${w.dailyUsd}; kill_switch=${killSwitch.contractId}`);
+      for (const w of wallets) {
+        switchOfWallet.set(w.contractId, killSwitch.contractId);
+        record(w.contractId, "run", done, `per_tx_usd=${w.perTxUsd}; daily_usd=${w.dailyUsd}; kill_switch=${killSwitch.contractId}`);
+      }
       return res.status(201).json({ ...done, guardianPkHashHex: pkHashHex(pk), wallets: opened.map((w) => ({ contractId: w.contractId, nextNonce: String(w.calls.length) })) });
     } catch (err) {
       return res.status(502).json({ error: err instanceof Error ? err.message : "The wallets could not be opened" });
@@ -333,8 +368,9 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
     order: SignedOrder,
     contractId: string,
     call: VaultActionCall,
-    readOwner: (id: string) => Promise<{ pkHashHex: string; nonce: string } | null>,
-    cancelPendingOn: string[] = []
+    readOwner: (id: string) => Promise<{ pkHashHex: string; nonce: string; fleetManager?: string | null } | null>,
+    cancelPendingOn: string[] = [],
+    onSuccess?: (owner: { pkHashHex: string; nonce: string; fleetManager?: string | null }) => void
   ) {
     const pk = hexToBytes(order.guardianPublicKeyHex);
     const signature = hexToBytes(order.signatureHex);
@@ -349,6 +385,7 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       if (!mayAct(req)) return res.status(429).json({ error: "Order limit reached; try again later" });
       const nonce = BigInt(order.nonce);
       const done = await relay.submitVaultAction!({ contractId, call, nonce, publicKey: pk, signature, ...(cancelPendingOn.length ? { cancelPendingOn } : {}) });
+      onSuccess?.(owner);
       record(contractId, call.method, done, `nonce=${nonce}; signed by the visitor's ML-DSA-65 key`);
       return res.status(200).json({ ...done, method: call.method, nextNonce: String(nonce + 1n) });
     } catch (err) {
@@ -408,7 +445,10 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       // Right length and alphabet, wrong checksum.
       return res.status(400).json({ error: "The order names an address that is not a valid Stellar address" });
     }
-    return submitOrder(req, res, parsed.data, contractId, call, relay.readVaultGuardian.bind(relay));
+    return submitOrder(req, res, parsed.data, contractId, call, relay.readVaultGuardian.bind(relay), [], (owner) => {
+      if (wanted.type === "approve_payment") trackApproval(switchOfWallet.get(contractId) ?? owner.fleetManager, contractId, Number(wanted.validUntil));
+      if (wanted.type === "set_limits") deps.onApproved?.(wanted.allowlist, owner.pkHashHex);
+    });
   });
 
   /** One signature that stops, or lets go, every wallet following the switch. */
@@ -439,7 +479,9 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
     } catch {
       return res.status(400).json({ error: "The order names an address that is not a valid Stellar address" });
     }
-    return submitOrder(req, res, parsed.data, contractId, call, relay.readSwitch.bind(relay), cancelPendingOn);
+    return submitOrder(req, res, parsed.data, contractId, call, relay.readSwitch.bind(relay), cancelPendingOn, () => {
+      if (cancelPendingOn?.length) clearApprovals(contractId, cancelPendingOn);
+    });
   });
 
   /** A proof that the hidden limits of some wallet allow one recipient. The contract checks it. */
@@ -484,8 +526,10 @@ export function registerVaultRoutes(app: Express, deps: VaultRouteDeps): void {
       if (card.hashHex !== pkHashHex(hexToBytes(secretHex.data))) return res.status(403).json({ error: "This card was replaced by a newer one" });
       if (card.stoppedAt !== null) return res.status(200).json({ owner, stoppedAt: card.stoppedAt, already: true });
       if (!mayStop(req)) return res.status(429).json({ error: "Too many stops from here; use the command on the card" });
-      const done = await relay.stopByCard(owner, secretHex.data);
-      record(stopCardId, "stop", done, `owner=${owner}; by stop card`);
+      const pending = openApprovalWallets(owner);
+      const done = pending.length ? await relay.stopByCard(owner, secretHex.data, pending) : await relay.stopByCard(owner, secretHex.data);
+      if (pending.length) clearApprovals(owner, pending);
+      record(stopCardId, "stop", done, `owner=${owner}; by stop card${pending.length ? `; cancel_pending=${pending.length}` : ""}`);
       return res.status(200).json({ owner, ...done, already: false });
     } catch (err) {
       return res.status(502).json({ error: err instanceof Error ? err.message : "The stop did not go through" });

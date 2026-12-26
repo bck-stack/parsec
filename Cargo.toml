@@ -8,6 +8,7 @@ members = [
     "contracts/parsec-redstone-adapter",
     "contracts/parsec-chainlink-adapter",
     "contracts/parsec-hidden-limits",
+    "contracts/parsec-hidden-limits-v2",
     "contracts/parsec-usd-policy",
     "contracts/parsec-treasury",
     "contracts/parsec-lockdown-wasm",
@@ -16,6 +17,7 @@ members = [
     "contracts/parsec-kill-switch",
     "contracts/parsec-batch",
     "contracts/parsec-stop-card",
+    "contracts/parsec-kani-proofs",
     "examples/drip",
 ]
 

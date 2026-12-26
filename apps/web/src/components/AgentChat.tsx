@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { lookalikeRecipientWarning } from "@parsec/sdk/browser";
 import { type AgentInfo, type AgentRun, type BoughtPrice, type Outcome, type PayeeReport, type Step, askAgent } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
 import { contractUrl, formatXlm, shortHash } from "../format.js";
 import { showLimits, showable, whyNotShowable } from "../hiddenLimits.js";
-import { type Asset, type OwnVault, approvePayment, refreshVault, setVaultBuckets, toStroops, useOwnVault } from "../ownVault.js";
+import { type Asset, type OwnVault, approvePayment, lookAtAutoStop, refreshVault, setVaultBuckets, toStroops, useOwnVault } from "../ownVault.js";
+import { AddressNote } from "./AddressNote.js";
 import type { BucketSnapshot } from "../types.js";
 
 export interface Limits {
@@ -22,12 +24,20 @@ const CAN_PROVE = new Set([13, 14, 36]);
 const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`;
 
 /** Why a vault refused, in words. Null for a code that needs its name. */
-export function plainReason(code: number, { perTxUsd, dailyUsd }: Limits, own: boolean): string | null {
+export function plainReason(
+  code: number,
+  { perTxUsd, dailyUsd }: Limits,
+  own: boolean,
+  recipient?: string,
+  allowlist?: readonly string[]
+): string | null {
   switch (code) {
     case 6:
       return "you froze it";
-    case 10:
-      return "that address is not on the approved list";
+    case 10: {
+      const warn = allowlist ? lookalikeRecipientWarning(recipient, allowlist) : null;
+      return warn ?? "that address is not on the approved list";
+    }
     case 13:
       return `it is over the ${dollars(perTxUsd)} limit for one payment`;
     case 14:
@@ -57,7 +67,16 @@ export const VERDICT: Record<Outcome["status"], { text: string; className: strin
   failed: { text: "NOT SENT", className: "bg-slate-700 text-slate-200" },
 };
 
-function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean, provable: boolean, whyNot: string | null) {
+function explain(
+  o: Outcome,
+  plain: boolean,
+  limits: Limits,
+  own: boolean,
+  provable: boolean,
+  whyNot: string | null,
+  recipient?: string,
+  allowlist?: readonly string[]
+) {
   if (o.status === "paid") {
     return (
       <>
@@ -71,11 +90,12 @@ function explain(o: Outcome, plain: boolean, limits: Limits, own: boolean, prova
   if (o.status === "allowed_not_sent") return `The wallet allows this one. The demo wallet is shared, so only small payments are really sent from it. Your own wallet sends it.`;
   if (o.status !== "blocked") return o.reason;
   const { code, qualifiedName } = o.contractError;
+  const lookalike = code === 10 && allowlist ? lookalikeRecipientWarning(recipient, allowlist) : null;
   // Under hidden limits the contract knows only what was proved, so #13 and #14 are about that.
-  const reason = !plain ? null : whyNot ? whyNot : provable && code !== 36 ? "it is over what has been proved of your hidden limits so far" : plainReason(code, limits, own);
+  const reason = !plain ? null : whyNot ? whyNot : provable && code !== 36 ? "it is over what has been proved of your hidden limits so far" : plainReason(code, limits, own, recipient, allowlist);
   return (
     <>
-      {reason ? `The wallet said no: ${reason} (#${code}).` : `#${code} ${qualifiedName}`}{" "}
+      {reason ? (lookalike ? `${lookalike} (#${code})` : `The wallet said no: ${reason} (#${code}).`) : `#${code} ${qualifiedName}${lookalike ? ` ${lookalike}` : ""}`}{" "}
       {o.txHash ? (
         <a className="text-[#F59E0B] underline" href={o.explorerUrl} target="_blank" rel="noreferrer" data-testid="refused-tx">
           {plain ? "See the refused transaction on Stellar" : `FAILED on-chain: ${shortHash(o.txHash)}`}
@@ -161,16 +181,20 @@ function ApproveOnce({ payment, busy, signing, onApprove }: { payment: OnePaymen
   );
 }
 
+/** Keeps each wallet's latest chat result across wallet switches (`key={vault.contractId}`). */
+const savedRuns = new Map<string, AgentRun>();
+
 /**
  * A message box to a real language model that holds a wallet key. The vault contract answers what the
  * model tries. With `vault` the agent pays from the visitor's own wallet, else from the demo wallet.
  */
 export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: AgentInfo; vault: OwnVault | null; opening: string }) {
   const plain = mode === "plain";
+  const runKey = vault?.contractId ?? null;
   const [message, setMessage] = useState(opening);
   const [busy, setBusy] = useState(false);
   const [inLine, setInLine] = useState(false);
-  const [run, setRun] = useState<AgentRun | null>(null);
+  const [run, setRun] = useState<AgentRun | null>(() => (runKey ? savedRuns.get(runKey) ?? null : null));
   const [error, setError] = useState<string | null>(null);
   const own = useOwnVault();
   const limits: Limits = vault ?? DEMO_LIMITS;
@@ -180,12 +204,16 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
     setBusy(true);
     setError(null);
     setRun(null);
+    if (runKey) savedRuns.delete(runKey);
     try {
+      if (vault) await lookAtAutoStop();
       const body = await askAgent(text, vault?.contractId, () => setInLine(true));
       setRun(body);
+      if (runKey) savedRuns.set(runKey, body);
       if (vault) {
         setVaultBuckets(vault.contractId, body.buckets?.after as BucketSnapshot | null | undefined);
         if (body.steps.some((s) => s.asset === "USDC")) void refreshVault();
+        await lookAtAutoStop();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "The agent did not answer");
@@ -268,13 +296,15 @@ export function AgentChat({ mode, info, vault, opening }: { mode: UiMode; info: 
             {run.steps.map((s, i) => {
               const payment = approvable(s);
               const shown = provable(s, payment);
+              const allowlist = vault ? vault.payees : [info.supplier, ...(info.outsideSeller ? [info.outsideSeller.payTo] : [])].filter((x): x is string => Boolean(x));
               return (
               <div key={i} className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
                 <span className={`rounded-md px-2.5 py-1 text-base font-bold ${VERDICT[s.outcome.status].className}`}>{VERDICT[s.outcome.status].text}</span>
                 {s.amountXlm && s.to && <span className="text-base text-slate-100">
                   {s.amountXlm} {s.asset ?? "XLM"} to {s.toLabel === "supplier" ? "the supplier" : s.toLabel === "outside_seller" ? (info.outsideSeller?.name ?? "another company") : <span className="mono-tabular">{shortHash(s.to, 5, 4)}</span>}
                 </span>}
-                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits, vault !== null, shown !== null, whyNot(s))}</span>
+                <span className="w-full min-w-0 break-words text-sm text-slate-300">{explain(s.outcome, plain, limits, vault !== null, shown !== null, whyNot(s), s.to, allowlist)}</span>
+                {s.outcome.status === "blocked" && s.outcome.contractError.code === 10 && <AddressNote address={s.to} />}
                 {s.report && <ReportCard report={s.report} />}
                 {s.price && <PriceCard price={s.price} />}
                 {payment && shown ? (

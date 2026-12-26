@@ -22,9 +22,11 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
   const info = useAgentInfo();
   const [way, setWay] = useState<Way>("fool");
   const [openKey, setOpenKey] = useState<OpenKey | null>(null);
+  const [openKeyChecked, setOpenKeyChecked] = useState(false);
   const reload = useCallback(async () => {
     const seen = await readOpenKey().catch(() => null);
     if (seen) setOpenKey(seen);
+    setOpenKeyChecked(true);
   }, []);
   useEffect(() => void reload(), [reload]);
 
@@ -45,7 +47,7 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
         <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
           {subtitle}
         </p>
-        {openKey && (
+        {openKey ? (
           <div className="mt-6 border-l-4 border-[#F59E0B] pl-4 sm:mt-8" data-testid="most-lost">
             <p className="text-sm text-slate-300">{plain ? "One agent key on this page is public. The most a thief can spend with it:" : "min(24-hour cap, AgentHot) of the vault whose agent seed is public:"}</p>
             <p className="mono-tabular mt-1 text-5xl font-bold text-[#F4F1EA] sm:text-6xl">{money(openKey.mostSpendableUsd)}</p>
@@ -57,13 +59,23 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
                 </>
               )}
             </p>
+            <p className="mt-1.5 text-sm text-slate-300" data-testid="most-lost-reward">
+              {plain ? "Reward set aside for handing the key in:" : "Set-aside leak reward (from ColdPq): "}
+              <strong className="mono-tabular text-[#F4F1EA]">
+                {Number(openKey.rewardXlm.toFixed(3))} XLM
+                {openKey.rewardUsd !== null && openKey.rewardUsd !== undefined ? ` (${money(openKey.rewardUsd)})` : ""}
+              </strong>
+              .
+            </p>
             <a className="mt-1 inline-block text-sm text-[#F59E0B] underline" href={`${EXPLORER}/account/${openKey.refused.account}`} target="_blank" rel="noreferrer" data-testid="refused-count">
               {openKey.refused.count === 0 ? "No theft tried yet" : openKey.refused.count === 1 ? "1 theft refused, open the transaction" : `${openKey.refused.count.toLocaleString("en-US")} thefts refused, each a transaction you can open`}
             </a>
           </div>
-        )}
+        ) : !openKeyChecked ? (
+          <div className="mt-6 min-h-[172px] border-l-4 border-slate-800 pl-4 sm:mt-8" aria-hidden />
+        ) : null}
       </div>
-      {shown && info && (
+      {shown && info ? (
         <div className="min-w-0 rounded-2xl border border-slate-700 bg-[#111622] shadow-2xl shadow-black/40" data-testid="live-agent">
           <div role="tablist" aria-label="Two ways to rob the agent" className="grid grid-flow-col auto-cols-fr border-b border-slate-700">
             {ways.map(([w, label]) => (
@@ -107,7 +119,9 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
             )}
           </div>
         </div>
-      )}
+      ) : info === null ? (
+        <div className="min-h-[420px] min-w-0 rounded-2xl border border-slate-800 bg-[#111622]/70" aria-hidden />
+      ) : null}
     </section>
   );
 }

@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { deployedCount } from "./lib/ttl-targets.mjs";
-import { checkMobileViewports } from "./lib/viewport-check.mjs";
+import { checkMobileViewports, findChromeBinary } from "./lib/viewport-check.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const API_DIST = path.join(ROOT, "apps/api/dist");
@@ -391,6 +391,7 @@ async function main() {
     });
 
     await check("Mobile and tablet viewports (360, 390, 768 px) have zero horizontal overflow", async () => {
+      if (!findChromeBinary()) return "not measured: this machine has no Chrome (CHROME_PATH names one)";
       const routes = [
         "/",
         "/?tg=1",

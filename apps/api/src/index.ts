@@ -20,7 +20,7 @@ const relay = new LiveStellarRelay(config);
 // a demo re-lock waits PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS (default 30 s) after every restore.
 const app = createApp({ config, relay, warmStateCache: true, autoRestoreLockdownMs: DEMO_AUTO_RESTORE_MS, resumeAutoRestore: true, reporter, logRequests: true });
 
-app.listen(config.port, (error) => {
+const server = app.listen(config.port, (error) => {
   // Express 5 calls this function also when the port could not be opened.
   if (error) {
     const taken = (error as NodeJS.ErrnoException).code === "EADDRINUSE";
@@ -42,3 +42,8 @@ app.listen(config.port, (error) => {
       .catch((err: unknown) => console.warn("Telegram bot profile not updated:", err));
   }
 });
+
+// Node closes an idle connection after 5 seconds. A proxy in front of it that sends the next request
+// at that moment gets no answer and tells the visitor 502, so the proxy has to be the one that closes.
+server.keepAliveTimeout = 120_000;
+server.headersTimeout = 125_000;

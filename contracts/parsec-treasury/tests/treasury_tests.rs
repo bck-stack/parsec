@@ -4719,7 +4719,7 @@ fn test_report_leaked_key_never_reduces_cold_pq_below_post_allocation_value() {
 /// When the signature alarm on `parsec-stop-card` fires, a vault following a kill switch
 /// blocks BN254 hidden-limits payments while stopped (`FleetLockedDown`). Once the owner reopens
 /// the switch with an ML-DSA signature and a new stop card, `parsec-hidden-limits` still serves
-/// BN254 proofs so payments pass again (recorded as R2b for a stop-card-aware successor contract).
+/// BN254 proofs so payments pass again.
 #[test]
 fn test_signature_alarm_blocks_hidden_limits_until_owner_reopens() {
     use ed25519_dalek::Signer as _;

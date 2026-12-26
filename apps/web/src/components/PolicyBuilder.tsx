@@ -12,6 +12,7 @@ import {
 } from "@parsec/sdk/browser";
 import { shortHash } from "../format.js";
 import { CopyBlock } from "./AgentQuickConnect.js";
+import { plainDecimal } from "../format";
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const ONE_YEAR_SECS = 365n * 86_400n;
@@ -71,8 +72,8 @@ export function PolicyBuilder({ sponsorPublicKey, defaultVaultId }: PolicyBuilde
       const out = buildPolicyExport(
         {
           alg,
-          perTxUsd,
-          dailyUsd,
+          perTxUsd: plainDecimal(perTxUsd),
+          dailyUsd: plainDecimal(dailyUsd),
           cooldownSecs,
           splitPreset,
           agent,

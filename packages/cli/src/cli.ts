@@ -658,7 +658,7 @@ export async function runCliCommand(
       if (sub === "status") {
         const status = await client.getFleetStatus();
         const vaults = await client.listFleetVaults();
-        io.log(JSON.stringify({ status, vaults }, null, 2));
+        io.log(JSON.stringify({ status, vaults }, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
         return 0;
       }
       if (sub === "lockdown") {
@@ -798,7 +798,7 @@ export async function runCliCommand(
             network: "Stellar Testnet (Protocol 30)",
             xlmUsd: Number(price.price_e7) / 1e7,
             fleetLockdownActive: (fleet as { lockdown_active?: boolean }).lockdown_active,
-            vaultCount: vaults.length,
+            vaultCount: Number((fleet as { fleet_size?: bigint | number }).fleet_size ?? vaults.length),
             explorerLinks: {
               priceGuard: `https://stellar.expert/explorer/testnet/contract/${deployments.contracts.priceGuardId}`,
               fleetManager: `https://stellar.expert/explorer/testnet/contract/${deployments.contracts.fleetManagerId}`,

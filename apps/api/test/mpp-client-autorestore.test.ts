@@ -627,3 +627,39 @@ describe("Q-Day demo auto-restore safeguard", () => {
     expect((await request(disabled).get("/api/demo/qday-auto-restore")).body.enabled).toBe(false);
   });
 });
+
+describe("MPP inference concurrency and rate limits", () => {
+  it("accepts a voucher at most once when two POST /api/mpp/inference calls race", async () => {
+    let seen = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slowRelay = relay({
+      getChannelCursor: vi.fn(async () => {
+        seen += 1;
+        if (seen === 2) release();
+        await gate;
+        return { lastSeq: 10, settledStroops: "100000", depositStroops: "50000000", commitmentPkHex: DEMO_PK_HEX };
+      }),
+    });
+    const app = createApp({ config: CONFIG, relay: slowRelay });
+    const [v] = batch(1, 10, "100000");
+    const auth = formatVoucherAuthorization({ channelId: "1", cumulativeStroops: v!.cumulativeStroops, seq: v!.seq, sigHex: v!.signatureHex });
+
+    const [a, b] = await Promise.all([
+      request(app).post("/api/mpp/inference").set("Authorization", auth).send({ prompt: "one" }),
+      request(app).post("/api/mpp/inference").set("Authorization", auth).send({ prompt: "two" }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 402]);
+  });
+
+  it("rate limits POST /api/mpp/inference and GET /api/mpp/stream", async () => {
+    const app = createApp({ config: CONFIG, relay: relay(), rateLimitMax: 2, rateLimitWindowMs: 60_000, streamIntervalMs: 1 });
+    await request(app).post("/api/mpp/inference").send({}).expect(402);
+    await request(app).post("/api/mpp/inference").send({}).expect(402);
+    await request(app).post("/api/mpp/inference").send({}).expect(429);
+
+    const app2 = createApp({ config: CONFIG, relay: relay(), rateLimitMax: 1, rateLimitWindowMs: 60_000, streamIntervalMs: 1 });
+    await request(app2).get("/api/mpp/stream?maxTokens=1").expect(200);
+    await request(app2).get("/api/mpp/stream?maxTokens=1").expect(429);
+  });
+});

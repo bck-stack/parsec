@@ -88,7 +88,7 @@ export function registerMppRoutes(app: Express, ctx: ServerContext, options: { s
    * then releases as many tokens as the voucher pays for. A hosted language model writes the text;
    * when it is unavailable the answer is a fixed text and `source` says so.
    */
-  app.post("/api/mpp/inference", async (req, res) => {
+  app.post("/api/mpp/inference", rateLimit, async (req, res) => {
     const { channelId: channelContract, treasuryVaults } = config.deployment.contracts;
     const activeChannelId = config.deployment.activeChannelId || "1";
     const recipientMuxed = config.deployment.sampleMuxedAddress || treasuryVaults[0] || channelContract;
@@ -175,8 +175,10 @@ export function registerMppRoutes(app: Express, ctx: ServerContext, options: { s
     }
 
     const cumulative = BigInt(voucher.cumulativeStroops);
-    const fresh = { startSeq: cursor.startSeq, startStroops: cursor.startStroops.toString() };
-    if (voucher.seq <= cursor.startSeq || cumulative <= cursor.startStroops) {
+    const currentSeq = Math.max(cursor.startSeq, streamSeqBase);
+    const currentStroops = cursor.startStroops > streamStroopsBase ? cursor.startStroops : streamStroopsBase;
+    const fresh = { startSeq: currentSeq, startStroops: currentStroops.toString() };
+    if (voucher.seq <= currentSeq || cumulative <= currentStroops) {
       return challenge(402, "Voucher already spent: sign a new voucher with a higher seq and cumulative amount", "stale", fresh);
     }
     if (cursor.depositStroops !== null && cumulative > cursor.depositStroops) {
@@ -185,7 +187,7 @@ export function registerMppRoutes(app: Express, ctx: ServerContext, options: { s
         depositStroops: cursor.depositStroops.toString(),
       });
     }
-    const tokensPaid = (cumulative - cursor.startStroops) / STREAM_RATE_STROOPS_PER_TOKEN;
+    const tokensPaid = (cumulative - currentStroops) / STREAM_RATE_STROOPS_PER_TOKEN;
     if (tokensPaid < 1n) {
       return challenge(402, `Voucher pays for less than one token (${rateStroopsPerToken} stroops)`, "underpaid", fresh);
     }
@@ -207,7 +209,7 @@ export function registerMppRoutes(app: Express, ctx: ServerContext, options: { s
     const written = await writeMetered(prompt.trim() || DEFAULT_STREAM_PROMPT, count, { fill: true });
     const answer = written && written.words.length === count ? written : null;
     const tokens = answer?.words ?? Array.from({ length: count }, (_, i) => STREAM_WORDS[i % STREAM_WORDS.length]!);
-    const paidStroops = cumulative - cursor.startStroops;
+    const paidStroops = cumulative - currentStroops;
     return res.status(200).json({
       ok: true,
       mode: INFERENCE_MODE,
@@ -555,7 +557,7 @@ export function registerMppRoutes(app: Express, ctx: ServerContext, options: { s
   });
 
   /** Legacy server-signed stream (kept for older clients and the MCP tool). */
-  app.get("/api/mpp/stream", async (req, res) => {
+  app.get("/api/mpp/stream", rateLimit, async (req, res) => {
     const prompt = String(req.query.prompt || DEFAULT_STREAM_PROMPT).slice(0, 500);
     const maxTokens = Math.min(Math.max(Number(req.query.maxTokens || 40), 1), 120);
     const intervalMs = options.streamIntervalMs ?? 24;

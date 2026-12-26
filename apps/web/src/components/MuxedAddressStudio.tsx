@@ -13,6 +13,7 @@ import {
 import { copyText, formatInt, shortHash } from "../format.js";
 import type { UiMode } from "../copy.js";
 import type { ParsecState } from "../types.js";
+import { plainDecimal } from "../format";
 
 const PRESETS: Array<[string, string]> = [
   ["4021", "Agent Operations"],
@@ -75,7 +76,7 @@ export function MuxedAddressStudio({ state, mode = "technical" }: MuxedAddressSt
     }
     let waterfall: WaterfallPreview;
     try {
-      waterfall = previewWaterfall(amountText, xlmPrice);
+      waterfall = previewWaterfall(plainDecimal(amountText), xlmPrice);
     } catch (err) {
       return { ok: false, error: errorText(err, "Invalid XLM amount") };
     }

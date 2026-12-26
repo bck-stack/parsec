@@ -114,6 +114,21 @@ describe("an account the visitor has", () => {
     expect(sent[0]!.body.auth).toHaveLength(4);
   });
 
+  it("accepts comma decimal limits such as 1,5 and rejects ambiguous 1,000", async () => {
+    ledger.view = account(rule(0, "owner", [byWallet]), rule(1, "agent", [key("a")]));
+    open();
+    await press("limit-rule-1");
+    fireEvent.change(screen.getByLabelText("Dollars per payment"), { target: { value: "1,000" } });
+    fireEvent.change(screen.getByLabelText("Dollars in 24 hours"), { target: { value: "5,5" } });
+    fireEvent.change(screen.getByLabelText("The one address it may pay"), { target: { value: shop.publicKey() } });
+    await press("attach-limits");
+    expect(screen.getByText("Both limits have to be above $0.")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Dollars per payment"), { target: { value: "1,5" } });
+    await press("attach-limits");
+    expect((await screen.findByTestId("paper-card")).textContent).toContain(C);
+  });
+
   it("does not call an order failed that went through when the rules cannot be read afterwards", async () => {
     ledger.view = account(rule(0, "owner", [byWallet]), rule(1, "agent", [key("a")]));
     wallet.sign = (x) => ((ledger.view = null), new Uint8Array(owner.sign(hash(Buffer.from(x, "base64")))));

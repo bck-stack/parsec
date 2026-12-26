@@ -237,6 +237,7 @@ interface StoredRule {
   encryptedSecret: EncryptedSecret | null;
   refusalTimestamps: number[];
   seenNonces: string[];
+  inFlightNonces: Set<string>;
   triggered: AutoStopTriggerInfo | null;
   stopping: boolean;
 }
@@ -306,6 +307,7 @@ export class AutoStopWatcher {
       encryptedSecret: wrapCardSecret(cardSecretHex, this.opts.wrapKey),
       refusalTimestamps: known?.refusalTimestamps ?? [],
       seenNonces: known?.seenNonces ?? [],
+      inFlightNonces: known?.inFlightNonces ?? new Set(),
       triggered: null,
       stopping: false,
     });
@@ -344,19 +346,20 @@ export class AutoStopWatcher {
     const verified = verifySignedAgentRefusal({ transactionXdr, networkPassphrase: this.opts.networkPassphrase, expectedVaultId: vaultId, expectedAgent: rule.agent });
     if (!verified.ok) return verified.reason;
     const nonce = `${vaultId}:${verified.nonce}`;
-    if (rule.seenNonces.includes(nonce)) return "duplicate_nonce";
-    // Marked before the question goes out, so the same payment sent twice at once counts once.
-    rule.seenNonces.push(nonce);
-    if (rule.seenNonces.length > MAX_SEEN_NONCES) rule.seenNonces.shift();
+    if (rule.seenNonces.includes(nonce) || rule.inFlightNonces.has(nonce)) return "duplicate_nonce";
+    // Held in-flight while the simulation runs so concurrent copies count once, without letting
+    // allowed payments fill and evict counted refusal nonces.
+    rule.inFlightNonces.add(nonce);
     let code: number | null;
     try {
       code = refusedWith ?? (await this.opts.refusalCode(transactionXdr, vaultId));
-    } catch (e) {
-      rule.seenNonces = rule.seenNonces.filter((n) => n !== nonce);
-      throw e;
+    } finally {
+      rule.inFlightNonces.delete(nonce);
     }
     if (code === null || !COUNTED.has(code)) return "not_refused";
     if (over()) return "already_stopped";
+    rule.seenNonces.push(nonce);
+    if (rule.seenNonces.length > MAX_SEEN_NONCES) rule.seenNonces.shift();
     rule.refusalTimestamps = [...this.recent(rule, nowMs), nowMs];
     return null;
   }

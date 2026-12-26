@@ -217,4 +217,43 @@ describe("the stop after refused payments", () => {
     });
     expect(res).toMatchObject({ ok: true, vaultId: VAULT_ID, agent: agent.publicKey(), nonce: "77" });
   });
+
+  it("does not let allowed payments evict a counted refusal nonce and enable replay stop", async () => {
+    const owner = Keypair.random().publicKey();
+    const agent = Keypair.random();
+    const cardSecretHex = randomBytes(32).toString("hex");
+    const cardHashHex = createHash("sha256").update(Buffer.from(cardSecretHex, "hex")).digest("hex");
+    const stopByCard = vi.fn(async () => ({ txHash: "cc".repeat(32), explorerUrl: "https://example.test/tx" }));
+    const refusalCode = vi.fn(async (): Promise<number | null> => 10);
+
+    const watcher = new AutoStopWatcher({
+      networkPassphrase: Networks.TESTNET,
+      relay: {
+        readStopCard: vi.fn(async () => ({ hashHex: cardHashHex, stoppedAt: null, madeAt: 100 })),
+        stopByCard,
+      },
+      wrapKey: deriveCardWrapKey(Keypair.random().secret()),
+      refusalCode,
+    });
+
+    await watcher.enroll({ owner, vaultIds: [VAULT_ID], agent: agent.publicKey(), cardSecretHex, threshold: 3, windowSecs: 3_600 });
+
+    const singleRefused = await buildSignedTransferTx({ vaultId: VAULT_ID, signer: agent, nonce: 9001n });
+    const first = await watcher.recordSignedRefusal({ owner, vaultId: VAULT_ID, transactionXdr: singleRefused, nowMs: 1_000_000 });
+    expect(first).toMatchObject({ counted: true, count: 1 });
+
+    // 205 allowed payments from the same agent must not evict nonce 9001 from seenNonces.
+    refusalCode.mockResolvedValue(null);
+    for (let i = 0; i < 205; i++) {
+      const allowedTx = await buildSignedTransferTx({ vaultId: VAULT_ID, signer: agent, nonce: BigInt(20_000 + i) });
+      const r = await watcher.recordSignedRefusal({ owner, vaultId: VAULT_ID, transactionXdr: allowedTx, nowMs: 1_010_000 + i });
+      expect(r.counted).toBe(false);
+    }
+
+    // Replaying the same single refused transaction must still be ignored as duplicate_nonce.
+    refusalCode.mockResolvedValue(10);
+    const replay = await watcher.recordSignedRefusal({ owner, vaultId: VAULT_ID, transactionXdr: singleRefused, nowMs: 1_020_000 });
+    expect(replay).toMatchObject({ counted: false, ignoredReason: "duplicate_nonce", count: 1 });
+    expect(stopByCard).not.toHaveBeenCalled();
+  });
 });

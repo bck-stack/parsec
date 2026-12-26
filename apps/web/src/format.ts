@@ -31,3 +31,6 @@ export async function copyText(text: string): Promise<boolean> {
     return false;
   }
 }
+
+/** "1,5" is one and a half to much of the world. "1,000" stays as it is: it could mean either number. */
+export const plainDecimal = (text: string): string => text.trim().replace(/^(\d+),(\d{1,2})$/, "$1.$2");

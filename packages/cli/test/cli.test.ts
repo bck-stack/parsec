@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ParsecRpcClient,
   bytesToHex,
   checkStreamVoucher,
   ed25519PublicKeyFromSeed,
@@ -375,5 +376,40 @@ describe("@parsec/cli argument parsing and commands", () => {
     expect(JSON.parse(out.join(""))).toMatchObject({
       warning: "This looks like your supplier, but it is another address.",
     });
+  });
+
+  it("serializes BigInt fields in parsec fleet status and reports full fleet_size in parsec demo", async () => {
+    const statusSpy = vi.spyOn(ParsecRpcClient.prototype, "getFleetStatus").mockResolvedValue({
+      lockdown_active: false,
+      pq_nonce: 12n,
+      timelock_secs: 1209600n,
+      fleet_size: 101,
+    });
+    const listSpy = vi.spyOn(ParsecRpcClient.prototype, "listFleetVaults").mockResolvedValue(
+      Array.from({ length: 50 }, (_, i) => `VAULT_${i}`)
+    );
+    const priceSpy = vi.spyOn(ParsecRpcClient.prototype, "getGuardedPriceE7").mockResolvedValue({
+      price_e7: 1150000n,
+      sources_used: 3,
+      spread_bps: 20,
+      timestamp: 1700000000n,
+    });
+    try {
+      const fleetLogs: string[] = [];
+      const fleetCode = await runCliCommand(["fleet", "status"], { log: (s) => fleetLogs.push(s) });
+      expect(fleetCode).toBe(0);
+      expect(JSON.parse(fleetLogs.join(""))).toMatchObject({
+        status: { lockdown_active: false, pq_nonce: "12", timelock_secs: "1209600", fleet_size: 101 },
+      });
+
+      const demoLogs: string[] = [];
+      const demoCode = await runCliCommand(["demo"], { log: (s) => demoLogs.push(s) });
+      expect(demoCode).toBe(0);
+      expect(JSON.parse(demoLogs.join(""))).toMatchObject({ vaultCount: 101 });
+    } finally {
+      statusSpy.mockRestore();
+      listSpy.mockRestore();
+      priceSpy.mockRestore();
+    }
   });
 });

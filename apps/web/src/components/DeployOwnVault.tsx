@@ -5,6 +5,7 @@ import { restoreKey } from "../keyFile.js";
 import { createVault, useOwnVault } from "../ownVault.js";
 import type { ParsecState } from "../types.js";
 import { OwnVaultCard, RestoreKey } from "./OwnVaultCard.js";
+import { plainDecimal } from "../format";
 
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-[#F4F1EA]";
 
@@ -37,7 +38,7 @@ export function DeployOwnVault({ state, mode }: { state: ParsecState | null; mod
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          void createVault({ perTxUsd: Number(perTxUsd), dailyUsd: Number(dailyUsd), payees: [payee.trim()], split });
+          void createVault({ perTxUsd: Number(plainDecimal(perTxUsd)), dailyUsd: Number(plainDecimal(dailyUsd)), payees: [payee.trim()], split });
         }}
       >
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -24,6 +24,7 @@ import { readCard, stopWithCard } from "../stopCard.js";
 import type { ParsecState } from "../types.js";
 import { PaperCard } from "./StopCard.js";
 import { ErrorNote } from "./ui.js";
+import { plainDecimal } from "../format";
 
 const CARD = "rounded-2xl border border-slate-800 bg-[#0D111A] p-5 sm:p-6";
 const FIELD = "mono-tabular mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#F59E0B] focus:outline-none";
@@ -90,7 +91,7 @@ function LimitsForm({ payee, submit, busy, onSubmit }: { payee: string; submit: 
   const [error, setError] = useState<string | null>(null);
   const send = (e: FormEvent) => {
     e.preventDefault();
-    const [a, b] = [Number(perPayment), Number(perDay)];
+    const [a, b] = [Number(plainDecimal(perPayment)), Number(plainDecimal(perDay))];
     if (!(a > 0) || !(b > 0)) return setError("Both limits have to be above $0.");
     if (a > b) return setError("One payment cannot be more than the whole day.");
     if (!ADDRESS.test(to)) return setError("The payee is an address that starts with G or C.");

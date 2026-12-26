@@ -25,6 +25,7 @@ import { isTelegramMiniApp } from "../telegramWebApp.js";
 import { ConnectAgent } from "./ConnectAgent.js";
 import { AddressNote } from "./AddressNote.js";
 import { useCardWatch } from "../useCardWatch.js";
+import { plainDecimal } from "../format";
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
@@ -126,7 +127,7 @@ function SharedCap({ owner }: { owner: Owner }) {
       className="flex flex-wrap items-end gap-2 border-t border-slate-800 pt-3"
       onSubmit={(e) => {
         e.preventDefault();
-        void setSharedCap(Number(value));
+        void setSharedCap(Number(plainDecimal(value)));
       }}
       data-testid="shared-cap"
     >
@@ -134,7 +135,7 @@ function SharedCap({ owner }: { owner: Owner }) {
         All wallets together, per 24 hours, $
         <input className={FIELD} inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="no shared limit" data-testid="shared-cap-usd" />
       </label>
-      <button type="submit" disabled={busy !== null || !value || Number(value) === cap?.capUsd} className={BUTTON}>
+      <button type="submit" disabled={busy !== null || !value || Number(plainDecimal(value)) === cap?.capUsd} className={BUTTON}>
         {busy === "set_shared_cap" ? "Signing..." : "Sign"}
       </button>
       {cap && (
@@ -435,7 +436,7 @@ export function OwnVaultCard({
   const { busy, error, params } = useOwnVault();
   const [perTx, setPerTx] = useState(String(vault.perTxUsd));
   const [daily, setDaily] = useState(String(vault.dailyUsd));
-  const changed = Number(perTx) !== vault.perTxUsd || Number(daily) !== vault.dailyUsd;
+  const changed = Number(plainDecimal(perTx)) !== vault.perTxUsd || Number(plainDecimal(daily)) !== vault.dailyUsd;
   const state = owner.killSwitch.frozen ? "STOPPED" : vault.frozen ? "FROZEN" : "ACTIVE";
 
   useEffect(() => {
@@ -486,7 +487,7 @@ export function OwnVaultCard({
         className="grid grid-cols-2 items-end gap-3 sm:grid-cols-[1fr_1fr_auto]"
         onSubmit={(e) => {
           e.preventDefault();
-          void changeRules({ perTxUsd: Number(perTx), dailyUsd: Number(daily) });
+          void changeRules({ perTxUsd: Number(plainDecimal(perTx)), dailyUsd: Number(plainDecimal(daily)) });
         }}
       >
         <label className="text-xs text-slate-400">

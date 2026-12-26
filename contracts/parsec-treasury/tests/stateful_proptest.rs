@@ -285,10 +285,7 @@ fn stateful_treasury_buckets_daily_cap_and_cold_pq_invariants() {
                             tx_counter += 1;
                             let tx_ref = BytesN::from_array(&env, &raw);
                             let _ = treasury.try_reconcile_direct_muxed_deposit(
-                                &muxed_id,
-                                &token_id,
-                                &untracked,
-                                &tx_ref,
+                                &muxed_id, &token_id, &untracked, &tx_ref,
                             );
                         }
                     }

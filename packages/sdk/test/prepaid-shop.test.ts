@@ -17,7 +17,7 @@ function contractId(seedByte: number): string {
   return StrKey.encodeContract(Buffer.alloc(32, seedByte));
 }
 
-describe("prepaid-shop (G7 @stellar/mpp channel mode from Parsec vault)", () => {
+describe("prepaid shops: channel mode of @stellar/mpp", () => {
   it("builds a vault-deployed one-way-channel op and refuses when vault is frozen", () => {
     const vaultId = contractId(7);
     const seller = Keypair.random().publicKey();

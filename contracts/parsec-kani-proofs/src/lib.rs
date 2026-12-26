@@ -7,6 +7,10 @@
 #![no_std]
 #![allow(unexpected_cfgs)]
 
+// Only the prover builds the proofs below.
+#[cfg(not(kani))]
+use parsec_types as _;
+
 #[cfg(kani)]
 mod proofs {
     use parsec_types::{to_stellar_decimals, SplitRule, BPS_DENOMINATOR};
@@ -107,12 +111,7 @@ mod proofs {
         let amount_u16: u16 = kani::any();
         let amount = amount_u16 as i128;
 
-        for (decimals, factor) in [
-            (0u32, 10_000_000i128),
-            (2, 100_000),
-            (6, 10),
-            (7, 1),
-        ] {
+        for (decimals, factor) in [(0u32, 10_000_000i128), (2, 100_000), (6, 10), (7, 1)] {
             let scaled = to_stellar_decimals(amount, decimals);
             assert!(scaled.is_some());
             assert_eq!(scaled.unwrap(), amount * factor);

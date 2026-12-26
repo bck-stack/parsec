@@ -61,10 +61,18 @@ fn sign_pq(
     payload: &Bytes,
 ) -> PqSignaturePayload {
     let payload_hash = hash_bytes(env, payload);
-    let msg = build_pq_action_message(env, contract, &Bytes::from_slice(env, tag), nonce, &payload_hash);
+    let msg = build_pq_action_message(
+        env,
+        contract,
+        &Bytes::from_slice(env, tag),
+        nonce,
+        &payload_hash,
+    );
     let mut msg_buf = std::vec![0u8; msg.len() as usize];
     msg.copy_into_slice(&mut msg_buf);
-    let sig_raw = sk.sign_deterministic(&msg_buf, PARSEC_MLDSA_CONTEXT).unwrap();
+    let sig_raw = sk
+        .sign_deterministic(&msg_buf, PARSEC_MLDSA_CONTEXT)
+        .unwrap();
     PqSignaturePayload {
         public_key: Bytes::from_array(env, &sk.verifying_key().encode().into()),
         signature: Bytes::from_array(env, &sig_raw.encode().into()),
@@ -148,7 +156,14 @@ fn real_alarm_permanently_disables_bn254_even_after_owner_reopens_kill_switch() 
     let next_opt = Some(next_card_hash.clone());
     let mut resume_payload = Bytes::from_slice(&env, b"RESUME_ALL");
     resume_payload.append(&next_opt.clone().to_xdr(&env));
-    let resume_sig = sign_pq(&env, &guardian_sk, &ks_addr, b"resume_all", 0, &resume_payload);
+    let resume_sig = sign_pq(
+        &env,
+        &guardian_sk,
+        &ks_addr,
+        b"resume_all",
+        0,
+        &resume_payload,
+    );
     ks.pq_resume_all(&next_opt, &0, &resume_sig);
     assert!(!ks.get_state().frozen, "owner reopened kill switch");
 

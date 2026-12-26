@@ -4647,7 +4647,11 @@ fn test_report_leaked_key_never_reduces_cold_pq_below_post_allocation_value() {
         let finder = Address::generate(&f.env);
         let paid = f
             .treasury
-            .report_leaked_key(&public_key(&f, &k), &finder, &leak_signature(&f, &k, &finder))
+            .report_leaked_key(
+                &public_key(&f, &k),
+                &finder,
+                &leak_signature(&f, &k, &finder),
+            )
             .unwrap();
         assert!(paid.amount < reward);
         let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
@@ -4666,7 +4670,11 @@ fn test_report_leaked_key_never_reduces_cold_pq_below_post_allocation_value() {
         let finder = Address::generate(&f.env);
         let paid = f
             .treasury
-            .report_leaked_key(&public_key(&f, &k), &finder, &leak_signature(&f, &k, &finder))
+            .report_leaked_key(
+                &public_key(&f, &k),
+                &finder,
+                &leak_signature(&f, &k, &finder),
+            )
             .unwrap();
         assert_eq!(paid.amount, reward / 4);
         let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
@@ -4695,7 +4703,11 @@ fn test_report_leaked_key_never_reduces_cold_pq_below_post_allocation_value() {
         let finder = Address::generate(&f.env);
         let paid = f
             .treasury
-            .report_leaked_key(&public_key(&f, &k), &finder, &leak_signature(&f, &k, &finder))
+            .report_leaked_key(
+                &public_key(&f, &k),
+                &finder,
+                &leak_signature(&f, &k, &finder),
+            )
             .unwrap();
         assert_eq!(paid.amount, 0);
         let cold_after_report = f.treasury.get_bucket_balances(&f.token_id).cold_pq;
@@ -4704,7 +4716,7 @@ fn test_report_leaked_key_never_reduces_cold_pq_below_post_allocation_value() {
     }
 }
 
-/// R2 proof: when the signature alarm on `parsec-stop-card` fires, a vault following a kill switch
+/// When the signature alarm on `parsec-stop-card` fires, a vault following a kill switch
 /// blocks BN254 hidden-limits payments while stopped (`FleetLockedDown`). Once the owner reopens
 /// the switch with an ML-DSA signature and a new stop card, `parsec-hidden-limits` still serves
 /// BN254 proofs so payments pass again (recorded as R2b for a stop-card-aware successor contract).
@@ -4808,7 +4820,7 @@ fn test_mutation_expiry_boundaries_direct_and_delegated() {
     f.token_admin.mint(&depositor, &100_000_000);
     f.treasury.deposit_muxed(
         &depositor,
-        &MuxedAddress::new(f.treasury_id.clone(), 1),
+        MuxedAddress::new(f.treasury_id.clone(), 1),
         &f.token_id,
         &100_000_000,
     );
@@ -4852,7 +4864,7 @@ fn test_mutation_expiry_boundaries_direct_and_delegated() {
         .try_agent_spend(
             &agent,
             &f.token_id,
-            &MuxedAddress::from(shop.clone()),
+            MuxedAddress::from(shop.clone()),
             &1_000_000,
             &symbol_short!("XLM"),
         )
@@ -4869,7 +4881,11 @@ fn test_mutation_expiry_boundaries_direct_and_delegated() {
         ],
     });
     let del_ok = f.env.as_contract(&f.treasury_id, || {
-        authorize_delegated_contexts(&f.env, &vec![&f.env, ctx.clone()], &vec![&f.env, delegate.clone()])
+        authorize_delegated_contexts(
+            &f.env,
+            &vec![&f.env, ctx.clone()],
+            &vec![&f.env, delegate.clone()],
+        )
     });
     assert_eq!(del_ok, Ok(()));
 
@@ -4880,7 +4896,7 @@ fn test_mutation_expiry_boundaries_direct_and_delegated() {
         f.treasury.try_agent_spend(
             &agent,
             &f.token_id,
-            &MuxedAddress::from(shop.clone()),
+            MuxedAddress::from(shop.clone()),
             &1_000_000,
             &symbol_short!("XLM"),
         ),
@@ -4941,7 +4957,10 @@ fn test_mutation_unspent_hidden_limits_key_earns_full_reward_and_zero_skips_tran
         .filter_by_contract(&f2.token_id)
         .events()
         .len();
-    assert_eq!(transfer_events, 0, "zero reward must not invoke token.transfer");
+    assert_eq!(
+        transfer_events, 0,
+        "zero reward must not invoke token.transfer"
+    );
 }
 
 #[test]
@@ -4953,7 +4972,7 @@ fn test_mutation_pq_outflow_ignores_non_token_fns_and_cancel_pending_emits_count
     f.token_admin.mint(&depositor, &100_000);
     f.treasury.deposit_muxed(
         &depositor,
-        &MuxedAddress::new(f.treasury_id.clone(), 1),
+        MuxedAddress::new(f.treasury_id.clone(), 1),
         &f.token_id,
         &100_000,
     );
@@ -5010,7 +5029,9 @@ fn test_mutation_pq_outflow_ignores_non_token_fns_and_cancel_pending_emits_count
     let events = f.env.events().all().filter_by_contract(&f.treasury_id);
     let debug = std::format!("{:?}", events.events());
     assert!(
-        debug.contains("pending_cancelled") && debug.contains("allowances_ended") && debug.contains("U32(1)"),
+        debug.contains("pending_cancelled")
+            && debug.contains("allowances_ended")
+            && debug.contains("U32(1)"),
         "expected PendingCancelledEvent with allowances_ended == 1, got: {}",
         debug
     );
@@ -5025,7 +5046,7 @@ fn test_mutation_shared_budget_cap_allows_within_cap_and_blocks_over_cap() {
     f.token_admin.mint(&depositor, &1_000_000_000);
     f.treasury.deposit_muxed(
         &depositor,
-        &MuxedAddress::new(f.treasury_id.clone(), 1),
+        MuxedAddress::new(f.treasury_id.clone(), 1),
         &f.token_id,
         &1_000_000_000,
     );
@@ -5084,7 +5105,7 @@ fn test_mutation_shared_budget_cap_allows_within_cap_and_blocks_over_cap() {
         .try_agent_spend(
             &agent,
             &f.token_id,
-            &MuxedAddress::from(shop.clone()),
+            MuxedAddress::from(shop.clone()),
             &20_000_000,
             &symbol_short!("XLM"),
         )
@@ -5095,7 +5116,7 @@ fn test_mutation_shared_budget_cap_allows_within_cap_and_blocks_over_cap() {
         f.treasury.try_agent_spend(
             &agent,
             &f.token_id,
-            &MuxedAddress::from(shop),
+            MuxedAddress::from(shop),
             &30_000_000,
             &symbol_short!("XLM"),
         ),

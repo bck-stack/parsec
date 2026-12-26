@@ -64,14 +64,13 @@ const REDSTONE_MULTI_FEED_ID = "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHD
 /** Chainlink data feeds on Testnet, read through `parsec-chainlink-adapter`. */
 const CHAINLINK_PROXY_ID = "CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4";
 /**
- * How old a price may be. Reflector publishes every 5 minutes. The other two write when the price
- * moves: over the week before 25 December 2026 the longest pause was 6 hours for RedStone and 3.7
- * hours for Chainlink's XLM feed. Chainlink writes the dollar coins once a day, so for those the
- * other two have to agree.
+ * How old a price may be: the longest pause of each source plus one hour. Reflector publishes every
+ * 5 minutes. The other two write when the price moves, and otherwise on a timer. In the week before
+ * 26 December 2026 the longest pause for USDC was 12 hours for RedStone and 24 hours for Chainlink.
  */
 const REFLECTOR_STALENESS_SECS = 3_600;
-const REDSTONE_STALENESS_SECS = 8 * 3_600;
-const CHAINLINK_STALENESS_SECS = 4 * 3_600;
+const REDSTONE_STALENESS_SECS = 13 * 3_600;
+const CHAINLINK_STALENESS_SECS = 25 * 3_600;
 const MIN_ORACLE_QUORUM = 2;
 const MAX_ORACLE_DEVIATION_BPS = 500;
 /** Test USDC the sponsor buys on the Testnet exchange for the vaults that pay other companies. */

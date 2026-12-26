@@ -36,6 +36,13 @@ More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#qui
 - **Answer.** The rules sit in the account. Before any token moves, the wallet asks three independent oracles for the price, two of which have to agree, then checks the limit per payment, the limit per 24 hours, the approved addresses and the pause between payments.
 - **What the agent can never reach.** Only 10% of every deposit is spendable by the agent. 70% waits for a post-quantum signature and 20% is time-locked.
 
+## Why Stellar
+
+- **An account can be a contract.** The limit runs inside it, before any token moves, whoever holds the key.
+- **Protocol 30 checks post-quantum signatures inside a contract** (CAP-87). One such signature guards the savings and turns the switch.
+- **Many accounts can share one code reference** (CAP-85, Protocol 30). One transaction for [0.0018 XLM](https://stellar.expert/explorer/testnet/tx/8562e953fec49d1478e42a9cd05fea00db3b1ae48db5cdc3ea5faf8baf46be24) stopped 101 wallets.
+- **Paid APIs are there already.** A published x402 client pays in about five seconds, and no shop has to know Parsec.
+
 ## How Parsec Compares
 
 The other rules an account can have say who signs, or how many tokens move. Parsec counts dollars, keeps most of the money where the agent cannot reach it, and gives you one stop for all your agents.
@@ -149,7 +156,7 @@ What is live and what is simulated, piece by piece: [status table](docs/TECHNICA
 | Agent Discovery | [`/llms.txt`](https://parsec-treasury.onrender.com/llms.txt), [`/skill.md`](https://parsec-treasury.onrender.com/skill.md), [`/.well-known/parsec.json`](https://parsec-treasury.onrender.com/.well-known/parsec.json) |
 | Telegram Bot (optional integration) | [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) |
 
-Everything runs against live Stellar Testnet contracts (unaudited, Testnet only). The served discovery documents use the live `https://` origin; local examples below use `http://127.0.0.1:8787`.
+Everything runs against live Stellar Testnet contracts (unaudited, Testnet only). The served discovery documents use the live `https://` origin; a copy you run yourself uses its own.
 
 ## Documentation
 

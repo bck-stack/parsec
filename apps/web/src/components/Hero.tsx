@@ -60,7 +60,7 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
               )}
             </p>
             <p className="mt-1.5 text-sm text-slate-300" data-testid="most-lost-reward">
-              {plain ? "Reward set aside for handing the key in:" : "Set-aside leak reward (from ColdPq): "}
+              {plain ? "Reward set aside for handing the key in: " : "Set-aside leak reward (from ColdPq): "}
               <strong className="mono-tabular text-[#F4F1EA]">
                 {Number(openKey.rewardXlm.toFixed(3))} XLM
                 {openKey.rewardUsd !== null && openKey.rewardUsd !== undefined ? ` (${money(openKey.rewardUsd)})` : ""}

@@ -1,6 +1,6 @@
 # Parsec Agent Playbook
 
-This playbook shows an autonomous agent or treasury client how to use Parsec on Stellar Testnet (protocol 30). Every step uses a real endpoint, MCP tool, or CLI command from this repository. Contract IDs come from `deployments/testnet.json` and are also served by `GET /.well-known/parsec.json`.
+Parsec is the spending limit and the stop button for AI agents on Stellar. This playbook shows an autonomous agent or treasury client how to use Parsec on Stellar Testnet (protocol 30). Every step uses a real endpoint, MCP tool, or CLI command from this repository. Contract IDs come from `deployments/testnet.json` and are also served by `GET /.well-known/parsec.json`.
 
 Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account. The payment channel is a Stellar-native HTTP 402 voucher channel inspired by MPP; it is not wire-compatible with `@stellar/mpp`.
 

@@ -1,6 +1,7 @@
 {
   "name": "@parsec/cli",
   "version": "0.1.0",
+  "description": "Parsec command line: pay from a limited wallet, look at an address, read the fleet and the live prices.",
   "type": "module",
   "bin": {
     "parsec": "./dist/index.js",

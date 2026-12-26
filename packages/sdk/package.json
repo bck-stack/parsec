@@ -1,6 +1,7 @@
 {
   "name": "@parsec/sdk",
   "version": "0.1.0",
+  "description": "Parsec TypeScript SDK: dollar limits, stop signatures and stop cards for AI agents' wallets on Stellar.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

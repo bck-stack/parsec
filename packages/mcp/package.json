@@ -1,6 +1,7 @@
 {
   "name": "@parsec/mcp",
   "version": "0.1.0",
+  "description": "Parsec MCP server: 11 tools that let an agent pay from a Stellar wallet with limits.",
   "type": "module",
   "bin": {
     "parsec-mcp": "./dist/index.js"

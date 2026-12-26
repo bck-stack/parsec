@@ -1,6 +1,6 @@
 # Parsec
 
-> Post-quantum (ML-DSA-44/65/87) treasury vaults, CAP-84 W... muxed sub-accounts with a 70/20/10 deposit waterfall, USD-capped agent spending priced by three oracles of which two have to agree, x402 v2 payments from the vault, and HTTP 402 per-token payment streams over a Stellar-native voucher channel inspired by MPP (not wire-compatible with @stellar/mpp) on Stellar Protocol 30. Deployed on Stellar Testnet only. Unaudited.
+> The spending limit and the stop button for AI agents on Stellar, inside the account itself. An agent that is fooled, or whose key is stolen, cannot pay above the limits, and one signature or one paper card stops every agent of an owner. Accounts built with OpenZeppelin's library can add both. Built from post-quantum (ML-DSA-44/65/87) treasury vaults, CAP-84 W... muxed sub-accounts with a 70/20/10 deposit waterfall, USD-capped agent spending priced by three oracles of which two have to agree, x402 v2 payments from the vault, and HTTP 402 per-token payment streams over a Stellar-native voucher channel inspired by MPP (not wire-compatible with @stellar/mpp) on Stellar Protocol 30. Deployed on Stellar Testnet only. Unaudited.
 
 ## Live deployment
 - Live app and API: https://parsec-treasury.onrender.com

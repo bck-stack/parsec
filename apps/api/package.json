@@ -1,6 +1,7 @@
 {
   "name": "@parsec/api",
   "version": "0.1.0",
+  "description": "Parsec API: the live agent, the Testnet relay, the remote MCP server and the automatic stop.",
   "type": "module",
   "main": "./dist/index.js",
   "scripts": {

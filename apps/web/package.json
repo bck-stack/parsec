@@ -1,6 +1,7 @@
 {
   "name": "@parsec/web",
   "version": "0.1.0",
+  "description": "Parsec web app: fool the agent, steal its key, stop all of them.",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5173",

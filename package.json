@@ -1,6 +1,7 @@
 {
   "name": "parsec-monorepo",
   "version": "0.1.0",
+  "description": "The spending limit and the stop button for AI agents on Stellar, inside the account itself. Fool the agent, steal its key: the money stays.",
   "private": true,
   "type": "module",
   "scripts": {

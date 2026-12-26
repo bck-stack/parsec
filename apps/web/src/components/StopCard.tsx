@@ -34,7 +34,7 @@ export function PaperCard({ owner, secretHex, stopCardId }: { owner: string; sec
         <Qr value={stopUrl(owner, secretHex)} label="QR code that stops the agents" />
         <p className="text-center text-sm font-semibold">Scan, press the red button, and no agent can pay.</p>
         <p className="text-xs">It works once, for anyone who holds it, without the owner's key. It cannot move money and cannot start anything again.</p>
-        <p className="break-all text-[10px] leading-snug text-slate-600">
+        <p className="wrap-anywhere text-[10px] leading-snug text-slate-600">
           Stops {owner}. If the site is gone: <span className="mono-tabular">{stopCommand(stopCardId, owner, secretHex)}</span>
         </p>
       </div>
@@ -126,7 +126,7 @@ export function StopPage({ owner, secretHex }: { owner: string; secretHex: strin
         </p>
       )}
       {error && state && whole && (
-        <p className="break-all text-xs text-slate-400">
+        <p className="wrap-anywhere text-xs text-slate-400">
           Anyone can also send it without this site: <span className="mono-tabular">{stopCommand(state.stopCardId, owner, secretHex)}</span>
         </p>
       )}

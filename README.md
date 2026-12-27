@@ -40,7 +40,7 @@ More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#qui
 
 - **An account can be a contract.** The limit runs inside it, before any token moves, whoever holds the key.
 - **Protocol 30 checks post-quantum signatures inside a contract** (CAP-87). One such signature guards the savings and turns the switch.
-- **Many accounts can share one code reference** (CAP-85, Protocol 30). One transaction for [0.0018 XLM](https://stellar.expert/explorer/testnet/tx/8562e953fec49d1478e42a9cd05fea00db3b1ae48db5cdc3ea5faf8baf46be24) stopped 101 wallets.
+- **Many accounts can share one code reference** (CAP-85, Protocol 28). One transaction for [0.0018 XLM](https://stellar.expert/explorer/testnet/tx/8562e953fec49d1478e42a9cd05fea00db3b1ae48db5cdc3ea5faf8baf46be24) stopped 101 wallets.
 - **Paid APIs are there already.** A published x402 client pays in about five seconds, and no shop has to know Parsec.
 
 ## How Parsec Compares
@@ -108,7 +108,7 @@ With Parsec that person writes the limits once, in dollars, and the account keep
 
 Shared custody for several vaults and payment per token for API sellers also run on these contracts: [other uses](docs/TECHNICAL.md#other-uses).
 
-## Protocol 30 Features It Is Built On
+## Stellar Features It Is Built On
 
 | Feature | What Parsec uses it for | Proof on Testnet |
 |---|---|---|

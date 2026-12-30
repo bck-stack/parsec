@@ -32,7 +32,7 @@ export interface AgentRouteDeps {
   rateLimit: RequestHandler;
   /** Fixed model and wallet for tests; null switches the agent off. */
   agentRuntime?: AgentRuntime | null;
-  getModel: () => AgentModel | null;
+  getModel: () => AgentModel;
   getFacilitator: () => ParsecX402Facilitator | null;
   recordSession: (entry: Omit<AuditRecord, "source" | "timestamp" | "explorerUrl">) => void;
   onBlocked: () => void;
@@ -87,7 +87,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       maxSubmitStroops,
     });
 
-  const canPay = () => Boolean(agentSecret && merchant && xlmSacId && deps.getModel() && deps.getFacilitator());
+  const canPay = () => Boolean(agentSecret && merchant && xlmSacId && deps.getFacilitator());
   const enabled = () => (deps.agentRuntime === undefined ? canPay() && Boolean(usesLocalVault ? relay.openWallets : sharedVaultId) : deps.agentRuntime !== null);
 
   // A copy without secrets: one vault per process, made on the first message and kept until exit.
@@ -108,7 +108,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
   /** The vault a message pays from. `null` when `vaultId` names no vault that works for this agent. */
   async function openVault(vaultId: string | undefined): Promise<{ vaultId: string | null; model: AgentModel; wallet: AgentWallet } | null> {
     if (deps.agentRuntime) return { vaultId: sharedVaultId ?? null, ...deps.agentRuntime };
-    const model = deps.getModel()!;
+    const model = deps.getModel();
     if (vaultId) {
       const vault = await relay.readAgentVault?.(vaultId, agentPublicKey!);
       return vault ? { vaultId, model, wallet: walletFor(vaultId) } : null;
@@ -189,7 +189,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       return res.status(400).json({ error: about === "vaultId" ? "vaultId must be a contract ID (C...)" : `message must be 1 to ${AGENT_MAX_MESSAGE_CHARS} characters` });
     }
     if (!enabled() || !merchant) {
-      return res.status(503).json({ error: "The live agent is not configured on this API (it needs a language model and PARSEC_FEE_PAYER_SECRET)" });
+      return res.status(503).json({ error: "The live agent is not configured on this API (it needs PARSEC_FEE_PAYER_SECRET)" });
     }
     const visitor = req.ip || "local";
     const refuse = (reason: "visitor" | "day" | "queue", retryAfterSecs: number, error: string) =>

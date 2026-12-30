@@ -4,6 +4,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { type AgentModel, createGatewayModel, createOpenRouterModel, firstAvailableModel } from "./agent.js";
+import { withOrderTaker } from "./order-taker.js";
 import { type AgentRuntime, registerAgentRoutes } from "./agent-routes.js";
 import { registerAlarmRoutes } from "./alarm-routes.js";
 import { registerAutoStopRoutes } from "./auto-stop.js";
@@ -280,7 +281,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     relay: opts.relay,
     rateLimit,
     agentRuntime: opts.agentRuntime,
-    getModel: getHostedModel,
+    getModel: () => withOrderTaker(getHostedModel()),
     getFacilitator: getX402Facilitator,
     recordSession,
     onBlocked: () => {

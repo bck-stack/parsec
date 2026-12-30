@@ -288,7 +288,8 @@ export async function runAgent(params: {
       console.warn(`[parsec-api] the agent run ended without a closing sentence: ${e instanceof Error ? e.message : String(e)}`);
       break;
     }
-    modelName = res.model;
+    // A run that began with a language model keeps its name, whoever wrote the last sentence.
+    modelName ||= res.model;
     reply = res.content.trim().replace(/\s*\u2014\s*/g, ", ");
     const calls = allowTools ? res.toolCalls.slice(0, AGENT_MAX_PAYMENTS_PER_RUN - steps.length) : [];
     if (calls.length === 0) break;

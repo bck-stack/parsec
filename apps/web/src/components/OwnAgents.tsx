@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { type ExposureBreakdown, exposureBreakdown } from "@parsec/sdk/browser";
 import { type AgentRun, useAgentInfo } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
@@ -51,6 +52,13 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
   const info = useAgentInfo();
   const { owner, vault, params, busy, step, error } = useOwnVault();
   const workers = useWorkers();
+  const stopped = Boolean(owner?.killSwitch.frozen);
+  const stoppedBefore = useRef(stopped);
+  // An agent at rest shows nothing of a stop, so it tries to pay once more and the wallet answers.
+  useEffect(() => {
+    if (stopped && !stoppedBefore.current && info?.enabled) startTeam(info);
+    stoppedBefore.current = stopped;
+  }, [stopped, info]);
   if (info === null || params === null) {
     return <section className="min-h-[188px] min-w-0 rounded-2xl border border-slate-800 bg-[#0D111A] p-4 sm:p-6" aria-hidden />;
   }
@@ -58,7 +66,6 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
 
   const team = owner?.vaults.filter((v) => v.job) ?? [];
   const working = team.some((v) => workerOf(workers, v.contractId).working);
-  const frozen = Boolean(owner?.killSwitch.frozen);
   const lost = owner ? exposureDetails(owner, params.xlmUsd) : null;
   const payees = [info.supplier, ...(info.outsideSeller ? [info.outsideSeller.payTo] : [])];
   const order = owner?.lastOrder;
@@ -117,7 +124,7 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
                 label="Payments of your agents, by ledger"
               />
               <KillSwitch owner={owner} plain={plain} />
-              {!working && !frozen && (
+              {!working && !stopped && (
                 <button type="button" onClick={() => startTeam(info)} className="text-sm font-medium text-[#F59E0B] underline" data-testid="start-team">
                   Send them back to work
                 </button>
@@ -131,7 +138,7 @@ export function OwnAgents({ mode }: { mode: UiMode }) {
                         {JOB_NAME[v.job!]}
                         <span className="text-xs font-normal text-slate-400">{w.working ? "thinking..." : w.last ? "resting" : ""}</span>
                       </p>
-                      <p className="mt-1 break-words text-slate-300">{w.error ?? (w.last ? lastAct(w.last, v) : "Reading its first task.")}</p>
+                      <p className="mt-1 break-words text-slate-300">{w.error ?? (w.last ? lastAct(w.last, v) : w.working ? "Reading its first task." : "At rest.")}</p>
                     </li>
                   );
                 })}

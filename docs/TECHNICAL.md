@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Parsec is a post-quantum (ML-DSA) treasury built natively on Stellar Protocol 30 ("Bell"). Every deposit is split 70/20/10 into a Cold PQ vault, a Time-Locked Reserve and an Agent Hot wallet, and an AI agent can only ever spend from Agent Hot, within a guardian-signed USD policy, whether it calls the vault or pays straight from it as a smart account. Parsec vaults pay standard x402 v2 resources with the published `@x402/stellar` client and any facilitator (Proof #14). A Stellar-native HTTP 402 voucher channel inspired by MPP covers per-token streams; that channel is not wire-compatible with `@stellar/mpp`.
+Parsec is the spending limit and the stop button for AI agents on Stellar, enforced by the account itself on Protocol 30 ("Bell") and commanded by a post-quantum (ML-DSA) key. Every deposit is split 70/20/10 into a Cold PQ vault, a Time-Locked Reserve and an Agent Hot wallet, and an AI agent can only ever spend from Agent Hot, within a guardian-signed USD policy, whether it calls the vault or pays straight from it as a smart account. Parsec vaults pay standard x402 v2 resources with the published `@x402/stellar` client and any facilitator (Proof #14). A Stellar-native HTTP 402 voucher channel inspired by MPP covers per-token streams; that channel is not wire-compatible with `@stellar/mpp`.
 
 ## The Four Core Pieces
 
@@ -93,7 +93,7 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 
 | Piece | Status |
 |---|---|
-| 12 Soroban contracts, 114 live instances (`parsec-treasury` x101 fleet vaults and 1 x402 vault, `parsec-price-guard`, `parsec-redstone-adapter`, `parsec-chainlink-adapter`, `parsec-fleet-manager`, `parsec-channel`, `parsec-batch`, `parsec-hidden-limits`, `parsec-usd-policy`, `parsec-stop-card` and a second one for drills with its own switch and vault), one `parsec-kill-switch` per owner, and the `parsec-lockdown-wasm` standby image | Live on Stellar Testnet |
+| 12 Soroban contracts, 115 live instances (`parsec-treasury` x101 fleet vaults and 1 x402 vault, `parsec-price-guard`, `parsec-redstone-adapter`, `parsec-chainlink-adapter`, `parsec-fleet-manager`, `parsec-channel`, `parsec-batch`, `parsec-hidden-limits`, `parsec-usd-policy`, `parsec-stop-card` and a second one for drills with its own switch and vault, and the signature verifier of OpenZeppelin's library), one `parsec-kill-switch` per owner, and the `parsec-lockdown-wasm` standby image | Live on Stellar Testnet |
 | `XLM/USD` and `USDC/USD` from Reflector, RedStone and Chainlink through `parsec-price-guard`, two of three have to agree | Live reads on Testnet |
 | Hidden limits: proof made on the agent's side, checked by `parsec-hidden-limits` | Live on Testnet (Proof #22). The setup of the circuit had two contributions, both started by me |
 | Alarm for a broken signature method (`raise_alarm`) | Live on Testnet; a drill is Proof #23. The keys in earnest have no known private key, so only a break of Ed25519 or P-256 can raise it |
@@ -302,7 +302,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 736 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 25 `@parsec/mcp`, 370 `@parsec/api`, 85 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 738 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 370 `@parsec/api`, 86 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

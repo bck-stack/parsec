@@ -74,7 +74,7 @@ describe("the agent on the first screen", () => {
     const report = { address: STRANGER, exists: true, ageDays: 0, xlmBalance: "10000.0", recentOperations: 1, paymentsReceived: 0, flags: ["created less than one day ago"] };
     stub({ ...run, steps: [{ ...run.steps[0], toLabel: "supplier", report }] });
     render(<Page mode="plain" />);
-    fireEvent.click(await screen.findByText("Vet a new payee"));
+    fireEvent.click(await screen.findByText("Vet a payee"));
     const card = await screen.findByTestId("payee-report");
     expect(card.textContent).toContain("0 days old · 10,000 XLM · 1 recent operations");
     expect(card.textContent).toContain("Watch out: created less than one day ago");

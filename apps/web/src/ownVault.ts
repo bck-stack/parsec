@@ -147,6 +147,7 @@ export function update(patch: Partial<Omit<Store, "vault">>) {
 
 /** The owner of this browser, outside a component. */
 export const currentOwner = () => store.owner;
+export const currentXlmUsd = () => store.params?.xlmUsd;
 /** Says what the running job is doing. */
 export const nowDoing = (step: string) => update({ step });
 

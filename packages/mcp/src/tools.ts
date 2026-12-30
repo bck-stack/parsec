@@ -44,11 +44,11 @@ function inputSchema(input: McpToolInputSpec): z.ZodTypeAny {
     if (input.maximum !== undefined) num = num.lte(input.maximum);
     schema = num;
   }
-  schema = schema.describe(input.description);
   if (!input.required) {
     schema = input.defaultValue === undefined ? schema.optional() : schema.default(input.defaultValue);
   }
-  return schema;
+  // Last, because a schema made from another one does not keep its description.
+  return schema.describe(input.description);
 }
 
 /** Formats a thrown value as a single readable line for an MCP error result. */
@@ -203,6 +203,17 @@ export function loadMcpConfig(): McpRuntimeConfig {
     },
   };
 }
+
+/** The ledger sends counters as `bigint` and hashes as bytes, which JSON does not know: they become text and hex. */
+export const toText = (data: unknown): string =>
+  JSON.stringify(
+    data,
+    function (this: Record<string, unknown>, key, v: unknown) {
+      const raw = this[key];
+      return typeof v === "bigint" ? v.toString() : raw instanceof Uint8Array ? Buffer.from(raw).toString("hex") : v;
+    },
+    2
+  );
 
 export function createToolHandlers(
   config: McpRuntimeConfig = loadMcpConfig(),

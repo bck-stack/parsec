@@ -44,7 +44,8 @@ export interface AgentRouteDeps {
 const WINDOW_MS = 10 * 60_000;
 /** Three agents of one visitor, three rounds each, and room for messages by hand. */
 const RUNS_PER_WINDOW = 30;
-const RUNS_PER_DAY = 600;
+/** The first screen has a day of its own, so visitors who run three agents each cannot use it up. */
+const RUNS_PER_DAY = { shared: 300, own: 600 };
 /** Payments of one wallet settle one after another, about 8 seconds each: the last of 8 answers within a proxy's request timeout. */
 const MAX_AT_ONCE = 8;
 const RETRY_SECS = 15;
@@ -142,7 +143,8 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     }
   }
 
-  const messages = new UsageLimit({ perVisitor: RUNS_PER_WINDOW, windowMs: WINDOW_MS, perDay: RUNS_PER_DAY });
+  const limitOf = (perDay: number) => new UsageLimit({ perVisitor: RUNS_PER_WINDOW, windowMs: WINDOW_MS, perDay });
+  const limits = { shared: limitOf(RUNS_PER_DAY.shared), own: limitOf(RUNS_PER_DAY.own) };
   let atOnce = 0;
   const walletQueues = new Map<string, Promise<unknown>>();
   /** One call per vault at a time: two payments signed in the same ledger would race for the same AgentHot balance. */
@@ -192,6 +194,7 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
     const visitor = req.ip || "local";
     const refuse = (reason: "visitor" | "day" | "queue", retryAfterSecs: number, error: string) =>
       res.status(429).setHeader("retry-after", String(retryAfterSecs)).json({ error, reason, retryAfterSecs });
+    const messages = parsed.data.vaultId ? limits.own : limits.shared;
     const usedUp = messages.check(visitor);
     if (usedUp?.by === "visitor") {
       return refuse("visitor", usedUp.retryAfterSecs, `You sent ${RUNS_PER_WINDOW} messages in 10 minutes, the limit for one visitor. The next one is free in ${Math.ceil(usedUp.retryAfterSecs / 60)} min.`);

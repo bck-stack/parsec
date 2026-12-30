@@ -186,7 +186,7 @@ curl -s http://127.0.0.1:8787/api/audit-log
 curl -s -o parsec-audit-log.csv http://127.0.0.1:8787/api/audit-log.csv
 ```
 
-The log combines the 26 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
+The log combines the 27 recorded deployment proofs, every relayed transaction and simulation in the current API session, and a best-effort Soroban RPC `getEvents` query for Vault Alpha and Fleet Manager. RPC keeps about 7 days of events; outside that window `rpcEvents.status` is `unavailable` and the proofs stay verifiable on Horizon and stellar.expert.
 
 ## 8. Subscribe to signed policy and kill-switch alerts
 
@@ -227,4 +227,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 736 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 25 `@parsec/mcp`, 370 `@parsec/api`, 85 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.
+`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 738 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 370 `@parsec/api`, 86 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.

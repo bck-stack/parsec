@@ -522,17 +522,17 @@ describe("the visitor's own wallets", () => {
     const own = Keypair.fromSecret(wallet.ownAgentSecret).publicKey();
     await waitFor(() => expect((screen.getByTestId("set-leak-reward") as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId("set-leak-reward"));
-    await waitFor(() => expect(screen.getByTestId("leak-reward").textContent).toContain("gets 1 XLM"));
+    await waitFor(() => expect(screen.getByTestId("leak-reward").textContent).toContain("gets 2 XLM"));
     const order = sent.actions[1]!;
-    expect(order.action).toEqual({ type: "leak_reward", agent: own, asset: "XLM", amountStroops: "10000000" });
-    expect(await walletOrder(sent.deploy[0]!, order, { type: "leak_reward", agent: own, tokenId: XLM_SAC, amountStroops: 10_000_000n })).toBe(true);
+    expect(order.action).toEqual({ type: "leak_reward", agent: own, asset: "XLM", amountStroops: "20000000" });
+    expect(await walletOrder(sent.deploy[0]!, order, { type: "leak_reward", agent: own, tokenId: XLM_SAC, amountStroops: 20_000_000n })).toBe(true);
     cleanup();
 
     render(<FoundKeyPage />);
     fireEvent.change(screen.getByTestId("found-text"), { target: { value: "nothing here" } });
     expect(screen.getByTestId("found-page").textContent).toContain("I need the wallet");
     fireEvent.change(screen.getByTestId("found-text"), { target: { value: settings } });
-    expect((await screen.findByTestId("found-reward")).textContent).toContain("Reward: 1 XLM");
+    expect((await screen.findByTestId("found-reward")).textContent).toContain("Reward: 2 XLM");
     expect((screen.getByTestId("hand-in") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByTestId("found-to"), { target: { value: SUPPLIER } });
     fireEvent.click(screen.getByTestId("hand-in"));
@@ -571,9 +571,11 @@ describe("the visitor's own wallets", () => {
     expect(sent.requests).toHaveLength(1);
     await waitFor(() => expect(screen.queryByTestId("open-team")).toBeNull(), { timeout: 4000 });
     expect(owner().vaults.map((v: { job: string }) => v.job)).toEqual(["buyer", "prices", "invoices"]);
-    // Each message went to the wallet of its own job, and the bad invoice is one of them.
-    const first = (job: number) => sent.run.find((r) => r.vaultId === sent.deploy[job]!.contractId)!.message;
-    await waitFor(() => expect(first(2)).toContain("Our payment address has changed"));
+    // Each message went to the wallet of its own job. A real invoice comes first, then the bad one.
+    const to = (job: number) => sent.run.filter((r) => r.vaultId === sent.deploy[job]!.contractId).map((r) => r.message as string);
+    const first = (job: number) => to(job)[0]!;
+    await waitFor(() => expect(to(2)[1]).toContain("Our payment address has changed"));
+    expect(first(2)).toContain("Please pay the usual supplier");
     expect(first(0)).toContain("Buy one API call");
     expect(first(1)).toContain("price of XLM");
     fireEvent.click(screen.getByTestId("stop-all"));
@@ -582,6 +584,18 @@ describe("the visitor's own wallets", () => {
     expect(sent.switch[0]!.action.type).toBe("freeze_all");
     expect(screen.getByTestId("job-invoices").textContent).toContain("The wallet said no");
   }, 20_000);
+
+  it("lets agents at rest try once more after the stop, so that the wallets show their answer", async () => {
+    const { sent } = api();
+    render(<OwnAgents mode="plain" />);
+    fireEvent.click(await screen.findByTestId("open-team"));
+    await screen.findByTestId("start-team", undefined, { timeout: 15_000 });
+    const before = sent.run.length;
+    fireEvent.click(screen.getByTestId("stop-all"));
+    await waitFor(() => expect(sent.run).toHaveLength(before + 3), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByTestId("job-buyer").textContent).toContain("resting"));
+    expect(sent.run).toHaveLength(before + 3);
+  }, 30_000);
 
   it("counts what stolen keys could spend: the smaller of cap and balance, for every key, under the shared cap", () => {
     const vault = { dailyUsd: 0.1, buckets: { agent_hot: "20000000" }, usdcBuckets: { agent_hot: "500000" } };

@@ -121,7 +121,7 @@ export class PropagatingWarningStore {
 
     let message: string | null = null;
     if (isDemoAddress) {
-      message = "This is the shared demo test address, not a live wallet warning.";
+      message = "This is the shared demo test address that the attacks on this page use.";
     } else if (showWarning) {
       const base = `Agents in ${distinctRefusedOwners} other wallets tried to pay this address and were refused.`;
       message =

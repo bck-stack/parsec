@@ -6,6 +6,7 @@ import {
   dispatchTool,
   formatToolError,
   missingToolHandlers,
+  toText,
   toolInputShape,
   type McpRuntimeConfig,
 } from "../src/tools.js";
@@ -27,6 +28,10 @@ function okFetch(body: Record<string, unknown>) {
 }
 
 describe("@parsec/mcp tool schema completeness", () => {
+  it("sends the ledger's big numbers and hashes as text", () => {
+    expect(JSON.parse(toText({ status: { count: 101n, a: new Uint8Array([1, 255]), b: Buffer.from([2]) }, vaults: ["C"] }))).toEqual({ status: { count: "101", a: "01ff", b: "02" }, vaults: ["C"] });
+  });
+
   it("has a handler for every catalog tool and no extra tools", () => {
     const handlers = createToolHandlers(CONFIG);
     expect(missingToolHandlers(handlers)).toEqual([]);

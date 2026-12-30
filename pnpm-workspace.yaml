@@ -2,3 +2,7 @@ packages:
   - "packages/*"
   - "apps/*"
   - "circuits"
+# Releases with the fixes for the advisories of November and December 2026; the Stellar packages pin older ones.
+overrides:
+  axios: "1.23.0"
+  semver: "7.8.6"

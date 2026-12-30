@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { PARSEC_MCP_TOOLS } from "@parsec/sdk";
-import { createToolHandlers, dispatchTool, formatToolError, loadMcpConfig, toolInputShape } from "./tools.js";
+import { createToolHandlers, dispatchTool, formatToolError, loadMcpConfig, toolInputShape, toText } from "./tools.js";
 import { createWalletTools, walletFromEnv } from "./wallet.js";
 
 const server = new McpServer({
@@ -14,7 +14,7 @@ const handlers = createToolHandlers();
 
 function jsonContent(data: unknown) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
+    content: [{ type: "text" as const, text: toText(data) }],
   };
 }
 

@@ -291,7 +291,7 @@ describe("Telegram inline keyboards", () => {
       ],
     ]);
     expect(layout((await buildTelegramReply("/check 20", deps())).replyMarkup)).toEqual([
-      [["Attack the Limits", app({ tab: "redteam" })]],
+      [["Fool the Agent", app()]],
       [
         ["Pay 2 XLM?", "cb:check:2"],
         ["Pay 20 XLM?", "cb:check:20"],
@@ -411,7 +411,7 @@ describe("Telegram callback queries", () => {
     expect(sender.sent[0]!.chatId).toBe(4242);
     expect(sender.sent[0]!.options?.parseMode).toBe("HTML");
     expect(sender.sent[0]!.text.startsWith("<b>The contract refuses")).toBe(true);
-    expect(layout(sender.sent[0]!.options?.replyMarkup)[0]).toEqual([["Attack the Limits", "https://parsec.live/?tg=1&tab=redteam"]]);
+    expect(layout(sender.sent[0]!.options?.replyMarkup)[0]).toEqual([["Fool the Agent", "https://parsec.live/?tg=1"]]);
 
     const unknown = await request(app).post("/api/telegram/webhook").send(callbackUpdate("cb:nope"));
     expect(unknown.body).toMatchObject({ command: "unknown", callbackAnswered: true, delivered: false });

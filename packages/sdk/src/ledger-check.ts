@@ -323,7 +323,7 @@ export function ledgerClaims(d: RecordedRun): LedgerClaim[] {
   claim(one, "It opened a payment channel", p.openChannel.txHash, "open_channel", { contract: c.channelId });
   claim(one, "Ten small payments settled as one", p.settleVoucher.txHash, "settle_voucher", { contract: c.channelId });
   alphaCall("A direct deposit was booked", p.reconcile, "reconcile_direct_muxed_deposit");
-  alphaCall("Its post-quantum key took money out of the reserve", p.pqWithdraw, "pq_withdraw");
+  alphaCall("Its post-quantum key took money out of the savings", p.pqWithdraw, "pq_withdraw");
   alphaCall("So did the offline recovery page", p.pqWithdrawRecoveryCli, "pq_withdraw");
   claim(one, "Its post-quantum key approved a token allowance", p.customAccountCheckAuth.txHash, "approve", { contract: c.xlmSacId, payer: alpha });
   claim(one, "The key that set the fleet up handed over to the one that runs it", p.fleetKeyRotated.txHash, "pq_rotate_guardian", { contract: c.fleetManagerId });

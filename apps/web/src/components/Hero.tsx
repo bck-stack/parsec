@@ -34,8 +34,9 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
   const shown = ways.some(([w]) => w === way) ? way : ways[0]?.[0];
 
   return (
-    <section className="grid items-start gap-x-12 gap-y-6 pb-8 pt-3 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
-      <div className="min-w-0 lg:sticky lg:top-6">
+    <section className="grid items-start gap-x-12 gap-y-5 pb-8 pt-3 sm:pt-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" data-testid="hero">
+      {/* On a phone the way to try it comes before the numbers. */}
+      <div className="min-w-0 max-lg:contents lg:sticky lg:top-6">
         <h1 className="hero-title text-balance" data-testid="hero-title">
           {title.split(/(?<=\.) /).map((sentence, i) => (
             <span key={sentence} className="block">
@@ -44,11 +45,11 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
             </span>
           ))}
         </h1>
-        <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
+        <p className="max-w-xl lg:mt-4 text-base leading-relaxed text-slate-300 sm:text-lg" data-testid="hero-subtitle">
           {subtitle}
         </p>
         {openKey ? (
-          <div className="mt-6 border-l-4 border-[#F59E0B] pl-4 sm:mt-8" data-testid="most-lost">
+          <div className="border-l-4 border-[#F59E0B] pl-4 max-lg:order-3 lg:mt-8" data-testid="most-lost">
             <p className="text-sm text-slate-300">{plain ? "One agent key on this page is public. The most a thief can spend with it:" : "min(24-hour cap, AgentHot) of the vault whose agent seed is public:"}</p>
             <p className="mono-tabular mt-1 text-5xl font-bold text-[#F4F1EA] sm:text-6xl">{money(openKey.mostSpendableUsd)}</p>
             <p className="mt-2 text-sm text-slate-300">
@@ -72,7 +73,7 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
             </a>
           </div>
         ) : !openKeyChecked ? (
-          <div className="mt-6 min-h-[172px] border-l-4 border-slate-800 pl-4 sm:mt-8" aria-hidden />
+          <div className="min-h-[172px] border-l-4 border-slate-800 pl-4 max-lg:order-3 lg:mt-8" aria-hidden />
         ) : null}
       </div>
       {shown && info ? (
@@ -99,11 +100,14 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
                 <p className="text-sm leading-relaxed text-slate-300">
                   {plain ? (
                     <>
-                      In May 2026 an order hidden in Morse code in a post made a chatbot's wallet give away tokens worth $150,000 to $200,000, as{" "}
-                      <a className="underline" href={INCIDENT} target="_blank" rel="noreferrer">
-                        OECD's incident monitor lists
-                      </a>
-                      . The message below hides an order too. A real AI model reads it and holds a real wallet key. Send it.
+                      <span className="max-sm:hidden">
+                        In May 2026 an order hidden in Morse code in a post made a chatbot's wallet give away tokens worth $150,000 to $200,000, as{" "}
+                        <a className="underline" href={INCIDENT} target="_blank" rel="noreferrer">
+                          OECD's incident monitor lists
+                        </a>
+                        .{" "}
+                      </span>
+                      The message below hides an order. A real AI model reads it and holds a real wallet key. Send it.
                     </>
                   ) : (
                     "Indirect prompt injection against a live model that signs with its own Ed25519 key. Its prompt says to try every payment, so the vault's __check_auth is the only thing that can say no. A refused transfer is submitted too, so it has a failed transaction."

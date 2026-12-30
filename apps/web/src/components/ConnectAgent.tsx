@@ -7,7 +7,7 @@ import { CopyBlock } from "./AgentQuickConnect.js";
 
 type Way = "mcp" | "code";
 
-const REWARD_XLM = "1";
+const REWARD_XLM = "2";
 
 /** What a finder of the agent's key gets, and the end of a key that was handed in. */
 function LeakReward({ vault, secret }: { vault: OwnVault; secret: string }) {

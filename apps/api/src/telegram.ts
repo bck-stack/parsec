@@ -500,7 +500,7 @@ async function fleetCard(deps: TelegramBotDeps): Promise<Card> {
 }
 
 const checkKeyboard = (deps: TelegramBotDeps) =>
-  keyboard([[miniAppButton(deps, "Attack the Limits", { tab: "redteam" })], [cb("Pay 2 XLM?", "cb:check:2"), cb("Pay 20 XLM?", "cb:check:20")]]);
+  keyboard([[miniAppButton(deps, "Fool the Agent")], [cb("Pay 2 XLM?", "cb:check:2"), cb("Pay 20 XLM?", "cb:check:20")]]);
 
 async function checkCard(deps: TelegramBotDeps, args: string[]): Promise<Card> {
   if (args.length === 0) {

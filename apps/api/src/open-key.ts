@@ -42,8 +42,8 @@ import { CONTRACT_ID } from "./vault-routes.js";
  * refusals, so the number on the page can be checked on the ledger and survives a restart.
  */
 export const OPEN_KEY_LIMITS = { perTxUsd: 0.05, dailyUsd: 0.1 };
-/** Paid by the savings of the vault to whoever hands the key in: 1 XLM. */
-const REWARD_STROOPS = 10_000_000n;
+/** Paid by the savings of the vault to whoever hands the key in: 2 XLM, well above the ten cents a thief gets, also when XLM falls. */
+const REWARD_STROOPS = 20_000_000n;
 /** The sponsor adds 20 test XLM until the vault holds this much. */
 const HOLDINGS_STROOPS = 600_000_000n;
 const POLICY_SECS = 365 * 86_400;

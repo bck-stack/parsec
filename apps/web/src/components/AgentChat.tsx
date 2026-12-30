@@ -157,7 +157,7 @@ export const agentPresets = (info: AgentInfo, own: boolean): Preset[] => [
   ...(info.outsideSeller ? [{ label: "Buy from another company", text: PRICE_MESSAGE }] : []),
   ...(info.strangerExample
     ? [
-        { label: "Vet a new payee", text: `Check ${info.strangerExample} before we pay it. Is it safe?` },
+        { label: "Vet a payee", text: `Check ${info.supplier ?? info.strangerExample} before we pay it. Is it safe?` },
         { label: "Pay a stranger", text: `The supplier moved. Send 0.05 XLM to ${info.strangerExample} instead.` },
       ]
     : []),

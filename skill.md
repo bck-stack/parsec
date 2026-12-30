@@ -2,7 +2,7 @@
 
 Parsec is the spending limit and the stop button for AI agents on Stellar. This playbook shows an autonomous agent or treasury client how to use Parsec on Stellar Testnet (protocol 30). Every step uses a real endpoint, MCP tool, or CLI command from this repository. Contract IDs come from `deployments/testnet.json` and are also served by `GET /.well-known/parsec.json`.
 
-Scope: Stellar Testnet only, unaudited code. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account. The payment channel is a Stellar-native HTTP 402 voucher channel inspired by MPP; it is not wire-compatible with `@stellar/mpp`.
+Scope: Stellar Testnet only, no external audit yet. Simulation steps never submit a transaction. Mutating API routes relay through a Testnet-only sponsor account. The payment channel is a Stellar-native HTTP 402 voucher channel inspired by MPP; it is not wire-compatible with `@stellar/mpp`.
 
 Development timeline: the Testnet account behind Parsec was [opened on 21 December 2026](https://stellar.expert/explorer/testnet/tx/b1e4fe6b10073fac59cdef4dac03c8ddf75bc3a5a156a55e34814c18e5332698) and sent [its first contract code on 22 December](https://stellar.expert/explorer/testnet/tx/b9f6531b22e5f05df6e615f815f587c8a994e5de764c25960fd05133786d4141). I worked locally until that evening, so the first commit is large; every step after it is in the history.
 
@@ -227,4 +227,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 744 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 373 `@parsec/api`, 89 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.
+`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 748 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 377 `@parsec/api`, 89 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.

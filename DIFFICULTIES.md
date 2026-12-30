@@ -120,7 +120,7 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Fix.** Extending an entry twice does no harm, so the job builds the transaction again, up to three times.
 
-## 13. The agent package that existed only on my machine
+## 13. An agent package that a fresh machine can install
 
 **Symptom.** The block under **Connect my agent** worked locally. On the hosted site `npx` stopped with `TAR_BAD_ARCHIVE`.
 
@@ -184,7 +184,7 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 
 **Fix.** The same values go through hashes of at most three inputs. The contract does the same with the host's own Poseidon function, and a test compares both sides.
 
-## 21. The node was slow, and I asked it for too much
+## 21. Asking a slow node for less
 
 **Symptom.** On one evening every page took five seconds longer than usual, and a guard check of one second took 26.
 

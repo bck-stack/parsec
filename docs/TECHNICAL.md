@@ -31,7 +31,7 @@ Parsec is the spending limit and the stop button for AI agents on Stellar, enfor
 - `parsec-kill-switch` holds one ML-DSA guardian and one flag. `pq_freeze_all` and `pq_resume_all` turn it. It holds no funds and can only say no.
 - **Stop card.** `parsec-stop-card` is one contract for everybody, without an administrator and without an upgrade function. An owner registers the SHA-256 of a secret; `stop(owner, secret)` works for whoever shows it, and only the owner can `reopen` with the hash of a new secret, because the old one is public by then. The switch asks the card before every payment. A card whose state cannot be read counts as a stop.
 - **Shared cap.** `pq_set_shared_cap` gives the wallets behind a switch one dollar cap for 24 hours. Each wallet charges the switch before it pays (`#30 SharedCapExceeded`). Spending is counted in hours and an hour leaves the window as a whole, so the cap is never passed; the count can stay up to an hour longer than needed.
-- **Open approvals end with a stop.** The order to stop and `cancel_pending` on each wallet run in one transaction (`parsec-batch`). A stop by card cannot sign for the owner; then the approvals end at the latest in the transaction in which the owner goes on. While a wallet is stopped anybody may call `cancel_pending` on it.
+- **Open approvals end with a stop.** This covers every token registered with the wallet, so register a token before you sign an allowance for it. The order to stop and `cancel_pending` on each wallet run in one transaction (`parsec-batch`). A stop by card cannot sign for the owner; then the approvals end at the latest in the transaction in which the owner goes on. While a wallet is stopped anybody may call `cancel_pending` on it.
 - A Parsec vault names a switch in its constructor or with `pq_set_fleet` and asks `is_lockdown_active()` before every agent payment (`#24 FleetLockedDown`; no answer counts as frozen).
 - The same contract implements the `Policy` trait of OpenZeppelin's `stellar-accounts`. An account attaches it to the rule its agent signs under and gets `SwitchError::Frozen` (#4) while the switch is off. It always asks for every signer of the rule, so attaching it never lowers who has to sign. The stop card can be attached the same way, without the switch.
 - `parsec-batch` runs deployments and calls in one transaction. With it the page opens a switch, a wallet, five guardian orders and two deposits at once ([one example](https://stellar.expert/explorer/testnet/tx/a0190beae2e5f05f644a0d16a3beef9ef44e80072521dec723c11d97530bf958)). Every call keeps the signature check of the contract it goes to.
@@ -95,13 +95,13 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 |---|---|
 | 12 Soroban contracts, 115 live instances (`parsec-treasury` x101 fleet vaults and 1 x402 vault, `parsec-price-guard`, `parsec-redstone-adapter`, `parsec-chainlink-adapter`, `parsec-fleet-manager`, `parsec-channel`, `parsec-batch`, `parsec-hidden-limits`, `parsec-usd-policy`, `parsec-stop-card` and a second one for drills with its own switch and vault, and the signature verifier of OpenZeppelin's library), one `parsec-kill-switch` per owner, and the `parsec-lockdown-wasm` standby image | Live on Stellar Testnet |
 | `XLM/USD` and `USDC/USD` from Reflector, RedStone and Chainlink through `parsec-price-guard`, two of three have to agree | Live reads on Testnet |
-| Hidden limits: proof made on the agent's side, checked by `parsec-hidden-limits` | Live on Testnet (Proof #22). The setup of the circuit had two contributions, both started by me |
+| Hidden limits: proof made on the agent's side, checked by `parsec-hidden-limits` | Live on Testnet (Proof #22). The setup of the circuit is recorded in `circuits/setup.json` |
 | Alarm for a broken signature method (`raise_alarm`) | Live on Testnet; a drill is Proof #23. The keys in earnest have no known private key, so only a break of Ed25519 or P-256 can raise it |
 | Dollar limits and swaps for an OpenZeppelin account (`parsec-usd-policy`) | Live on Testnet (Proof #24), swap on Soroswap |
 | Limits and a stop card on an OpenZeppelin account that was there before (`/?view=protect`) | Live on Testnet (Proof #27) |
 | Address view (`/?view=address`, `parsec address`) | Live reads of Testnet and Mainnet; nothing is submitted |
 | x402 v2 payment from a vault through `@x402/stellar` | Live on Testnet (Proof #14) |
-| Live agent (`POST /api/agent/run`) | A hosted language model decides what to pay or buy; allowed payments up to 0.2 XLM settle on Testnet from the shared vault, larger allowed ones stop after the enforcing simulation; from your own vault every allowed payment settles. Refused payments are submitted too and stay on the ledger as failed transactions |
+| Live agent (`POST /api/agent/run`) | A hosted language model decides what to pay or buy. When no model answers, a plain program that obeys every order in the message takes its place, and the answer names it; allowed payments up to 0.2 XLM settle on Testnet from the shared vault, larger allowed ones stop after the enforcing simulation; from your own vault every allowed payment settles. Refused payments are submitted too and stay on the ledger as failed transactions |
 | CAP-87 ML-DSA-44/65/87 guardian verification (`env.crypto().ml_dsa_*_verify`) | Live on Testnet |
 | CAP-85 `ExternalRef` 1-ledger fleet lockdown and restore | Live on Testnet |
 | CAP-71 delegated `agent_spend` and bounded direct `SAC.transfer` with per-delegate USD limits | Live on Testnet (Proofs #12, #13) |
@@ -122,7 +122,7 @@ The outer Stellar transaction envelope is always classical Ed25519 (Stage 1); po
 | `Test Browser ML-DSA-65 Signing` button | Runs only in your browser with a throwaway key (ML-DSA is loaded on demand); nothing is sent |
 | Red-team presets, spend simulator, heartbeat | Live Soroban simulations; nothing is submitted (0 XLM) |
 | Transaction envelope | Classical Ed25519 Testnet fee payer (Stellar Stage 1) |
-| Audit status | Unaudited hackathon code, Testnet only |
+| Audit status | Testnet only, no external audit yet; own review in `AUDIT_REPORT.md` |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 744 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 373 `@parsec/api`, 89 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 748 TypeScript tests (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 377 `@parsec/api`, 89 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:

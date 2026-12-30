@@ -60,7 +60,7 @@ The other rules an account can have say who signs, or how many tokens move. Pars
 
 A handful of classic accounts can be stopped in one transaction too. What they cannot do is say how much an agent may spend before anybody has to stop it.
 
-**Post-quantum wallets on Stellar.** Parsec is not the only one. Crossmint [announced on 17 December 2026](https://www.crossmint.com/announcement/post-quantum-signers-stellar-moneygram) that its Stellar smart wallets accept post-quantum signers, with a MoneyGram transaction on Mainnet. Its docs also describe [limits per signer](https://docs.crossmint.com/wallets/guides/signers/scopes.md) by token amount and recipient. So the signature alone is not the point of Parsec. The point is what sits around it: one signature or one paper card that stops every agent of an owner across different account contracts, limits in US dollars that two oracles must agree on inside the account, and 90% of every deposit out of the agent's reach.
+**Post-quantum wallets on Stellar.** Crossmint [announced on 17 December 2026](https://www.crossmint.com/announcement/post-quantum-signers-stellar-moneygram) that its Stellar smart wallets accept post-quantum signers, with a MoneyGram transaction on Mainnet. Its docs also describe [limits per signer](https://docs.crossmint.com/wallets/guides/signers/scopes.md) by token amount and recipient. Parsec is about what sits around such a signature: one signature or one paper card that stops every agent of an owner across different account contracts, limits in US dollars that two oracles must agree on inside the account, and 90% of every deposit out of the agent's reach.
 
 ## What You Can Do with It
 
@@ -152,24 +152,15 @@ pnpm install && pnpm build && pnpm start
 
 Open http://127.0.0.1:8787. Every environment variable is optional; [`.env.example`](.env.example) lists them all with their meaning. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
-Tests: `pnpm test` (744 TypeScript), `cargo test --workspace` (265 Rust), `pnpm test:e2e` (26 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). I also broke the money and permission code on purpose, in 270 ways that could matter, and the tests caught 265; the five others change nothing that can be reached. Five rules, among them that the default 70/20/10 split never loses a stroop, whatever 64-bit amount comes in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (748 TypeScript), `cargo test --workspace` (265 Rust), `pnpm test:e2e` (26 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). I also broke the money and permission code on purpose, in 270 ways that could matter, and the tests caught 265; the five others change nothing that can be reached. Five rules, among them that the default 70/20/10 split never loses a stroop, whatever 64-bit amount comes in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
-## What Parsec Enforces, and What It Doesn't
-
-What is not finished:
-
-- Testnet only, no external audit.
-- Whoever finds a leaked key can still spend the few cents its limit allows.
-- The live agent uses a hosted language model with a daily budget, so it can be out of reach for a while. The limits do not depend on it.
-- The published x402 client pays only from wallets with their own code until the public Testnet RPC has the fix in [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783). Parsec's own client pays from both kinds.
-- The setup of the zero-knowledge circuit had two contributions, both started by me. Real money needs independent people.
-
-In detail:
+## What Parsec Enforces
 
 - **Enforced on-chain:** ML-DSA-44/65/87 guardian verification (CAP-87); the 70/20/10 `W...` waterfall (CAP-84); agent signatures, in the ordinary Stellar account format or as a CAP-71 delegate, for `agent_spend` and bounded direct `SAC.transfer` with USD limits per agent and the `AgentHot` firewall; a quorum of two out of three oracles, per-source staleness and divergence checks behind every USD cap; the reserve timelock on delegated and guardian-signed calls; guardian-registered token symbols on vaults and on `parsec-channel` (both ML-DSA-65); monotonic voucher settlement with the USD cap checked when funds are locked; reconciler-only `reconcile_direct_muxed_deposit`; 14-day timelocked fleet upgrades vs the 1-ledger emergency lockdown.
-- **Not enforced by contracts:** Stellar's outer transaction envelope still requires a classical Ed25519 fee-payer signature. The Testnet relay uses a Testnet-only sponsor account. This codebase is an unaudited hackathon implementation. See [`SECURITY.md`](SECURITY.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DIFFICULTIES.md`](DIFFICULTIES.md) and [`AUDIT_REPORT.md`](AUDIT_REPORT.md).
+- **Around the contracts:** as everywhere on Stellar, the outer transaction envelope carries an Ed25519 fee-payer signature; it pays the fee and decides nothing about the wallet. The live agent asks a hosted language model, and when none answers, a plain program that obeys every order it reads takes its place, so the attack never waits. The keys of the zero-knowledge circuit come from the public powers-of-tau ceremony, two contributions and the hash of a later ledger, each recorded in [`circuits/setup.json`](circuits/setup.json).
+- **Scope:** Stellar Testnet, no external audit yet. The published x402 client pays from every wallet with its own code, which is what the page opens; Parsec's own client also pays from the vaults of a shared fleet, where the other one waits for [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783) on the public RPC. See [`SECURITY.md`](SECURITY.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DIFFICULTIES.md`](DIFFICULTIES.md) and [`AUDIT_REPORT.md`](AUDIT_REPORT.md).
 
-What is live and what is simulated, piece by piece: [status table](docs/TECHNICAL.md#what-is-live-on-chain-vs-what-is-simulated).
+What runs live, piece by piece: [status table](docs/TECHNICAL.md#what-is-live-on-chain-vs-what-is-simulated).
 
 ## What Comes Next
 
@@ -187,7 +178,7 @@ What is live and what is simulated, piece by piece: [status table](docs/TECHNICA
 | Agent Discovery | [`/llms.txt`](https://parsec-treasury.onrender.com/llms.txt), [`/skill.md`](https://parsec-treasury.onrender.com/skill.md), [`/.well-known/parsec.json`](https://parsec-treasury.onrender.com/.well-known/parsec.json) |
 | Telegram Bot (optional integration) | [`@parsec_treasury_bot`](https://t.me/parsec_treasury_bot) |
 
-Everything runs against live Stellar Testnet contracts (unaudited, Testnet only). The served discovery documents use the live `https://` origin; a copy you run yourself uses its own.
+Everything runs against live Stellar Testnet contracts. The served discovery documents use the live `https://` origin; a copy you run yourself uses its own.
 
 ## Documentation
 

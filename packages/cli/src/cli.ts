@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { hash as sha256 } from "@stellar/stellar-sdk";
 import {
   ALARM_SENTENCE,
@@ -23,6 +24,7 @@ import {
   signPqAction,
   signVoucherBatch,
 } from "@parsec/sdk";
+import { orderKeptWallet, paint, runTry, stepText, summaryText, type TryNetwork } from "./try.js";
 
 const VAULT_NAMES = ["Vault Alpha", "Vault Beta", "Vault Gamma"] as const;
 
@@ -107,6 +109,7 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
 }
 
 export interface CliDeployments {
+  merchantPublicKey?: string;
   networkPassphrase: string;
   rpcUrl: string;
   contracts: {
@@ -117,8 +120,16 @@ export interface CliDeployments {
     stopCardId?: string;
     xlmSacId?: string;
     usdcSacId?: string;
+    batchId?: string;
   };
   wasmHashes?: { treasury?: string };
+}
+
+function tryNetwork(d: CliDeployments): TryNetwork {
+  const { priceGuardId, batchId, xlmSacId } = d.contracts;
+  const treasuryWasmHash = d.wasmHashes?.treasury;
+  if (!priceGuardId || !batchId || !xlmSacId || !treasuryWasmHash) throw new Error("deployments/testnet.json was not found next to this program");
+  return { rpcUrl: d.rpcUrl, networkPassphrase: d.networkPassphrase, priceGuardId, batchId, xlmSacId, treasuryWasmHash, merchant: d.merchantPublicKey };
 }
 
 export function loadDeployments(): CliDeployments {
@@ -128,6 +139,9 @@ export function loadDeployments(): CliDeployments {
   const candidates = [
     path.resolve(process.cwd(), "deployments/testnet.json"),
     path.resolve(process.cwd(), "../../deployments/testnet.json"),
+    // `packages/cli/dist/cli.js` in a checkout, and `dist/parsec.js` in the package the web app serves (`/parsec.tgz`).
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../deployments/testnet.json"),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../deployments/testnet.json"),
   ];
   for (const file of candidates) {
     if (fs.existsSync(file)) {
@@ -135,6 +149,7 @@ export function loadDeployments(): CliDeployments {
       return {
         networkPassphrase: raw.networkPassphrase ?? envPass,
         rpcUrl: raw.rpcUrl ?? envRpc,
+        merchantPublicKey: raw.merchantPublicKey,
         contracts: {
           priceGuardId: process.env.PARSEC_PRICE_GUARD_ID || raw.contracts?.priceGuardId,
           fleetManagerId:
@@ -144,6 +159,7 @@ export function loadDeployments(): CliDeployments {
           stopCardId: raw.contracts?.stopCardId,
           xlmSacId: raw.contracts?.xlmSacId,
           usdcSacId: raw.contracts?.usdcSacId,
+          batchId: raw.contracts?.batchId,
         },
         wasmHashes: raw.wasmHashes,
       };
@@ -808,6 +824,27 @@ export async function runCliCommand(
           2
         )
       );
+      return 0;
+    }
+
+    case "try": {
+      const json = parsed.flags.json === true;
+      const colours = paint(!json && process.stdout.isTTY === true && !process.env.NO_COLOR);
+      if (!json) io.log(`\n${colours.bold("Parsec: open a wallet for an AI agent, then rob it.")}\nStellar Testnet, test money, new keys. Takes about half a minute.\n`);
+      const keep = parsed.flags.keep;
+      const result = await runTry(tryNetwork(deployments), {
+        keepIn: keep === true ? "." : typeof keep === "string" ? keep : undefined,
+        onStep: json ? undefined : (step, i) => io.log(stepText(step, i, colours)),
+      });
+      io.log(json ? JSON.stringify(result, null, 2) : summaryText(result, colours));
+      return 0;
+    }
+
+    case "stop":
+    case "resume": {
+      if (!parsed.subcommand) throw new Error(`Usage: parsec ${parsed.command} <parsec-owner.json>`);
+      const url = await orderKeptWallet(tryNetwork(deployments), parsed.subcommand, parsed.command === "stop" ? "freeze" : "unfreeze");
+      io.log(`${parsed.command === "stop" ? "Stopped. Every payment of this wallet is refused now." : "The wallet pays again, within its limits."}\n${url}`);
       return 0;
     }
 

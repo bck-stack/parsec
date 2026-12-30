@@ -384,8 +384,8 @@ export function createApp(opts: CreateAppOptions): express.Express {
     app.use("/assets", express.static(path.join(webDistDir, "assets"), { index: false, maxAge: "1y", immutable: true }));
     app.use(express.static(webDistDir, { index: false, maxAge: "1h" }));
     // Without this the SPA fallback would answer npx with a web page and a 200.
-    app.get("/parsec-mcp.tgz", (_req, res) => {
-      res.status(404).json({ error: "The agent package is not built; run pnpm build" });
+    app.get(["/parsec-mcp.tgz", "/parsec.tgz"], (_req, res) => {
+      res.status(404).json({ error: "The package is not built; run pnpm build" });
     });
     app.use((req, res, next) => {
       if (req.method !== "GET" && req.method !== "HEAD") return next();

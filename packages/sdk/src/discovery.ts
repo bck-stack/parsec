@@ -188,6 +188,8 @@ export const PARSEC_CLI_COMMANDS: readonly CliCommandSpec[] = [
   { usage: "parsec address <G...|C...> [--agent <G...>] [--public]", description: "What one stolen key could take from an account or a Parsec wallet. Reads only; --public asks the public network" },
   { usage: "parsec alarm", description: "Make the two keys of the signature alarm again from their sentence and compare them with the contract" },
   { usage: "parsec demo", description: "Print a live network summary" },
+  { usage: "parsec try [--keep [directory]] [--json]", description: "Open a wallet on Testnet, buy over x402, then rob it: every refusal is a failed transaction. --keep leaves a working wallet for your own agent" },
+  { usage: "parsec stop|resume <parsec-owner.json>", description: "The owner's post-quantum order for a wallet that try --keep left" },
 ];
 
 export interface ApiEndpointSpec {

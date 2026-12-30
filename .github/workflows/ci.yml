@@ -94,6 +94,7 @@ jobs:
           curl -fsS http://127.0.0.1:8787/ | grep -q '<div id="root"'
           curl -fsS -o parsec-mcp.tgz http://127.0.0.1:8787/parsec-mcp.tgz
           tar -tzf parsec-mcp.tgz | grep -x package/dist/parsec-mcp.js
+          npx -y http://127.0.0.1:8787/parsec.tgz help | grep -q 'parsec try'
       - name: Logs of the container
         if: failure()
         run: docker logs parsec

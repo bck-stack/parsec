@@ -256,9 +256,6 @@ async function runToolCall(call: AgentToolCall, message: string, supplier: strin
   return { ...step, outcome: await wallet.pay(to, stroops) };
 }
 
-/** The model takes no more requests this minute. Asking again a little later helps. */
-export class ModelBusyError extends Error {}
-
 export async function runAgent(params: {
   message: string;
   supplier: string;
@@ -340,7 +337,6 @@ export function createOpenRouterModel(opts: {
       signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     });
     // The provider's error text is not passed on: it can describe the account behind the key.
-    if (res.status === 429 && ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error === "busy") throw new ModelBusyError("the language model is busy");
     if (!res.ok) throw new Error(`the model provider answered HTTP ${res.status}`);
     const body = (await res.json()) as {
       model?: string;
@@ -404,7 +400,7 @@ export function firstAvailableModel(models: AgentModel[]): AgentModel {
         try {
           return await model.complete(messages, allowTools);
         } catch (e) {
-          if (!(last instanceof ModelBusyError)) last = e;
+          last = e;
           console.warn(`[parsec-api] a model provider failed: ${e instanceof Error ? e.message : String(e)}`);
         }
       }

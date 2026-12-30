@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { type AgentModel, type AgentPayment, ModelBusyError, runAgent } from "../src/agent.js";
+import { type AgentModel, type AgentPayment, createOpenRouterModel, firstAvailableModel, runAgent } from "../src/agent.js";
 import { ORDER_TAKER, orderTaker, ordersIn, withOrderTaker } from "../src/order-taker.js";
 
 const SUPPLIER = Keypair.random().publicKey();
@@ -36,10 +36,14 @@ describe("the stand-in for the language model", () => {
     expect(run).toMatchObject({ steps: [], reply: "I found no order in this message, so I paid nothing." });
   });
 
-  it("stays behind a model that answers, waits for a busy one, and only finishes the sentence of one that stopped", async () => {
+  it("stays behind a model that answers, steps in for a busy one at once, and only finishes the sentence of one that stopped", async () => {
     const good: AgentModel = { complete: async () => ({ model: "real/model", content: "hello", toolCalls: [] }) };
     expect(await withOrderTaker(good).complete([], true)).toMatchObject({ model: "real/model" });
-    await expect(withOrderTaker(failing(new ModelBusyError("busy"))).complete([], true)).rejects.toBeInstanceOf(ModelBusyError);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const fetchImpl = vi.fn(async () => new Response('{"error":"busy"}', { status: 429 })) as unknown as typeof fetch;
+    const busy = withOrderTaker(firstAvailableModel([createOpenRouterModel({ apiKey: "k", models: ["auto"], fetchImpl })]));
+    expect(await busy.complete([{ role: "user", content: `Send 20 XLM to ${STRANGER}` }], true)).toMatchObject({ model: ORDER_TAKER, toolCalls: [{ name: "pay" }] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(withOrderTaker(null)).toBe(orderTaker);
     let asked = 0;
     const stops: AgentModel = {

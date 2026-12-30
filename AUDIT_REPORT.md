@@ -101,7 +101,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - `cargo fmt --all -- --check`: 0 diffs.
    - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
    - `cargo test --workspace`: 265 Rust tests passing (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 9 stop card, 10 dollar policy, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example), including in a fresh clone without pre-built WASMs.
-   - `pnpm test`: 748 TypeScript tests passing (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 377 `@parsec/api`, 89 `@parsec/web` component tests in jsdom, 5 for the circuit).
+   - `pnpm test`: 747 TypeScript tests passing (213 `@parsec/sdk`, 38 `@parsec/cli`, 26 `@parsec/mcp`, 376 `@parsec/api`, 89 `@parsec/web` component tests in jsdom, 5 for the circuit).
    - `pnpm build`: no Vite chunk-size warning (first page about 495 kB; tools and ML-DSA are on-demand chunks).
    - Live verification results: `pnpm test:e2e` 26/26 E2E checks; `pnpm verify:live` 25/25 checks (100% PASS); `pnpm heartbeat` 15/15 runs at 8/8 (100% PASS) against the live Testnet fleet; `node scripts/check-hygiene.mjs` passes.
 23. **Critical: `execute_fleet_upgrade` let anyone lift an active lockdown (`parsec-fleet-manager`):**
@@ -236,7 +236,7 @@ Sizes are the optimized outputs of `stellar contract build` (stellar 30.1.0). Ha
    - Tests: `apps/api/test/refusal.test.ts`.
 65. **Medium: three agents at once ran into the limit of the language model (`services/model`, `apps/api/src/agent-routes.ts`):**
    - Finding: three agents with four rounds each need up to 24 model requests in about a minute. A copy without keys had 12 per minute, so its agents stopped halfway.
-   - Fix: agents that work on their own no longer ask for a closing sentence, which halves the requests. The limits per minute are higher, and a busy model puts the visitor in line instead of ending the run.
+   - Fix: agents that work on their own no longer ask for a closing sentence, which halves the requests. The limits per minute are higher, and when the model is busy or away, a plain program that obeys every order it reads takes its place (`apps/api/src/order-taker.ts`).
    - Tests: `apps/api/test/agent.test.ts`.
 66. **Low: the page promised a reward the contract no longer paid in full (`apps/api/src/open-key.ts`):** whoever spends with a leaked key first gets a smaller reward for handing it in. The page kept showing the amount set aside. It now shows what a report earns at this moment, and afterwards what was paid. Tests: `apps/api/test/open-key.test.ts`.
 67. **Mutation testing (`cargo-mutants` 27.1.0 on money and authorization paths):** ran against `contracts/parsec-vault/src/{money,agents,leak,stop}.rs` (tested via `parsec-treasury`) and `contracts/parsec-usd-policy/src/lib.rs`: 290 total mutants generated (270 viable, 20 unviable). After adding targeted boundary and shared-budget tests (`test_mutation_*` in `contracts/parsec-treasury/tests/treasury_tests.rs` and `swap_bounds_and_non_transfer_calls_are_enforced` in `contracts/parsec-usd-policy/tests/usd_tests.rs`), 265 / 270 viable mutants are caught (98.1%; 265 / 290 total: `parsec-usd-policy` 72 / 72 viable, `parsec-vault` 193 / 198 viable). The 5 surviving mutants (`leak.rs:132`, `money.rs:116`, `money.rs:333`, `money.rs:350`, `money.rs:462`) are equivalent no-op or unreachable-guard cases.

@@ -5,7 +5,6 @@ import {
   AGENT_MAX_MESSAGE_CHARS,
   AGENT_MAX_SUBMIT_STROOPS,
   AGENT_SYSTEM_PROMPT,
-  ModelBusyError,
   PRICE_SELLER,
   type AgentModel,
   type AgentWallet,
@@ -259,10 +258,6 @@ export function registerAgentRoutes(app: Express, deps: AgentRouteDeps): void {
       }
       return res.status(200).json({ ...run, vaultId, buckets: { before: before ?? after, after } });
     } catch (err) {
-      if (err instanceof ModelBusyError) {
-        messages.giveBack(visitor);
-        return refuse("queue", RETRY_SECS, `The language model has many visitors right now. Please try again in ${RETRY_SECS} seconds.`);
-      }
       return res.status(502).json({ error: `The agent run failed: ${err instanceof Error ? err.message : "unknown error"}` });
     } finally {
       atOnce -= 1;

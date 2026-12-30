@@ -1,5 +1,5 @@
 import { StrKey } from "@stellar/stellar-sdk";
-import { type AgentMessage, type AgentModel, type AgentToolCall, ModelBusyError } from "./agent.js";
+import type { AgentMessage, AgentModel, AgentToolCall } from "./agent.js";
 
 /**
  * Stands in for the language model when no provider answers.
@@ -53,15 +53,14 @@ export const orderTaker: AgentModel = {
   },
 };
 
-/** Asks the language model first. A busy one is free again in seconds, so then the caller waits instead. */
+/** Asks the language model first. Busy, slow, out of quota or down: the visitor does not wait for it. */
 export function withOrderTaker(model: AgentModel | null): AgentModel {
   if (!model) return orderTaker;
   return {
     async complete(messages, allowTools) {
       try {
         return await model.complete(messages, allowTools);
-      } catch (e) {
-        if (e instanceof ModelBusyError) throw e;
+      } catch {
         return orderTaker.complete(messages, allowTools);
       }
     },

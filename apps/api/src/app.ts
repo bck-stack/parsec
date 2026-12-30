@@ -320,6 +320,7 @@ export function createApp(opts: CreateAppOptions): express.Express {
     onBlocked: () => {
       counters.spendBlocks += 1;
     },
+    warm: opts.warmStateCache,
   });
 
   registerVaultRoutes(app, { config: opts.config, relay: opts.relay, rateLimit, limits: opts.customVaultLimits, recordSession, xlmPriceUsd: getMeteringPriceUsd, onApproved: (payees, owner) => payees.forEach((p) => warningStore.recordApproval(p, owner)) });

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { askAgain } from "./askAgain.js";
 import type { BucketSnapshot } from "./types.js";
 
 export interface AgentInfo {
@@ -86,12 +87,15 @@ export function useAgentInfo(): AgentInfo | null {
   const [info, setInfo] = useState<AgentInfo | null>(null);
   useEffect(() => {
     let live = true;
-    fetch("/api/agent")
-      .then((r) => (r.ok ? (r.json() as Promise<AgentInfo>) : null))
-      .then((i) => live && setInfo(i))
-      .catch(() => undefined);
+    const stop = askAgain(async () => {
+      const res = await fetch("/api/agent");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const seen = (await res.json()) as AgentInfo;
+      if (live) setInfo(seen);
+    });
     return () => {
       live = false;
+      stop();
     };
   }, []);
   return info;

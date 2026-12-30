@@ -363,11 +363,13 @@ export function createOpenRouterModel(opts: {
   return {
     async complete(messages, allowTools) {
       let last: unknown;
-      for (const model of models) {
+      // A model that was asleep is awake after the first question, so the only one there is gets a second.
+      for (const model of models.length === 1 ? [models[0]!, models[0]!] : models) {
         try {
           return await ask(model, messages, allowTools);
         } catch (e) {
           last = e;
+          if (models.length === 1 && (e as Error | undefined)?.name !== "TimeoutError") break;
         }
       }
       if ((last as Error | undefined)?.name === "TimeoutError") throw new Error("the model provider did not answer in time");

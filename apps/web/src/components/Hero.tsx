@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAgentInfo } from "../agentApi.js";
+import { askAgain } from "../askAgain.js";
 import type { UiMode } from "../copy.js";
 import { EXPLORER } from "../format.js";
 import { type OpenKey, readOpenKey } from "../openKey.js";
@@ -24,11 +25,11 @@ export function Hero({ mode, title, subtitle }: { mode: UiMode; title: string; s
   const [openKey, setOpenKey] = useState<OpenKey | null>(null);
   const [openKeyChecked, setOpenKeyChecked] = useState(false);
   const reload = useCallback(async () => {
-    const seen = await readOpenKey().catch(() => null);
+    const seen = await readOpenKey();
     if (seen) setOpenKey(seen);
     setOpenKeyChecked(true);
   }, []);
-  useEffect(() => void reload(), [reload]);
+  useEffect(() => askAgain(reload, () => setOpenKeyChecked(true)), [reload]);
 
   const ways: Array<[Way, string]> = [...(info?.enabled ? [["fool", "Fool the agent"] as [Way, string]] : []), ...(openKey ? [["steal", "Steal its key"] as [Way, string]] : [])];
   const shown = ways.some(([w]) => w === way) ? way : ways[0]?.[0];

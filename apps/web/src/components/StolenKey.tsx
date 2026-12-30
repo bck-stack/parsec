@@ -53,7 +53,7 @@ export function StolenKey({ mode, openKey, reload }: { mode: UiMode; openKey: Op
       entry = { action, verdict: "failed", text: e instanceof Error ? e.message : "That did not work", url: null };
     }
     setLog((l) => [entry, ...l].slice(0, 6));
-    await reload();
+    await reload().catch(() => undefined);
     setBusy(null);
   };
 

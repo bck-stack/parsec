@@ -127,6 +127,8 @@ export function registerOpenKeyRoutes(
     xlmPriceUsd: () => Promise<number | null>;
     recordSession: (entry: Omit<AuditRecord, "source" | "timestamp" | "explorerUrl">) => void;
     onBlocked: () => void;
+    /** Find the key when the server starts, so that the first visitor does not wait for it. */
+    warm?: boolean;
   }
 ): void {
   const { config, relay } = deps;
@@ -467,4 +469,7 @@ export function registerOpenKeyRoutes(
       return res.status(502).json({ error: `The report could not be sent: ${e instanceof Error ? e.message : "unknown error"}` });
     }
   });
+
+  // Not with a sponsor of this process alone: a copy started without keys opens its vault for the first visitor.
+  if (deps.warm && config.feePayerSecret) void status().catch((e: unknown) => console.warn(`[parsec-api] the open-key vault is not ready: ${e instanceof Error ? e.message : String(e)}`));
 }

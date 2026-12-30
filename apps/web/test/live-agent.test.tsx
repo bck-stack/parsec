@@ -170,6 +170,14 @@ describe("the key that everybody has", () => {
     await vi.waitFor(() => expect(screen.getByTestId("open-secret").textContent).toBe(answers.key.agentSecret));
   });
 
+  it("comes to the page also when a server that has just started could not answer at first", async () => {
+    const busy: Record<string, number> = { "/api/open-key": 1, "/api/agent": 1 };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (busy[url]!-- > 0 ? new Response("{}", { status: 503 }) : new Response(JSON.stringify(url === "/api/agent" ? info : key())))));
+    render(<Page mode="plain" />);
+    expect(await screen.findByTestId("way-steal", {}, { timeout: 6_000 })).toBeTruthy();
+    expect(screen.getByTestId("most-lost").textContent).toContain("$0.10");
+  });
+
   it("stays off the page on an API without one", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
     expect(await readOpenKey()).toBeNull();

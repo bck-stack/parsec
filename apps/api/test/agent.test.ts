@@ -152,6 +152,16 @@ describe("runAgent", () => {
 });
 
 describe("createOpenRouterModel", () => {
+  it("asks the only model a second time when it was asleep, and not after any other error", async () => {
+    const good = new Response(JSON.stringify({ choices: [{ message: { content: "Done." } }] }));
+    const asleep = vi.fn(async () => good).mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
+    expect(await createOpenRouterModel({ apiKey: "k", models: ["auto"], fetchImpl: asleep as unknown as typeof fetch }).complete([], true)).toMatchObject({ content: "Done." });
+    expect(asleep).toHaveBeenCalledTimes(2);
+    const broken = vi.fn(async () => new Response("no", { status: 402 }));
+    await expect(createOpenRouterModel({ apiKey: "k", models: ["auto"], fetchImpl: broken as unknown as typeof fetch }).complete([], true)).rejects.toThrow("HTTP 402");
+    expect(broken).toHaveBeenCalledOnce();
+  });
+
   it("moves on to the next model when one is busy, slow or empty", async () => {
     const asked: string[] = [];
     const answers: Record<string, () => Promise<Response>> = {

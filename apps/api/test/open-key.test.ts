@@ -20,7 +20,7 @@ const TX = { txHash: "ab".repeat(32), explorerUrl: "https://stellar.expert/x" };
 const agent = (round: number) => deriveServerKeypair(SPONSOR.secret(), `open-key-${round}`);
 
 /** A vault on a ledger of its own: it knows the keys that signed orders registered. */
-function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> | null = null) {
+function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> | null = null, warm = false) {
   let known = keys;
   let nonce = 0;
   const openWallets = vi.fn(async (_p: WalletOpening) => {
@@ -62,7 +62,7 @@ function setup(keys: Array<{ revoked: boolean; reward: typeof REWARD | null }> |
   const app = express();
   app.use(express.json());
   const onBlocked = vi.fn();
-  registerOpenKeyRoutes(app, { config, relay, rateLimit: (_q, _s, next) => next(), xlmPriceUsd: async () => 0.25, recordSession: vi.fn(), onBlocked });
+  registerOpenKeyRoutes(app, { config, relay, rateLimit: (_q, _s, next) => next(), xlmPriceUsd: async () => 0.25, recordSession: vi.fn(), onBlocked, warm });
   return { app, openWallets, submitVaultOrders, reportLeakedKey, fundWithFriendbot, onBlocked };
 }
 
@@ -119,6 +119,11 @@ describe("the vault with a public agent key", () => {
     expect(first.holdings).toEqual({ xlm: 61, usdc: 0, usd: 15.25 });
     expect(openWallets).toHaveBeenCalledOnce();
     expect(StrKey.isValidContract(first.vaultId)).toBe(true);
+  });
+
+  it("has the key ready before the first visitor when the server asks for it", async () => {
+    const { openWallets } = setup(null, true);
+    await vi.waitFor(() => expect(openWallets).toHaveBeenCalledOnce());
   });
 
   it("finds the current round again after a restart", async () => {

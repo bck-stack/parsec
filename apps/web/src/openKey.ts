@@ -26,9 +26,11 @@ export type AttemptResult =
   | { status: "paid"; txHash: string; explorerUrl: string }
   | { status: "failed"; reason: string };
 
+/** Null when this server shows no key. Throws when it could not say. */
 export async function readOpenKey(): Promise<OpenKey | null> {
   const res = await fetch("/api/open-key");
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const body = (await res.json()) as OpenKey;
   return body.enabled ? body : null;
 }

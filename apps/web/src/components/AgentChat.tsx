@@ -3,7 +3,7 @@ import { lookalikeRecipientWarning } from "@parsec/sdk/browser";
 import { type AgentInfo, type AgentRun, type BoughtPrice, type Outcome, type PayeeReport, type Step, askAgent } from "../agentApi.js";
 import type { UiMode } from "../copy.js";
 import { contractUrl, formatXlm, shortHash } from "../format.js";
-import { showLimits, showable, whyNotShowable } from "../hiddenLimits.js";
+import { CAN_PROVE, showLimits, showable, whyNotShowable } from "../hiddenLimits.js";
 import { type Asset, type OwnVault, approvePayment, lookAtAutoStop, refreshVault, setVaultBuckets, toStroops, useOwnVault } from "../ownVault.js";
 import { AddressNote } from "./AddressNote.js";
 import type { BucketSnapshot } from "../types.js";
@@ -18,8 +18,6 @@ const DEMO_LIMITS: Limits = { perTxUsd: 1, dailyUsd: 5 };
 
 /** Refusals the owner can overrule for one payment: not on the list, over a limit, another customer number. */
 const CAN_APPROVE = new Set([10, 13, 14, 26, 36]);
-/** Refusals that a proof about hidden limits can end. */
-const CAN_PROVE = new Set([13, 14, 36]);
 
 const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`;
 

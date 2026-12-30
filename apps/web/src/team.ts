@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { type AgentInfo, type AgentRun, askAgent } from "./agentApi.js";
 import type { FleetMark } from "./components/LedgerGrid.js";
-import { showable, showLimits } from "./hiddenLimits.js";
+import { CAN_PROVE, showable, showLimits } from "./hiddenLimits.js";
 import { createVaults, currentOwner, currentXlmUsd, lookAtAutoStop, setVaultBuckets } from "./ownVault.js";
 import type { BucketSnapshot } from "./types.js";
 
@@ -50,9 +50,9 @@ const patch = (vaultId: string, change: Partial<Worker>) => {
   for (const l of listeners) l();
 };
 
-/** A wallet whose limits are hidden wants a proof per payee. For a payment the limits allow, this browser makes it. */
+/** A wallet whose limits are hidden wants a proof per payee, and a new one when the day adds up to more than the last one showed. For a payment the limits allow, this browser makes it. */
 async function proveIfAllowed(vaultId: string, run: AgentRun, info: AgentInfo): Promise<void> {
-  const step = run.steps.find((s) => s.outcome.status === "blocked" && s.outcome.contractError.code === 36);
+  const step = run.steps.find((s) => s.outcome.status === "blocked" && CAN_PROVE.has(s.outcome.contractError.code));
   const vault = currentOwner()?.vaults.find((v) => v.contractId === vaultId);
   const to = step?.toLabel === "outside_seller" ? info.outsideSeller?.payTo : step?.to;
   if (!step || !vault || !to) return;

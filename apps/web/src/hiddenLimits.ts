@@ -3,6 +3,9 @@ import circuitUrl from "@parsec/sdk/zk/limits.wasm?url";
 import keyUrl from "@parsec/sdk/zk/limits.zkey?url";
 import { type Asset, type OwnVault, hiddenLimitsOf, nowDoing, postJson, refreshVault, run } from "./ownVault.js";
 
+/** Refusals that a proof about hidden limits can end. */
+export const CAN_PROVE = new Set([13, 14, 36]);
+
 let files: Promise<ArrayBuffer[]> | null = null;
 const load = async (url: string) => {
   const res = await fetch(url);

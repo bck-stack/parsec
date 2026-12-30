@@ -97,7 +97,7 @@ export const COPY: Record<UiMode, ModeCopy> = {
       recovery: "Withdraw without this website (offline file)",
       statsTitle: "Live Stats: a guard that keeps checking itself",
       statsSubtitle:
-        "Every number below is read live from Stellar Testnet. Each heartbeat run re-checks prices, limits and the freeze switch and seals the result with a SHA-256 fingerprint. Nothing is sent, so 0 XLM is spent.",
+        "The block, the prices and the limits are read live from Stellar Testnet, and the runs on record are counted beside the ones of this session. Each heartbeat run re-checks prices, limits and the freeze switch and seals the result with a SHA-256 fingerprint. Nothing is sent, so 0 XLM is spent.",
     },
   },
   technical: {

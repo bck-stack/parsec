@@ -302,7 +302,7 @@ pnpm heartbeat        # 15 read-only live guard runs -> deployments/live-runs.js
 node scripts/check-hygiene.mjs
 ```
 
-Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 730 TypeScript tests (212 `@parsec/sdk`, 33 `@parsec/cli`, 25 `@parsec/mcp`, 370 `@parsec/api`, 85 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
+Current results: `cargo test --workspace` 265 Rust tests (108 treasury with a 10,000-step random run of the ledger, 36 channel, 26 fleet manager, 22 price guard, 17 kill switch, 12 types, 10 lockdown, 10 dollar policy, 9 stop card, 4 batch, 3 hidden limits, 3 its next version, 3 RedStone adapter, 1 Chainlink adapter, 1 drip example); `pnpm test` 735 TypeScript tests (212 `@parsec/sdk`, 38 `@parsec/cli`, 25 `@parsec/mcp`, 370 `@parsec/api`, 85 `@parsec/web` component tests in jsdom, 5 for the circuit); `pnpm test:e2e` 26/26 checks and `pnpm verify:live` 25/25 checks (100% PASS) against the Testnet fleet.
 
 ### Single-Process Hosting (Render / Railway / Fly / VPS)
 After `pnpm build`, `apps/api` serves the Mission Control UI, the JSON API and `/api/recovery-html` from one port (`PORT`, then `PARSEC_API_PORT`, default `8787`). The root `Dockerfile` builds everything into one image:
@@ -321,6 +321,8 @@ Contract IDs are read from `deployments/testnet.json`. Behind a TLS-terminating 
 ## CLI & MCP Quickstart
 
 ```bash
+npx -y https://parsec-treasury.onrender.com/parsec.tgz try          # open a wallet on Testnet, buy over x402, rob it, stop it
+npx -y https://parsec-treasury.onrender.com/parsec.tgz try --keep   # the same, and keep the wallet with the settings for your agent
 parsec keygen --alg ml-dsa-65
 parsec muxed CD3YOOBTLFJINXCEBS6ASXGLGCU4HTQ7GF3SBT6C5W4E26S26QD4LCHI 4021
 parsec decode WD3YOOBTLFJINXCEBS6ASXGLGCU4HTQ7GF3SBT6C5W4E26S26QD4KAAAAAAAAAAPWVMCI

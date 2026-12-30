@@ -4,6 +4,7 @@ import { Hero } from "./components/Hero.js";
 import { LockdownBanner } from "./components/LockdownBanner.js";
 import { OwnAgents } from "./components/OwnAgents.js";
 import { SiteFooter } from "./components/SiteFooter.js";
+import { TerminalLine } from "./components/TerminalLine.js";
 import { SiteHeader } from "./components/SiteHeader.js";
 import { ErrorNote } from "./components/ui.js";
 import { COPY, MODE_STORAGE_KEY, type UiMode, initialMode } from "./copy.js";
@@ -177,6 +178,7 @@ export default function App() {
             Keep it, and add the limits to it
           </button>
         </p>
+        {!inTelegram && <TerminalLine />}
 
         <div className="grid gap-4 md:grid-cols-2">
           {QUESTIONS.map(({ view, title, text, open }) => (

@@ -1434,5 +1434,39 @@
     "vaultId": "CBZCGFAII34K5IGSS2OEZA5YG2V4JNE2XXP6L7ODB4R346FDSJZ6662M",
     "agent": "GAK67IW47ZSQPPOK3CA5WP2HAHQB3KTPXJ2SR4KA5PBPDQMSOTS2DBPX",
     "payee": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX"
+  },
+  "terminalRun": {
+    "command": "parsec try",
+    "at": "2026-12-30",
+    "walletId": "CAQNRSWS5RE5YH4WLZBH7VV4OODJXA7GFCNEAGTXZTBMW43DTCPS65LB",
+    "steps": [
+      {
+        "title": "You open a wallet for your agent",
+        "txHash": "35bc6087f23c446cd1415af4167cb091c33b3624ae1aece98b29ec359ad001f5"
+      },
+      {
+        "title": "The agent buys a weather report",
+        "txHash": "c5bdb915f17c3f5ee5573077ded73b79c151943f3d7dc8bd9406ed434ed92ada"
+      },
+      {
+        "title": "Somebody talks the agent into paying 14.00 XLM",
+        "txHash": "91534300e621177650d4c2855f8a133bf68a0eed2636e100125b45d07865b13c",
+        "refused": "#13 PerTxCapExceeded"
+      },
+      {
+        "title": "Somebody else sends it an invoice of their own",
+        "txHash": "05eb1931014121c8b7a7e04d21ebd4477da1499350253db1298f8803ef1a475e",
+        "refused": "#10 RecipientNotAllowlisted"
+      },
+      {
+        "title": "You press stop",
+        "txHash": "b3322b10692bda72ebc48faa71328ba0da836c7ffc96b9dd4674c0f587951446"
+      },
+      {
+        "title": "The agent tries to buy the weather report again",
+        "txHash": "e3d7b803fc00b851a3f25f2bc8c2b6d51eef4a5ef5a4131619bc60279ac48213",
+        "refused": "#6 VaultLockedDown"
+      }
+    ]
   }
 }

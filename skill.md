@@ -59,6 +59,8 @@ One command, nothing to clone or build. Register it in your MCP client configura
 }
 ```
 
+No vault yet? `npx -y https://parsec-treasury.onrender.com/parsec.tgz try --keep ./my-wallet` opens one on Testnet in about 40 seconds and writes this block, filled in, to `my-wallet/parsec-agent.json`. The key that stops it goes to `my-wallet/parsec-owner.json`; leave that file to the human.
+
 Call `parsec_network_status` first. Continue only when it reports `protocolVersion: 30` and `fleetLockdownActive: false`. During a fleet lockdown every agent entry point fails with `LockdownError::FleetEmergencyLockdown (#100)`.
 
 | Tool | Inputs | Purpose |
@@ -225,4 +227,4 @@ Verify against `payloadJson` byte for byte; never re-serialize it first. The sig
 
 ## Verification status
 
-`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 730 TypeScript tests (212 `@parsec/sdk`, 33 `@parsec/cli`, 25 `@parsec/mcp`, 370 `@parsec/api`, 85 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.
+`cargo test --workspace` runs 265 Rust tests and `pnpm test` runs 735 TypeScript tests (212 `@parsec/sdk`, 38 `@parsec/cli`, 25 `@parsec/mcp`, 370 `@parsec/api`, 85 `@parsec/web` component tests in jsdom, 5 for the circuit). `pnpm test:e2e` (26/26 checks) and `pnpm verify:live` (25/25 checks) run against the Testnet deployment and move no money; one of them sends a payment that the vault has to refuse.

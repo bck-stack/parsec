@@ -16,13 +16,14 @@ const DONE = { result: { id: "1", latestLedger: 7, error: "HostError: Error(Cont
 
 let node: HttpServer;
 /** A local RPC node that plays back `answers`, then repeats the last one. */
-async function nodeAnswering(...answers: Array<object | "drop" | "silent" | number>) {
+async function nodeAnswering(...answers: Array<object | "drop" | "silent" | "null" | number>) {
   let calls = 0;
   const asked: string[] = [];
   node = createServer((req, res) => {
     asked.push(Object.keys(req.headers).join(" "));
     const body = answers[Math.min(calls++, answers.length - 1)];
     if (body === "silent") return;
+    if (body === "null") return void res.setHeader("content-type", "application/json").end(body);
     if (body === "drop") return void req.socket.destroy();
     if (typeof body === "number") return void res.writeHead(body).end("bad gateway");
     const { waitMs = 0, ...answer } = body as { waitMs?: number };
@@ -34,11 +35,11 @@ async function nodeAnswering(...answers: Array<object | "drop" | "silent" | numb
 afterEach(() => new Promise((r) => node.close(r)));
 
 describe("withRpcRetry", () => {
-  it("asks again while the simulation queue is full, then returns the node's answer", async () => {
-    const { url, calls } = await nodeAnswering(BUSY, BUSY, DONE);
+  it("asks again while the simulation queue is full or the answer is empty, then returns the node's answer", async () => {
+    const { url, calls } = await nodeAnswering(BUSY, "null", {}, DONE);
     const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1, 1]);
     expect(await server.simulateTransaction(tx)).toMatchObject({ latestLedger: 7 });
-    expect(calls()).toBe(3);
+    expect(calls()).toBe(4);
   });
 
   it("leaves room for a rent that falls due between the simulation and the ledger, once, and reports the simulated fee", async () => {

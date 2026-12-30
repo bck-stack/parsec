@@ -12,13 +12,21 @@ const READS = ["simulateTransaction", "getTransaction", "getLedgerEntry", "getLe
 type Call = (this: rpc.Server, ...args: unknown[]) => Promise<unknown>;
 const patientCalls = new WeakSet<Call>();
 
+/** A node answered 200 with neither a result nor an error, for example with a bare `null`. */
+class EmptyAnswerError extends Error {
+  constructor() {
+    super("the RPC node sent an empty answer");
+    this.name = "EmptyAnswerError";
+  }
+}
+
 /** A gateway in front of the node answered instead of the node. */
 const GATEWAY_STATUSES = new Set([502, 503, 504]);
 
-/** True when the node had no room for the request, its gateway could not reach it, or the connection broke before any answer. */
+/** True when the node had no room for the request or sent an empty answer, its gateway could not reach it, or the connection broke before any answer. */
 export function isTransientRpcError(e: unknown): boolean {
   const { code, isAxiosError, response } = (e ?? {}) as { code?: unknown; isAxiosError?: unknown; response?: { status?: number } };
-  return code === RPC_BUSY_CODE || (isAxiosError === true && (response === undefined || GATEWAY_STATUSES.has(response.status ?? 0)));
+  return e instanceof EmptyAnswerError || code === RPC_BUSY_CODE || (isAxiosError === true && (response === undefined || GATEWAY_STATUSES.has(response.status ?? 0)));
 }
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms * (0.75 + Math.random() / 2)));
@@ -149,6 +157,7 @@ function otherNode(server: rpc.Server): rpc.Server | null {
     const headers = other.httpClient.defaults.headers as unknown as Record<string, unknown>;
     delete headers["X-Client-Name"];
     delete headers["X-Client-Version"];
+    refuseEmptyAnswers(other.httpClient);
     others.set(server, other);
   }
   return other;
@@ -220,10 +229,24 @@ function handIn(server: rpc.Server, envelope: Transaction | FeeBumpTransaction):
   return askNodes(server, "sendTransaction", ask, isTaken);
 }
 
+const checked = new WeakSet<object>();
+/** Without this the library reads fields of an empty answer and throws a `TypeError` that names no reason. */
+function refuseEmptyAnswers(client: rpc.Server["httpClient"]): void {
+  if (checked.has(client)) return;
+  checked.add(client);
+  client.interceptors.response.use((response) => {
+    const { result, error } = (response.data ?? {}) as { result?: unknown; error?: unknown };
+    if (result == null && error == null) throw new EmptyAnswerError();
+    return response;
+  });
+}
+
 /** The prototype has no client of its own; each server made from it gets the limit with its first reading call. */
 function limitWait(server: rpc.Server): void {
   const client = server.httpClient as rpc.Server["httpClient"] | undefined;
-  if (client) client.defaults.timeout ||= RPC_TRY_TIMEOUT_MS;
+  if (!client) return;
+  client.defaults.timeout ||= RPC_TRY_TIMEOUT_MS;
+  refuseEmptyAnswers(client);
 }
 
 /**

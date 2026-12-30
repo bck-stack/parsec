@@ -142,7 +142,7 @@ npx -y https://parsec-treasury.onrender.com/parsec.tgz try
 
 ![A terminal: the command opens a wallet for an agent, the agent buys a weather report, three later payments are refused by the contract, and 19.95 of 20.00 XLM are still in the wallet.](docs/images/parsec-try.webp)
 
-*A real run on Stellar Testnet, 31 seconds shortened.*
+*A real run on Stellar Testnet. It took 31 seconds and is shown faster.*
 
 **The whole app**, with Node 22 or newer and pnpm 10:
 

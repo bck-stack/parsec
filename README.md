@@ -68,6 +68,10 @@ A handful of classic accounts can be stopped in one transaction too. What they c
 
 The agent holds a real key, and its prompt contains no spending rules. The account does the checking, so it makes no difference who holds the key or what the model was told. Both attacks wait for you on the [first screen](https://parsec-treasury.onrender.com).
 
+[![A thief with the key of an ordinary account can take everything; from a Parsec wallet, ten cents in 24 hours at one approved shop. The finder hands the key in for 0.998 XLM, and the same key is refused afterwards.](docs/images/stolen-key.webp)](https://parsec-treasury.onrender.com/?view=found)
+
+*The two transactions in the picture: [the key handed in](https://stellar.expert/explorer/testnet/tx/14085f963ca431ec5832c5568fef54c37a52a0260947c8ceb3cf7b8d93283fa4), [the same key refused](https://stellar.expert/explorer/testnet/tx/f714bcf45fc001147c140f29b065e3b7f955f5ef9c3fb04933624dd6a1295f92).*
+
 | | How it works | On Testnet |
 |---|---|---|
 | **A reward for a leaked key** | Your savings set an amount aside. Whoever finds the key gets more by handing it in, and the key is dead from then on | [handed in](https://stellar.expert/explorer/testnet/tx/14085f963ca431ec5832c5568fef54c37a52a0260947c8ceb3cf7b8d93283fa4), [refused afterwards](https://stellar.expert/explorer/testnet/tx/f714bcf45fc001147c140f29b065e3b7f955f5ef9c3fb04933624dd6a1295f92) |
@@ -80,6 +84,10 @@ The agent holds a real key, and its prompt contains no spending rules. The accou
 ### Keep the account you have
 
 The money does not move and the agent keeps its key. Its owner signs one transaction, and the account that has just paid a stranger refuses the same payment. [Watch it happen on a trial account](https://parsec-treasury.onrender.com/?view=protect).
+
+[![An account from OpenZeppelin's library pays a stranger 20 XLM. The owner signs once, the account gets limits in US dollars and a stop card, and the same payment is refused.](docs/images/keep-your-account.webp)](https://parsec-treasury.onrender.com/?view=protect)
+
+*The three transactions in the picture: [paid](https://stellar.expert/explorer/testnet/tx/b460e35328557cf05ff750b035078d806471c56ce6f2e31579c9eaaf21e16d22), [limits added](https://stellar.expert/explorer/testnet/tx/b1c55dea29833ac3b723b84f531e585d467bd6591de0b7e6640fd5d81ae0427b), [refused](https://stellar.expert/explorer/testnet/tx/d31402f3d6d090bd2b41a8e3c0f89f7f869377703e777e0aae7ed3bec0ae9e4b).*
 
 | | How it works | On Testnet |
 |---|---|---|
@@ -126,15 +134,37 @@ All contracts, code hashes and the 27 numbered proofs: [evidence](docs/TECHNICAL
 
 ## How to Run
 
+**Without a copy of the code**, with Node 22 or newer:
+
+```bash
+npx -y https://parsec-treasury.onrender.com/parsec.tgz try
+```
+
+![A terminal: the command opens a wallet for an agent, the agent buys a weather report, three later payments are refused by the contract, and 19.95 of 20.00 XLM are still in the wallet.](docs/images/parsec-try.webp)
+
+*A real run on Stellar Testnet, 31 seconds shortened.*
+
+**The whole app**, with Node 22 or newer and pnpm 10:
+
 ```bash
 pnpm install && pnpm build && pnpm start
 ```
 
-Open http://127.0.0.1:8787. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
+Open http://127.0.0.1:8787. Every environment variable is optional; [`.env.example`](.env.example) lists them all with their meaning. No secrets and no Rust toolchain are needed, and the live agent works too: your copy makes its own keys, opens Testnet accounts through Friendbot, and the first message deploys a vault of its own (about 30 seconds, once). The language model is reached through [a small gateway](services/model/README.md) that serves this agent to anyone within a daily allowance. The Rust and Stellar tools below are only for building the contracts yourself.
 
 Tests: `pnpm test` (735 TypeScript), `cargo test --workspace` (265 Rust), `pnpm test:e2e` (26 checks) and `pnpm verify:live` (25 read-only checks of the live contracts). I also broke the money and permission code on purpose, in 270 ways that could matter, and the tests caught 265; the five others change nothing that can be reached. Five rules, among them that a split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Building the contracts, environment variables, hosting and all commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## What Parsec Enforces, and What It Doesn't
+
+What is not finished:
+
+- Testnet only, no external audit.
+- Whoever finds a leaked key can still spend the few cents its limit allows.
+- The live agent uses a hosted language model with a daily budget, so it can be out of reach for a while. The limits do not depend on it.
+- The published x402 client pays only from wallets with their own code until the public Testnet RPC has the fix in [stellar/rs-soroban-env#1783](https://github.com/stellar/rs-soroban-env/pull/1783). Parsec's own client pays from both kinds.
+- The setup of the zero-knowledge circuit had two contributions, both started by me. Real money needs independent people.
+
+In detail:
 
 - **Enforced on-chain:** ML-DSA-44/65/87 guardian verification (CAP-87); the 70/20/10 `W...` waterfall (CAP-84); agent signatures, in the ordinary Stellar account format or as a CAP-71 delegate, for `agent_spend` and bounded direct `SAC.transfer` with USD limits per agent and the `AgentHot` firewall; a quorum of two out of three oracles, per-source staleness and divergence checks behind every USD cap; the reserve timelock on delegated and guardian-signed calls; guardian-registered token symbols on vaults and on `parsec-channel` (both ML-DSA-65); monotonic voucher settlement with the USD cap checked when funds are locked; reconciler-only `reconcile_direct_muxed_deposit`; 14-day timelocked fleet upgrades vs the 1-ledger emergency lockdown.
 - **Not enforced by contracts:** Stellar's outer transaction envelope still requires a classical Ed25519 fee-payer signature. The Testnet relay uses a Testnet-only sponsor account. This codebase is an unaudited hackathon implementation. See [`SECURITY.md`](SECURITY.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DIFFICULTIES.md`](DIFFICULTIES.md) and [`AUDIT_REPORT.md`](AUDIT_REPORT.md).

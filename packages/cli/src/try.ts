@@ -415,9 +415,12 @@ export function paint(on: boolean) {
 }
 type Paint = ReturnType<typeof paint>;
 
+/** Breaks a line between words, so that a narrow terminal does not break it inside one. */
+const fold = (line: string): string[] => line.match(/.{1,88}(?:\s|$)/g)?.map((l) => l.trimEnd()) ?? [line];
+
 export function stepText(step: TryStep, index: number, c: Paint): string {
   const verdict = step.refused ? [`   ${c.red("REFUSED")} by the contract: #${step.refused.code} ${step.refused.name}`] : [];
-  return [`${c.bold(`${index}. ${step.title}`)}`, ...step.lines.map((l) => `   ${l}`), ...verdict, `   ${c.dim(step.explorerUrl)}`, ""].join("\n");
+  return [`${c.bold(`${index}. ${step.title}`)}`, ...step.lines.flatMap(fold).map((l) => `   ${l}`), ...verdict, `   ${c.dim(step.explorerUrl)}`, ""].join("\n");
 }
 
 export function summaryText(r: TryResult, c: Paint): string {

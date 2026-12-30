@@ -35,7 +35,7 @@ function walk(dir) {
       if (IGNORE_FILES.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const ext = path.extname(entry.name).toLowerCase();
-      if ([".wasm", ".zkey", ".ptau", ".r1cs", ".png", ".jpg", ".gif", ".ico"].includes(ext)) continue;
+      if ([".wasm", ".zkey", ".ptau", ".r1cs", ".png", ".jpg", ".gif", ".webp", ".ico"].includes(ext)) continue;
       const text = fs.readFileSync(full, "utf8");
       const rel = path.relative(ROOT, full);
 

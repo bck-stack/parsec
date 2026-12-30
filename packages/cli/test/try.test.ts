@@ -68,6 +68,9 @@ describe("parsec try", () => {
     const plain = paint(false);
     expect(stepText(result.steps[1]!, 3, plain)).toContain("REFUSED by the contract: #13 PerTxCapExceeded");
     expect(stepText(step, 2, plain)).not.toContain("REFUSED");
+    const long = stepText({ ...step, lines: ["seven letters ".repeat(20).trim()] }, 2, plain).split("\n").slice(1, -2);
+    expect(long.length).toBeGreaterThan(2);
+    expect(long.every((l) => l.length <= 91 && /^ {3}\S.*(seven|letters)$/.test(l))).toBe(true);
     const text = summaryText(result, plain);
     expect(text).toContain("19.95 of 20.00 XLM are still in the wallet.");
     expect(text).toContain("the 1 refusals");

@@ -439,7 +439,8 @@ describe("Telegram command replies (no live token)", () => {
   it("/help lists every command", async () => {
     const r = await buildTelegramReply("/help", deps());
     expect(r.command).toBe("help");
-    expect(r.text.split("\n")).toHaveLength(TELEGRAM_COMMANDS.length + 3);
+    expect(r.text.split("\n")).toHaveLength(TELEGRAM_COMMANDS.length + 5);
+    expect(r.text).toContain("/parsec.tgz try");
   });
 
   it("/fleet reports the live mode and vault buckets", async () => {

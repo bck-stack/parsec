@@ -262,6 +262,10 @@ describe("Telegram inline keyboards", () => {
     expect(layout((await buildTelegramReply("/start", deps())).replyMarkup)).toEqual([
       [["Fool the Agent", app()]],
       [
+        ["Limits for Your Account", app({ view: "protect" })],
+        ["Hand In a Key", app({ view: "found" })],
+      ],
+      [
         ["Deploy Your Own Vault", app({ tab: "deploy" })],
         ["Live Proofs", app({ tab: "proofs" })],
       ],
@@ -328,7 +332,7 @@ describe("Telegram inline keyboards", () => {
   it("uses plain url buttons in group chats, where Telegram rejects web_app buttons", async () => {
     const r = await buildTelegramReply("/start", deps({ chatType: "supergroup" }));
     const links = buttons(r.replyMarkup).filter((b) => !b.callback_data);
-    expect(links.map((b) => b.url)).toEqual([`${HTTPS}/`, `${HTTPS}/?tab=deploy`, `${HTTPS}/?tab=proofs`]);
+    expect(links.map((b) => b.url)).toEqual([`${HTTPS}/`, `${HTTPS}/?view=protect`, `${HTTPS}/?view=found`, `${HTTPS}/?tab=deploy`, `${HTTPS}/?tab=proofs`]);
     expect(links.some((b) => b.web_app)).toBe(false);
   });
 });

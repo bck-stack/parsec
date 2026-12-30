@@ -1,8 +1,8 @@
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { confirmSigned, RPC_BUSY_CODE, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
+import { Account, Networks, Operation, SorobanDataBuilder, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { confirmSigned, RENT_RESERVE_STROOPS, RPC_BUSY_CODE, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
 
 const nodes = vi.hoisted(() => new Map<string, string>());
 vi.mock("../src/rpc-nodes.js", async (original) => ({ ...(await original<typeof import("../src/rpc-nodes.js")>()), secondNodeOf: (url: string) => nodes.get(url.replace(/\/$/, "")) ?? null }));
@@ -39,6 +39,15 @@ describe("withRpcRetry", () => {
     const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1, 1]);
     expect(await server.simulateTransaction(tx)).toMatchObject({ latestLedger: 7 });
     expect(calls()).toBe(3);
+  });
+
+  it("leaves room for a rent that falls due between the simulation and the ledger, once, and reports the simulated fee", async () => {
+    const data = new SorobanDataBuilder().setResourceFee(18_000n).build().toXDR("base64");
+    const { url } = await nodeAnswering({ result: { id: "1", latestLedger: 7, transactionData: data, minResourceFee: "18000", events: [], results: [] } });
+    const server = withRpcRetry(withRpcRetry(new rpc.Server(url, { allowHttp: true })));
+    const sim = (await server.simulateTransaction(tx)) as rpc.Api.SimulateTransactionSuccessResponse;
+    expect(BigInt(sim.transactionData.build().resourceFee)).toBe(18_000n + RENT_RESERVE_STROOPS);
+    expect(sim.minResourceFee).toBe("18000");
   });
 
   it("gives up after the last delay with the node's own error, also when applied twice", async () => {

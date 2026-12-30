@@ -207,3 +207,11 @@ Vaults store a 36-byte `PqKeyCommitment` instead: a `param_set` tag plus the 32-
 **Cause.** Stellar takes one transaction per account and ledger, and one account paid for everybody. The agent on the first screen had a second queue: the next visitor waited until the refused payment of the one before was on the ledger.
 
 **Fix.** Eight accounts carry the transactions, and a visitor gets the next free one. A refusal moves no money, so it leaves the queue as soon as the contract has said no. Where a call needs the fee payer to agree, it signs an authorization for that call alone. My check of that authorization knew only the older of two formats, and the Testnet node answers in the newer one. The first test that sent such a call from another account failed on exactly that. Four visitors now finish the whole page in 50 seconds instead of 167.
+
+## 24. The payment that owed rent it had not been told about
+
+**Symptom.** One of three agents reported that its first purchase "was not sent". [The same purchase](https://stellar.expert/explorer/testnet/tx/68354a857be07babe91c4699b858e9bb31db25123759c439a65f76e1723927b1) went through one ledger later.
+
+**Cause.** The [failed transaction](https://stellar.expert/explorer/testnet/tx/6e69f98562d1ef3cf483f398888879a5dd5f20df5e2bc5c4303a135426639d46) says `insufficient_refundable_fee`: a rent of 53,757 stroops was due and 17,941 were there. A ledger entry that many wallets share, such as the balance of a shop, is renewed by the first payment after it reaches a certain age. Here that moment fell between the simulation and the ledger, five seconds later, so the simulation had not counted it.
+
+**Fix.** Every simulated fee now gets a reserve of 300,000 stroops (0.03 XLM). I measured what a week more costs for the entries that payments share, and the most was 153,767. The reserve costs nothing: the network returns what is not used in the same transaction.

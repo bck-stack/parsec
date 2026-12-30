@@ -255,5 +255,6 @@ describe("the stop after refused payments", () => {
     const replay = await watcher.recordSignedRefusal({ owner, vaultId: VAULT_ID, transactionXdr: singleRefused, nowMs: 1_020_000 });
     expect(replay).toMatchObject({ counted: false, ignoredReason: "duplicate_nonce", count: 1 });
     expect(stopByCard).not.toHaveBeenCalled();
-  });
+    // More than 200 signatures: a busy machine needs longer than the usual 5 seconds.
+  }, 20_000);
 });

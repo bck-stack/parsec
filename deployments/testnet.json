@@ -1435,6 +1435,10 @@
     "agent": "GAK67IW47ZSQPPOK3CA5WP2HAHQB3KTPXJ2SR4KA5PBPDQMSOTS2DBPX",
     "payee": "GBCQLCZJXUKPCP2DK6BIV7WOROXBQDWDWW55B2ZXYZV7LZXTTFHDCGGX"
   },
+  "rentRace": {
+    "failed": "6e69f98562d1ef3cf483f398888879a5dd5f20df5e2bc5c4303a135426639d46",
+    "paidOneLedgerLater": "68354a857be07babe91c4699b858e9bb31db25123759c439a65f76e1723927b1"
+  },
   "terminalRun": {
     "command": "parsec try",
     "at": "2026-12-30",

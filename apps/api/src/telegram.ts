@@ -406,6 +406,10 @@ function keyboard(rows: Array<Array<TelegramInlineButton | null>>): TelegramRepl
   return kept.length > 0 ? { inline_keyboard: kept } : undefined;
 }
 
+/** The same attack for people who prefer a terminal; a tap on it copies the command. */
+const terminalLine = (deps: TelegramBotDeps): string =>
+  `Rather in a terminal? ${code(`npx -y ${cleanOrigin(deps.publicOrigin) ?? "https://parsec-treasury.onrender.com"}/parsec.tgz try`)}`;
+
 const quickRow = () => [cb("The Fleet", "cb:fleet"), cb("Pay 20 XLM?", "cb:check:20"), cb("In Numbers", "cb:stats")];
 
 function commandList(): string[] {
@@ -419,7 +423,7 @@ interface Card {
 
 function helpCard(deps: TelegramBotDeps): Card {
   return {
-    text: ["<b>Commands</b>", "Nothing here signs or spends anything.", "", ...commandList()].join("\n"),
+    text: ["<b>Commands</b>", "Nothing here signs or spends anything.", "", ...commandList(), "", terminalLine(deps)].join("\n"),
     replyMarkup: keyboard([
       [miniAppButton(deps, "Open Parsec")],
       quickRow(),
@@ -437,11 +441,13 @@ function startCard(deps: TelegramBotDeps): Card {
       "Parsec is the spending limit and the stop button for AI agents on Stellar. Here: $1 per payment, $5 per day, approved addresses only. The limits hold when the model is fooled and when its key is gone.",
       "",
       "Press the first button and send the message that is already there.",
+      terminalLine(deps),
       "",
       `Stellar ${escapeHtml(deps.deployment.network || "testnet")}, test money. Or ask here: /check 20, /fleet, /stats, /proofs, /help`,
     ].join("\n"),
     replyMarkup: keyboard([
       [miniAppButton(deps, "Fool the Agent")],
+      [miniAppButton(deps, "Limits for Your Account", { view: "protect" }), miniAppButton(deps, "Hand In a Key", { view: "found" })],
       [miniAppButton(deps, "Deploy Your Own Vault", { tab: "deploy" }), miniAppButton(deps, "Live Proofs", { tab: "proofs" })],
       quickRow(),
     ]),

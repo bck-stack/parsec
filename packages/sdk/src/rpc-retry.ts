@@ -1,4 +1,4 @@
-import { rpc, type FeeBumpTransaction, type Transaction } from "@stellar/stellar-sdk";
+import { rpc, type FeeBumpTransaction, type SorobanDataBuilder, type Transaction } from "@stellar/stellar-sdk";
 import { firstAnswer, SECOND_AFTER_MS, secondNodeOf } from "./rpc-nodes.js";
 
 /** JSON-RPC code of an RPC node whose simulation queue is full ("preflight queue full; retry later"). */
@@ -118,6 +118,20 @@ export async function confirmSigned(
   }
 }
 
+/**
+ * Stroops on top of the simulated resource fee. A ledger entry that many wallets share, such as the balance of
+ * a shop, is renewed by the first payment after it reaches a certain age. When that moment falls between the
+ * simulation and the ledger, the payment owes a rent that the simulation did not see, and the network fails it
+ * with `insufficient_refundable_fee`. The most one such entry cost was 153,767. What is not used comes back in
+ * the same transaction.
+ */
+export const RENT_RESERVE_STROOPS = 300_000n;
+
+function withRentReserve(answer: unknown): void {
+  const { transactionData } = (answer ?? {}) as { transactionData?: SorobanDataBuilder };
+  transactionData?.setResourceFee(BigInt(transactionData.build().resourceFee) + RENT_RESERVE_STROOPS);
+}
+
 /** Answers name the ledger the node had reached; those of a node that is behind would show the past. */
 const ledgerOf = (answer: unknown): number | null => (answer as { latestLedger?: number } | undefined)?.latestLedger ?? null;
 /** The highest ledger any node has named so far, for each network. */
@@ -215,7 +229,8 @@ function limitWait(server: rpc.Server): void {
 /**
  * Makes the reading calls of `server` wait and ask again when the RPC node is busy or the connection
  * drops, also while a submitted transaction is being looked up. Every other error passes through at
- * once. Accepts `rpc.Server.prototype` to cover servers that a library creates itself.
+ * once. Accepts `rpc.Server.prototype` to cover servers that a library creates itself. A simulation also
+ * gets `RENT_RESERVE_STROOPS` on top of its fee.
  */
 export function withRpcRetry<T extends rpc.Server>(server: T, delaysMs: readonly number[] = RETRY_DELAYS_MS): T {
   limitWait(server);
@@ -227,7 +242,9 @@ export function withRpcRetry<T extends rpc.Server>(server: T, delaysMs: readonly
       limitWait(this);
       for (let attempt = 0; ; attempt++) {
         try {
-          return await askNodes(this, name, (node) => call.apply(node, args));
+          const answer = await askNodes(this, name, (node) => call.apply(node, args));
+          if (name === "simulateTransaction") withRentReserve(answer);
+          return answer;
         } catch (e) {
           if (!isTransientRpcError(e) || attempt >= delaysMs.length) throw e;
           await pause(delaysMs[attempt]!);

@@ -434,6 +434,7 @@ export function OwnVaultCard({
 }) {
   const plain = mode === "plain";
   const { busy, error, params } = useOwnVault();
+  const [leaving, setLeaving] = useState(false);
   const [perTx, setPerTx] = useState(String(vault.perTxUsd));
   const [daily, setDaily] = useState(String(vault.dailyUsd));
   const changed = Number(plainDecimal(perTx)) !== vault.perTxUsd || Number(plainDecimal(daily)) !== vault.dailyUsd;
@@ -537,9 +538,9 @@ export function OwnVaultCard({
           <button
             type="button"
             className="text-xs text-slate-400 underline"
-            onClick={() => window.confirm("Remove your key and wallets from this browser? You need the copy of your key to bring them back.") && forgetOwner()}
+            onClick={() => (leaving ? forgetOwner() : setLeaving(true))}
           >
-            Remove from this browser
+            {leaving ? "Yes, remove my key and wallets. I have the copy" : "Remove from this browser"}
           </button>
         </div>
         {isTelegramMiniApp() && <KeyAsText owner={owner} />}

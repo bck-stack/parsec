@@ -396,10 +396,10 @@ export function registerMppRoutes(app: Express, ctx: ServerContext, options: { s
 
   /**
    * Client-signed MPP stream. The client (browser or `parsec pay`) signs one Ed25519 voucher
-   * per token with its channel key; this server never holds that key. Each voucher must extend the
-   * cursor by exactly one sequence and one token's price and must verify against the channel's
-   * on-chain `commitment_ed25519_pk` before the matching token is released. The last verified
-   * voucher is what `POST /api/mpp/settle` submits on-chain.
+   * per token with a session key that this server never holds. Each voucher must extend the
+   * cursor by exactly one sequence and one token's price and must verify against that key,
+   * or against the channel's on-chain `commitment_ed25519_pk` for its holder, before the matching
+   * token is released. The last verified voucher is what `POST /api/mpp/settle` submits on-chain.
    */
   app.post("/api/mpp/stream", rateLimit, async (req, res) => {
     const parsed = ClientStreamSchema.safeParse(req.body);

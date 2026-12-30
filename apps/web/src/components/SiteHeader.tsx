@@ -1,5 +1,5 @@
 import type { UiMode } from "../copy.js";
-import type { AppView } from "../view.js";
+import { type AppView, homeHref } from "../view.js";
 
 function ModeToggle({ mode, onChange }: { mode: UiMode; onChange: (m: UiMode) => void }) {
   return (
@@ -32,7 +32,7 @@ export function SiteHeader({ mode, onMode, view, onOpen, inTelegram }: { mode: U
         inTelegram ? "gap-2 py-2.5" : "gap-3 py-3.5"
       }`}
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <a href={homeHref()} aria-label="Parsec, first page" className="flex min-w-0 items-center gap-3" data-testid="header-home">
         <img src="/favicon.svg" alt="" width={32} height={32} className="shrink-0" />
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
@@ -40,7 +40,7 @@ export function SiteHeader({ mode, onMode, view, onOpen, inTelegram }: { mode: U
             <span className="whitespace-nowrap rounded-full border border-slate-700 px-2 py-0.5 text-xs text-slate-300">Testnet</span>
           </div>
         </div>
-      </div>
+      </a>
       <nav
         aria-label="Header"
         data-testid="header-nav"

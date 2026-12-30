@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import esbuild from "esbuild";
@@ -31,6 +32,7 @@ const html = `<!doctype html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="CSP" />
   <title>PARSEC Offline Post-Quantum Recovery</title>
   <style>
     body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: #090C12; color: #F4F1EA; padding: 24px; }
@@ -54,7 +56,7 @@ const html = `<!doctype html>
     <p>Self-contained FIPS 204 ML-DSA-44/65/87 signer. Works offline via file:// with zero external scripts.</p>
     <form id="recovery-form">
       <div class="grid">
-        <label>32-Byte Hex Seed <input name="seed" required value="${"07".repeat(32)}" /></label>
+        <label>32-Byte Hex Seed <input name="seed" required placeholder="64 hex characters" autocomplete="off" /></label>
         <label>Algorithm
           <select name="alg">
             <option value="ml-dsa-65" selected>ML-DSA-65 (NIST Cat 3)</option>
@@ -96,5 +98,9 @@ const html = `<!doctype html>
 </html>
 `;
 
-fs.writeFileSync(outHtml, html, "utf8");
-console.log(`Built ${outHtml} (${Buffer.byteLength(html, "utf8")} bytes)`);
+// The page loads nothing, also when it is opened from a disk.
+const pinned = (tag) => `'sha256-${createHash("sha256").update(html.split(`<${tag}>`)[1].split(`</${tag}>`)[0]).digest("base64")}'`;
+const page = html.replace('content="CSP"', `content="default-src 'none'; script-src ${pinned("script")}; style-src ${pinned("style")}; base-uri 'none'; form-action 'none'"`);
+
+fs.writeFileSync(outHtml, page, "utf8");
+console.log(`Built ${outHtml} (${Buffer.byteLength(page, "utf8")} bytes)`);

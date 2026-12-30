@@ -472,7 +472,7 @@ describe("@parsec/sdk pq_withdraw payload parity (Rust to_xdr layout)", () => {
         nonce: bigint;
         payloadHash: Uint8Array;
       }) => Uint8Array;
-      signAction: (o: Record<string, unknown>) => { payloadHashHex: string; invokeArgs: string[] };
+      signAction: (o: Record<string, unknown>) => { payloadHashHex: string; invokeArgs: string[]; cliCommand: string };
     };
     const wRecipient = encodeSubAccountAddress(SAMPLE_CONTRACT, 4021);
     for (const recipient of [G_RECIPIENT, SAMPLE_CONTRACT, wRecipient]) {
@@ -514,6 +514,13 @@ describe("@parsec/sdk pq_withdraw payload parity (Rust to_xdr layout)", () => {
     });
     const bucketIdx = signed.invokeArgs.indexOf("--bucket");
     expect(signed.invokeArgs[bucketIdx + 1]).toBe("2");
+    expect(signed.cliCommand).toContain("--network testnet");
+
+    // The command names the network that was signed for, and a hash may come with 0x.
+    const detached = recovery.signAction({ seedHex: "07".repeat(32), alg: "ml-dsa-65", action: "detach", vaultId: SAMPLE_CONTRACT, nonce: "7", pinnedWasmHash: `0x${"ab".repeat(32)}`, networkPassphrase: "Standalone Network ; February 2017" });
+    expect(detached.cliCommand).toContain('--network-passphrase "Standalone Network ; February 2017"');
+    expect(detached.cliCommand).not.toContain("--network testnet");
+    expect(detached.invokeArgs[2]).toBe("ab".repeat(32));
 
     expect(recovery.validVaultParam(`?vault=${SAMPLE_CONTRACT}`)).toBe(SAMPLE_CONTRACT);
     expect(recovery.validVaultParam("?vault=<script>alert(1)</script>")).toBeNull();

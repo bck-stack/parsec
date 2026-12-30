@@ -1,4 +1,5 @@
 import type { MissionTab } from "./copy.js";
+import { isTelegramMiniApp } from "./telegramWebApp.js";
 
 const PAGES = ["check", "card", "address", "alarm", "protect"] as const;
 export type AppView = { view: "main" | "stats" | "tools" | (typeof PAGES)[number]; snapshot: string | null };
@@ -34,6 +35,9 @@ export function readView(): AppView {
   const page = params.get("view");
   return { view: stats ? "stats" : PAGES.find((p) => p === page) ?? (tools ? "tools" : "main"), snapshot: stats && snap && /^[0-9a-f]{64}$/i.test(snap) ? snap.toLowerCase() : null };
 }
+
+/** The first page, and inside Telegram the one that knows it is there. */
+export const homeHref = (): string => (isTelegramMiniApp() ? "/?tg=1" : "/");
 
 export function writeUrl(params: Record<string, string | null>, push: boolean) {
   const url = new URL(window.location.href);

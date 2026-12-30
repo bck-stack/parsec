@@ -9,11 +9,13 @@ import App from "./App.js";
 import { PageGuard } from "./components/PageGuard.js";
 import { installErrorReporting } from "./monitoring.js";
 import { openedCard } from "./stopCard.js";
+import { initTelegramMiniApp } from "./telegramWebApp.js";
 
 const StopPage = lazy(async () => ({ default: (await import("./components/StopCard.js")).StopPage }));
 const FoundKeyPage = lazy(async () => ({ default: (await import("./components/FoundKey.js")).FoundKeyPage }));
 
 installErrorReporting();
+initTelegramMiniApp();
 
 const card = openedCard();
 

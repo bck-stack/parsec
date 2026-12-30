@@ -2,6 +2,7 @@ import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState } from "react";
 import { copyText, contractUrl, shortHash } from "../format.js";
 import { type CardState, cardHash, newCardSecret, readCard, stopCommand, stopUrl, stopWithCard } from "../stopCard.js";
+import { isTelegramMiniApp } from "../telegramWebApp.js";
 
 const BUTTON = "rounded-lg border border-slate-700 px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-500 disabled:opacity-50";
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
@@ -39,9 +40,11 @@ export function PaperCard({ owner, secretHex, stopCardId }: { owner: string; sec
         </p>
       </div>
       <div className="flex flex-wrap justify-center gap-2 print:hidden">
-        <button type="button" className={BUTTON} onClick={() => window.print()}>
-          Print
-        </button>
+        {!isTelegramMiniApp() && (
+          <button type="button" className={BUTTON} onClick={() => window.print()}>
+            Print
+          </button>
+        )}
         <button type="button" className={BUTTON} onClick={() => void copyText(stopUrl(owner, secretHex)).then(setCopied)}>
           {copied ? "Copied" : "Copy its link"}
         </button>

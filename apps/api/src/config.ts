@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Keypair, Networks } from "@stellar/stellar-sdk";
@@ -6,6 +7,10 @@ import { selectAgentSecret } from "./server-keys.js";
 
 dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 dotenv.config({ path: path.resolve(process.cwd(), "../../.env") });
+
+/** What Telegram has to send with every update. The API registers it itself, so without one of the owner's own it comes from the bot token. */
+export const telegramWebhookSecret = (own: string | undefined, botToken: string | undefined): string | undefined =>
+  own || (botToken ? createHmac("sha256", botToken).update("parsec-telegram-webhook-v1").digest("hex") : undefined);
 
 /** Public address of services/model. It answers only requests signed with the key derived from the hosted API's secret. */
 export const DEFAULT_MODEL_GATEWAY_URL = "https://parsec-model.launch-engine.workers.dev";
@@ -290,7 +295,7 @@ export function loadApiConfig(): ApiConfig {
     webhookSecret: process.env.PARSEC_WEBHOOK_SECRET || undefined,
     liveRunsPath: path.join(path.dirname(depPath), "live-runs.json"),
     telegramBotToken: process.env.PARSEC_TELEGRAM_BOT_TOKEN?.trim() || undefined,
-    telegramWebhookSecret: process.env.PARSEC_TELEGRAM_WEBHOOK_SECRET?.trim() || undefined,
+    telegramWebhookSecret: telegramWebhookSecret(process.env.PARSEC_TELEGRAM_WEBHOOK_SECRET?.trim(), process.env.PARSEC_TELEGRAM_BOT_TOKEN?.trim()),
     publicOrigin: process.env.PARSEC_PUBLIC_ORIGIN?.trim() || undefined,
     demoLockdownCooldownMs: parseMs(process.env.PARSEC_DEMO_LOCKDOWN_COOLDOWN_MS),
   };

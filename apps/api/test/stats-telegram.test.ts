@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { type LiveGuardObservation, type LiveGuardRun, canonicalJson, fingerprint, verifyStatsPayload } from "@parsec/sdk";
 import { createApp } from "../src/app.js";
-import type { ApiConfig, DeploymentInfo } from "../src/config.js";
+import { type ApiConfig, type DeploymentInfo, telegramWebhookSecret } from "../src/config.js";
 import type { LiveTelemetry, ParsecRelay } from "../src/relay.js";
 import { LiveRunsFileCache, SnapshotStore, buildStatsPayload } from "../src/stats.js";
 import {
@@ -491,7 +491,7 @@ describe("Telegram command replies (no live token)", () => {
     expect(r.command).toBe("proofs");
     expect(r.text).toContain(`Recorded on Stellar Testnet: ${PROOF_COUNT}.`);
     for (const p of Object.values(DEPLOYMENT.proofs ?? {})) expect(r.text).toContain(`<a href="${p.explorerUrl}">`);
-    expect(r.text).toContain("<b>Checked again just now:</b> the payment an agent's own account approved (<code>__check_auth</code>) is <code>SUCCESS</code> at ledger <code>6,382,312</code>");
+    expect(r.text).toContain("<b>Checked again just now:</b> the approval a vault checked with its owner's post-quantum key (<code>__check_auth</code>) is <code>SUCCESS</code> at ledger <code>6,382,312</code>");
     const lines: string[] = [];
     const offline = await buildTelegramReply(
       "/proofs",
@@ -562,6 +562,14 @@ describe("POST /api/telegram/webhook", () => {
     const ok = await request(app).post("/api/telegram/webhook").set("X-Telegram-Bot-Api-Secret-Token", "parsec_test_secret-123").send(update("/help"));
     expect(ok.status).toBe(200);
     expect(ok.body.command).toBe("help");
+  });
+
+  it("never leaves a bot open: without a secret of its own the API takes one from the bot token", () => {
+    const own = telegramWebhookSecret(undefined, "123456:TEST-token-value");
+    expect(own).toMatch(/^[0-9a-f]{64}$/);
+    expect(telegramWebhookSecret(undefined, "123456:another")).not.toBe(own);
+    expect(telegramWebhookSecret("chosen", "123456:TEST-token-value")).toBe("chosen");
+    expect(telegramWebhookSecret(undefined, undefined)).toBeUndefined();
   });
 
   it("sends the reply through the sender when one is configured", async () => {

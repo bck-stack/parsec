@@ -173,6 +173,7 @@ export function signAction(opts: SignActionOptions): SignActionResult {
   let payloadHash: Uint8Array;
   let actionTag: string;
   const bucket: BucketName = opts.bucket ?? "ColdPq";
+  const wasmHash = (opts.pinnedWasmHash ?? "").replace(/^0x/i, "");
   if (opts.action === "withdraw") {
     actionTag = "withdraw";
     if (!opts.recipient || !opts.tokenId) {
@@ -186,7 +187,7 @@ export function signAction(opts: SignActionOptions): SignActionResult {
     });
   } else {
     actionTag = "detach";
-    const wasmBytes = hexToBytes(opts.pinnedWasmHash || "");
+    const wasmBytes = hexToBytes(wasmHash);
     if (wasmBytes.length !== 32) {
       throw new Error("Pinned WASM hash must be 32 bytes (64 hex characters).");
     }
@@ -226,7 +227,7 @@ export function signAction(opts: SignActionOptions): SignActionResult {
       : [
           "pq_detach_from_fleet",
           "--pinned_wasm_hash",
-          String(opts.pinnedWasmHash),
+          wasmHash,
           "--nonce",
           String(opts.nonce),
           "--pq_sig",
@@ -234,7 +235,8 @@ export function signAction(opts: SignActionOptions): SignActionResult {
         ];
 
   const quoted = invokeArgs.map((a) => (a.startsWith("{") ? `'${a}'` : a)).join(" ");
-  const cliCommand = `stellar contract invoke --id ${opts.vaultId} --network testnet --source-account <FEE_PAYER_ALIAS> -- ${quoted}`;
+  const network = opts.networkPassphrase === TESTNET_PASSPHRASE ? "--network testnet" : `--rpc-url <RPC_URL> --network-passphrase "${opts.networkPassphrase}"`;
+  const cliCommand = `stellar contract invoke --id ${opts.vaultId} ${network} --source-account <FEE_PAYER_ALIAS> -- ${quoted}`;
 
   return {
     pkHashHex: bytesToHex(pkHash),

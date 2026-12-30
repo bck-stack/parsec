@@ -584,8 +584,8 @@ async function proofsCard(deps: TelegramBotDeps): Promise<Card> {
       const v = await deps.verifyP30Auth();
       lines.push(
         v.liveRpcVerified
-          ? `\n<b>Checked again just now:</b> the payment an agent's own account approved (${code("__check_auth")}) is ${code(v.txStatus)} at ledger ${code(fmtInt(v.ledger))}, and its signature still passes at ledger ${code(fmtInt(v.latestLedger))}.`
-          : `\n<b>Checked again just now:</b> the payment an agent's own account approved did not fully verify (${code(v.txStatus)}).`
+          ? `\n<b>Checked again just now:</b> the approval a vault checked with its owner's post-quantum key (${code("__check_auth")}) is ${code(v.txStatus)} at ledger ${code(fmtInt(v.ledger))}, and its signature still passes at ledger ${code(fmtInt(v.latestLedger))}.`
+          : `\n<b>Checked again just now:</b> the approval a vault checked with its owner's post-quantum key did not fully verify (${code(v.txStatus)}).`
       );
     } catch (err) {
       (deps.log ?? console.error)(`[telegram] /proofs could not check its proof again: ${errText(err)}`);

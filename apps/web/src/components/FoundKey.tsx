@@ -1,13 +1,14 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { useEffect, useMemo, useState } from "react";
 import { contractUrl, shortHash } from "../format.js";
+import { homeHref } from "../view.js";
 import { type FoundKey, keyIn, readFoundKey, reportLeakedKey, xlmText } from "../openKey.js";
 
 const FIELD = "mt-1 w-full rounded-lg border border-slate-700 bg-[#090C12] px-3 py-2 text-sm text-slate-100 focus:border-[#F59E0B] focus:outline-none";
 
 /** The only way from this page to the rest of the site. */
 const HomeLink = () => (
-  <a href="/" className="flex items-center gap-3 self-start text-lg font-semibold tracking-[0.2em] text-[#F4F1EA]">
+  <a href={homeHref()} className="flex items-center gap-3 self-start text-lg font-semibold tracking-[0.2em] text-[#F4F1EA]">
     <img src="/favicon.svg" alt="" width={28} height={28} />
     PARSEC
   </a>

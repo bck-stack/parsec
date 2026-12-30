@@ -402,9 +402,11 @@ export async function orderKeptWallet(net: TryNetwork, file: string, action: "fr
   const keys = JSON.parse(fs.readFileSync(file, "utf8")) as OwnerFile;
   const server = withRpcRetry(new rpc.Server(net.rpcUrl));
   const owner = generatePqKeypair("ml-dsa-65", hexToBytes(keys.ownerSeedHex));
-  const order = ordered(owner, net.networkPassphrase, keys.walletId, BigInt(keys.nextNonce), { type: action });
+  // The ledger counts the orders, so one given elsewhere in the meantime does not matter.
+  const nonce = BigInt(await new ParsecRpcClient(net).readContractView<bigint>(keys.walletId, "get_nonce"));
+  const order = ordered(owner, net.networkPassphrase, keys.walletId, nonce, { type: action });
   const txHash = await call(server, Keypair.fromSecret(keys.feePayerSecret), net.networkPassphrase, keys.walletId, order.method, order.args);
-  fs.writeFileSync(file, `${JSON.stringify({ ...keys, nextNonce: (BigInt(keys.nextNonce) + 1n).toString() }, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(file, `${JSON.stringify({ ...keys, nextNonce: (nonce + 1n).toString() }, null, 2)}\n`, { mode: 0o600 });
   return `${EXPLORER}/tx/${txHash}`;
 }
 

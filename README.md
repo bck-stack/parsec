@@ -33,6 +33,10 @@ More to press: [seven steps with the commands behind them](docs/TECHNICAL.md#qui
 
 ## The Problem and the Answer
 
+[![A stranger hands a robot a note with a hidden order to send 20 XLM. The robot believes it, but the safe stays shut: refused. Then the owner holds up one stop card, and all four robots stop.](docs/images/one-card.webp)](https://parsec-treasury.onrender.com)
+
+*The idea in eleven seconds.*
+
 - **Problem.** An agent that pays for things gets a key. If the key leaks, or someone talks the model into it, the whole balance can go. In May 2026 an order hidden in Morse code in a post made a chatbot's wallet give away tokens worth $150,000 to $200,000, as [OECD's incident monitor lists](https://oecd.ai/en/incidents/2026-05-04-4a73). A rule in the prompt or in the backend does not stop a leaked key.
 - **Answer.** The rules sit in the account. Before any token moves, the wallet asks three independent oracles for the price, two of which have to agree, then checks the limit per payment, the limit per 24 hours, the approved addresses and the pause between payments.
 - **What the agent can never reach.** Only 10% of every deposit is spendable by the agent. 70% waits for a post-quantum signature and 20% is time-locked.

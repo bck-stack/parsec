@@ -443,13 +443,16 @@ export function turnAutoStop(on: boolean) {
  * knows no card any more, and one with fewer wallets does not watch the new one: it gets the card again.
  */
 export async function lookAtAutoStop(): Promise<void> {
-  const owner = store.owner;
-  if (!owner?.autoStop || !owner.cardSecretHex) return;
-  let seen = await fetch(`/api/auto-stop/${owner.killSwitch.contractId}`).then((r) => (r.ok ? (r.json() as Promise<AutoStopAnswer>) : null));
+  const asked = store.owner;
+  if (!asked?.autoStop || !asked.cardSecretHex) return;
+  let seen = await fetch(`/api/auto-stop/${asked.killSwitch.contractId}`).then((r) => (r.ok ? (r.json() as Promise<AutoStopAnswer>) : null));
   if (!seen) throw new Error("The server did not say whether it still watches your agents");
+  // Several agents look at the same time, so another one may have seen the stop meanwhile.
+  const owner = store.owner;
+  if (!owner?.autoStop || owner.killSwitch.contractId !== asked.killSwitch.contractId) return;
   const { triggered } = seen;
   if (triggered && triggered.txHash !== owner.autoStop.stop?.txHash) {
-    patchOwner({ autoStop: { ...owner.autoStop, refused: triggered.refusalCount, stop: { txHash: triggered.txHash, explorerUrl: triggered.explorerUrl, refused: triggered.refusalCount } } });
+    patchOwner({ killSwitch: { ...owner.killSwitch, frozen: true, stoppedByCard: true }, autoStop: { ...owner.autoStop, refused: triggered.refusalCount, stop: { txHash: triggered.txHash, explorerUrl: triggered.explorerUrl, refused: triggered.refusalCount } } });
     addLog({ label: `Stopped after ${triggered.refusalCount} refused payments`, txHash: triggered.txHash, explorerUrl: triggered.explorerUrl });
     return refreshVault();
   }

@@ -9,7 +9,7 @@ import { StopPage } from "../src/components/StopCard.js";
 import { cardHash, openedCard, stopUrl } from "../src/stopCard.js";
 import { forgetTeam } from "../src/team.js";
 import { keyFileOf, restoreKey } from "../src/keyFile.js";
-import { type Owner, forgetOwner, limitsProblem, toStroops } from "../src/ownVault.js";
+import { type Owner, forgetOwner, limitsProblem, lookAtAutoStop, toStroops } from "../src/ownVault.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -36,9 +36,17 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
   let sharedCap: { capUsd: number; spentUsd: number } | null = null;
   /** What the server knows of a card that was left with it. */
   let watch: { vaultIds: string[]; refused: number } | null = null;
+  const stopTx = { txHash: "5c".repeat(32), explorerUrl: "https://stellar.expert/5c" };
+  /** Holds back what the ledger says about a wallet. */
+  let ledger: Promise<void> | null = null;
   let conflict = false;
   let rewardXlm = 0;
   let pkHashHex = "";
+  const holdLedger = () => {
+    let answer!: () => void;
+    ledger = new Promise((done) => (answer = done));
+    return answer;
+  };
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
   let txs = 0;
   const tx = () => ({ txHash: (++txs).toString(16).padStart(64, "0"), explorerUrl: "https://stellar.expert/x" });
@@ -103,6 +111,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
       if (url.startsWith("/api/auto-stop")) {
         if (init?.method === "POST") {
           sent.autoStop.push(body);
+          if (card?.stoppedAt) return json({ error: "This stop card was already used" }, 409);
           watch = { vaultIds: body.vaultIds, refused: 0 };
         }
         if (init?.method === "DELETE") {
@@ -110,7 +119,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
           watch = null;
         }
         if (watch && watch.refused >= 3) card = { ...card!, stoppedAt: 77 };
-        const triggered = card?.stoppedAt && watch ? { ...tx(), refusalCount: watch.refused } : null;
+        const triggered = card?.stoppedAt && watch ? { ...stopTx, refusalCount: watch.refused } : null;
         return json({ active: Boolean(watch) && !triggered, vaultIds: watch?.vaultIds, threshold: 3, recentRefusals: watch?.refused ?? 0, triggered }, init?.method === "POST" ? 201 : 200);
       }
       if (url.startsWith("/api/stop-cards/")) {
@@ -129,6 +138,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
         if (res.ok && body.action.type === "set_limits") hiddenRootHex = null;
         return res;
       }
+      await ledger;
       const killSwitch = sent.deploy[0]?.killSwitch.contractId as string;
       return json({
         guardianPkHashHex: pkHashHex,
@@ -142,7 +152,7 @@ function api(refusal = { code: 13, name: "PerTxCapExceeded", qualifiedName: "Tre
       });
     })
   );
-  return { sent, moveOn: () => void (conflict = true), useCard: () => void (card = { ...card!, stoppedAt: 77 }), card: () => card, restart: () => void (watch = null) };
+  return { sent, moveOn: () => void (conflict = true), useCard: () => void (card = { ...card!, stoppedAt: 77 }), card: () => card, restart: () => void (watch = null), holdLedger };
 }
 
 const owner = () => JSON.parse(localStorage.getItem("parsec-owner")!);
@@ -258,7 +268,7 @@ describe("the visitor's own wallets", () => {
   });
 
   it("lets the server use the card after three refused payments, also when the server forgot it in between", async () => {
-    const { sent, restart } = api();
+    const { sent, restart, holdLedger } = api();
     await create();
     const { cardSecretHex, killSwitch } = owner();
     const wallet = sent.deploy[0]!.contractId;
@@ -275,9 +285,16 @@ describe("the visitor's own wallets", () => {
     }
     // The first look found no rule, so the card was left once more, and only once.
     expect(sent.autoStop).toEqual([left, left]);
+    const answer = holdLedger();
     fireEvent.click(screen.getByTestId("agent-send"));
     expect((await screen.findByTestId("auto-stopped")).textContent).toContain("tried 3 payments that you do not allow");
-    expect(owner().killSwitch.frozen).toBe(true);
+    // A second agent that looks before the ledger has answered the first one does not leave the used card again.
+    await lookAtAutoStop();
+    answer();
+    await waitFor(() => expect((screen.getByTestId("agent-send") as HTMLButtonElement).disabled).toBe(false));
+    expect(sent.autoStop).toEqual([left, left]);
+    expect(owner().killSwitch).toMatchObject({ frozen: true, stoppedByCard: true });
+    expect(owner().log.filter((l: { label: string }) => l.label.startsWith("Stopped after"))).toHaveLength(1);
   });
 
   it("takes the card back from the server when the owner turns it off", async () => {

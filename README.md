@@ -10,7 +10,7 @@
 
 *A real run on Stellar Testnet, with the waiting time shortened. Each row is a wallet, each column a ledger, each green cell a payment.*
 
-**[Open the live app](https://parsec-treasury.onrender.com)** · [Check every claim in your browser](https://parsec-treasury.onrender.com/?view=check) · [Telegram bot](https://t.me/parsec_treasury_bot) · [Technical reference](docs/TECHNICAL.md)
+**[Open the live app](https://parsec-treasury.onrender.com)** · [Video](https://youtu.be/tGvjAGr1FFI) · [Check every claim in your browser](https://parsec-treasury.onrender.com/?view=check) · [Telegram bot](https://t.me/parsec_treasury_bot) · [Technical reference](docs/TECHNICAL.md)
 
 ## Try It in One Minute
 
